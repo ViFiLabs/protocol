@@ -65,7 +65,7 @@ If the deadline is more than a day away, ask a proposer to confirm the hashes wi
 - [ ] The Safe is the Guardian Safe, on the right network, opened from your own bookmark.
 - [ ] Each call goes to `VifiGovernance`, at the address in the deployment record, with value 0. A batch of several cancels goes through MultiSendCallOnly; a single cancel makes no delegatecall.
 - [ ] Each call decodes as `cancel`, and its `caller`, `target` and `data` match an `OperationScheduled` event you have read yourself on the explorer.
-- [ ] Your device shows the Guardian Safe's domain hash, `0xbcef86724108f9c4b1be9871053e562a450f0fe47d497169db6998a32861d150` on Base Sepolia, and the same message hash as the signer who queued it.
+- [ ] Your device shows the Guardian Safe's domain hash, `0xa055a184557d34d771275c7c6792c07914ad18a8912483bcf998f6a566287625` on Base Sepolia, and the same message hash as the signer who queued it.
 
 Then sign. The last signer executes.
 

@@ -577,15 +577,15 @@ propose-set-theta-min: check-rpc check-core
 
 # Writes the Safe batches that set the role delays genesis leaves at zero: the Owner's grantRole for the Curator
 # (CURATOR_DELAY, seconds; a raise applies at once, a cut after the difference) and the Admin's setGrantDelay for
-# each role (GRANT_DELAY, seconds; it applies five days after the Admin batch runs). Neither is read from config:
+# each role (ROLE_GRANT_DELAY, seconds; it applies five days after the Admin batch runs). Neither is read from config:
 # pass both, and run it once the role sweep is done and before any Curator proposal. A role already at its target
 # is left out, and a rerun with nothing to change stops. Each batch is simulated as its Safe and read back. The
 # proposal is a simulation and sends no transaction, so it has no broadcast twin.
 propose-set-role-delays: check-rpc check-core
 	@test -n "$(CURATOR_DELAY)" || { echo "error: set CURATOR_DELAY (seconds, e.g. 86400 for 1 day)"; exit 1; }
-	@test -n "$(GRANT_DELAY)" || { echo "error: set GRANT_DELAY (seconds; the owner has not ruled a mainnet value)"; exit 1; }
+	@test -n "$(ROLE_GRANT_DELAY)" || { echo "error: set ROLE_GRANT_DELAY (seconds, e.g. 86400 for 1 day)"; exit 1; }
 	@$(FORGE) script script/propose/ProposeSetRoleDelays.s.sol:ProposeSetRoleDelays \
-		--sig "run(address,uint32,uint32)" $(CORE) $(CURATOR_DELAY) $(GRANT_DELAY) \
+		--sig "run(address,uint32,uint32)" $(CORE) $(CURATOR_DELAY) $(ROLE_GRANT_DELAY) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 # Simulates the Curator setting a live currency's fee split to ALPHA_BPS (the vault's share of the fee, in bps,

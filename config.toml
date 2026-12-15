@@ -76,9 +76,8 @@
 # chain with no table is refused before anything deploys, and every one of the
 # five is refused at zero (Deploy.resolveGovernance).
 #
-# THE REMAINING GAP. These are Safes (Admin and Owner verified on-chain 2026-12-15:
-# 2 of 4 each; the Curator, Allocator and Guardian are not yet activated on-chain, so
-# they need a first Safe transaction before they can sign), but not yet behind a Zodiac Delay.
+# THE REMAINING GAP. These are Safes (verified on-chain 2026-12-15: Safe 1.5.0,
+# 2 of 4 each, the Allocator 2 of 3), but not yet behind a Zodiac Delay.
 # The enforcement surface is
 # feature-complete against canon's modifier surface and is NOT feature-parity
 # with canon's threat model until the Admin and Owner act through a delay.
@@ -103,34 +102,35 @@ guardian  = "0x0000000000000000000000000000000000000000"
 
 # NO DELAY LIVES IN THIS FILE (owner ruling 2026-12-07). A delay is state of a
 # role on chain, and a second copy here would drift from it. Genesis grants every
-# role with execution delay 0 and every grant delay at 0. After the role sweep the
+# role with execution delay 0 and every role grant delay at 0. After the role sweep the
 # Owner Safe sets the Curator's execution delay with grantRole, and the Admin
-# Safe sets the grant delay with setGrantDelay, both proposed by
+# Safe sets the role grant delay with setGrantDelay, both proposed by
 # `make propose-set-role-delays` with the values passed as arguments (mainnet
-# Curator: 1 day). Every tool that needs a delay afterwards (the propose scripts,
-# the runbooks) reads it from the live role: VifiGovernance.getAccess(1, curator)
-# or canCall. Base Sepolia runs the same step with the mainnet values.
+# and Base Sepolia: Curator delay 1 day, role grant delay 1 day). Every tool
+# that needs a delay afterwards (the propose scripts, the runbooks) reads it
+# from the live role: VifiGovernance.getAccess(1, curator) or canCall. Base
+# Sepolia runs the same step with the mainnet values.
 #
 # ONLY THE CURATOR HAS AN EXECUTION DELAY. admin, owner, allocator and guardian
 # all act with zero: the Guardian because a scheduled stop arrives after the
 # emergency, the Allocator because canon's defend answers a market move, and the
-# admin and owner because each is expected to BE a timelock contract.
+# admin and owner because each is a Safe, and its signing round is its delay.
 #
 # The Curator's delay is ONE number doing TWO of canon's jobs (D72): the
 # admission timelock and the Guardian's veto window, since cancel() is available
 # for the whole scheduled period. VifiGovernance refuses a Curator delay above
 # MAX_CURATOR_DELAY (3 days).
 #
-# The grant delay is the delay before a NEW holder of any of the five roles
+# The role grant delay is the delay before a NEW holder of any of the five roles
 # takes effect. Two caveats, both from OpenZeppelin and neither enforced:
 #
-# - THE EFFECTIVE CURATOR TIMELOCK IS AT MOST THE GRANT DELAY. The owner can
+# - THE EFFECTIVE CURATOR TIMELOCK IS AT MOST THE ROLE GRANT DELAY. The owner can
 #   revoke the Curator and re-grant the same address with any execution delay,
-#   waiting only the grant delay. So the grant delay should be >= the Curator's
+#   waiting only the role grant delay. So the role grant delay should be >= the Curator's
 #   delay, or that delay is only a starting value.
-# - A GRANT DELAY LANDS FIVE DAYS AFTER IT IS SET. Setting it goes through
+# - A ROLE GRANT DELAY LANDS FIVE DAYS AFTER IT IS SET. Setting it goes through
 #   Time.withUpdate, which applies AccessManager's 5-day minSetback to every
-#   change, so a grant delay reads its old value for five days after the Admin
+#   change, so a role grant delay reads its old value for five days after the Admin
 #   sets it. An increase of the Curator's execution delay applies at once; a cut
 #   applies after the difference.
 

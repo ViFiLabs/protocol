@@ -38,7 +38,7 @@ contract StandInSafe {}
 /// holds five zero addresses on purpose (the Safes do not exist yet) and the NGN `issuer` is a placeholder, so
 /// the five role holders and the Issuer are stand-ins made here. Nothing else is overridden: the USDC, the
 /// PoolManager, Permit2, the Reclaim verifier and the cNGN are the pinned `Addresses` constants, every other
-/// value comes from the shipped files, and the stand-in grant delay is the one value the runbook leaves open.
+/// value comes from the shipped files, and the two delays are the ruled ones.
 /// @dev THE LEGS ARE `deal`T, NOT MINTED. The Issuer's cNGN and USDC and the LP's USDC are written straight
 /// into the real tokens' balance slots, since no key of ours can mint either.
 contract MainnetForkGenesisTest is Test {
@@ -47,10 +47,10 @@ contract MainnetForkGenesisTest is Test {
 
     /// @dev The mainnet Curator delay, `config.toml`: the admission timelock and the Guardian's veto window.
     uint32 internal constant CURATOR_DELAY = 1 days;
-    /// @dev A stand-in: the grant delay is unruled and #307 sets the real one. It is set equal to the Curator's
-    /// delay, the least `config.toml` advises (the effective Curator timelock is at most the grant delay).
+    /// @dev The mainnet role grant delay. It equals the Curator's delay, the least `config.toml` advises (the effective
+    /// Curator timelock is at most the role grant delay).
     uint32 internal constant GRANT_DELAY = 1 days;
-    /// @dev OpenZeppelin's minimum setback, which every grant delay change waits out.
+    /// @dev OpenZeppelin's minimum setback, which every role grant delay change waits out.
     uint256 internal constant MIN_SETBACK = 5 days;
 
     /// @dev The float for one currency. The provision draws 90,000 USDC from it, and the vault's entry fee and the
@@ -174,7 +174,7 @@ contract MainnetForkGenesisTest is Test {
             (bool seated, uint32 executionDelay) = g.governance.hasRole(roles[i], holders[i]);
             assertTrue(seated, "stand-in seated");
             assertEq(executionDelay, 0, "at execution delay 0");
-            assertEq(g.governance.getRoleGrantDelay(roles[i]), 0, "and grant delay 0");
+            assertEq(g.governance.getRoleGrantDelay(roles[i]), 0, "and role grant delay 0");
             (bool deployKeySeated,) = g.governance.hasRole(roles[i], deployKey);
             assertFalse(deployKeySeated, "the deploy key stood down");
         }
@@ -197,13 +197,13 @@ contract MainnetForkGenesisTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev `propose-set-role-delays` as its Safes run it: the Owner sets the Curator's delay on the live role
-    /// and the Admin sets the five grant delays, which land after the minimum setback.
+    /// and the Admin sets the five role grant delays, which land after the minimum setback.
     function _setRoleDelays() internal {
         SafeBatch.Call[] memory ownerCalls = Deploy.curatorDelayCalls(g.governance, curator, CURATOR_DELAY);
         assertEq(ownerCalls.length, 1, "one Owner call");
         _runCalls(owner, ownerCalls);
 
-        // The script reads the grant delays after the longest wait, so a pending change is never proposed twice.
+        // The script reads the role grant delays after the longest wait, so a pending change is never proposed twice.
         uint256 now_ = vm.getBlockTimestamp();
         uint256 wait = Deploy.grantDelayWait(g.governance);
         assertEq(wait, MIN_SETBACK, "the wait is the minimum setback at genesis");
@@ -481,7 +481,7 @@ contract MainnetForkGenesisTest is Test {
         assertGt(verifier.code.length, 0, "which holds code");
     }
 
-    /// @dev The grant delays the Admin set land after the minimum setback, on all five roles.
+    /// @dev The role grant delays the Admin set land after the minimum setback, on all five roles.
     function _assertGrantDelaysLanded() internal {
         (, uint64[5] memory roles) = _holders();
         for (uint256 i = 0; i < ROLE_COUNT; i++) {
@@ -489,7 +489,7 @@ contract MainnetForkGenesisTest is Test {
         }
         vm.warp(block.timestamp + MIN_SETBACK);
         for (uint256 i = 0; i < ROLE_COUNT; i++) {
-            assertEq(g.governance.getRoleGrantDelay(roles[i]), GRANT_DELAY, "the stand-in grant delay applies");
+            assertEq(g.governance.getRoleGrantDelay(roles[i]), GRANT_DELAY, "the role grant delay applies");
         }
         assertEq(Deploy.grantDelayCalls(g.governance, GRANT_DELAY).length, 0, "a rerun proposes nothing");
         assertEq(Deploy.curatorDelayCalls(g.governance, curator, CURATOR_DELAY).length, 0, "nor a second Owner call");

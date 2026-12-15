@@ -30,7 +30,7 @@ Some actions have a propose script. It checks the inputs against the chain's gen
 | Set a currency's fee split | Curator | `make propose-set-alpha-bps CORE=… CURRENCY_NAME=… ALPHA_BPS=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Rebind an oracle proof request | Curator | `make propose-rebind-proof-request ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Rebinding a proof request" |
 | Retune an oracle guard | Curator | `make propose-retune-oracle-guard ORACLE_GATE=… GOVERNANCE=… CURRENCY=…` | [`script/README.md`](../../../script/README.md), "Retuning an oracle guard" |
-| Set the Curator's delay (Owner batch) and the grant delays (Admin batch) | Owner and Admin | `make propose-set-role-delays CORE=… CURATOR_DELAY=… GRANT_DELAY=…` | [`script/README.md`](../../../script/README.md), step 1b |
+| Set the Curator's delay (Owner batch) and the role grant delays (Admin batch) | Owner and Admin | `make propose-set-role-delays CORE=… CURATOR_DELAY=… ROLE_GRANT_DELAY=…` | [`script/README.md`](../../../script/README.md), step 1b |
 
 A currency admission is scripted for a reason beyond convenience. `propose-currency-admission` recomputes each hook's CREATE2 address from the first-party initcode and the salt `deploy-currency-hooks` printed, and refuses a hook that only copies the getters of the real one. The Issuer's `sign-issuer-permit` runs the same recompute before it writes the permit that the Issuer signs. Never queue an admission batch written by hand without that check.
 
@@ -138,7 +138,7 @@ The tool rebuilds the transaction from the batch file and the nonce, and prints 
 Post one message per transaction in the signers' channel, in this shape. Signers check every line of it, so leave nothing out.
 
 ```text
-Safe:      Curator, 0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0
+Safe:      Curator, 0xE46519184Cd56Eb280C129b0FEda4A98bf3429F3
 Network:   Base Sepolia (84532)
 Nonce:     9
 What:      Step the venue's exposure cap to 250,000 USDC.

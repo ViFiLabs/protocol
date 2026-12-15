@@ -106,7 +106,7 @@ file); it must match what the zk feeder prints before ARS is admitted.
    table, a holder left out, a zero holder, and an Admin or Owner with no code (they are expected to
    be multisigs). The `[governance.8453]` table (Base mainnet) holds the zero address for all five
    until the team creates the Safes, so a mainnet deploy refuses to run until they are filled in.
-4. No delay is in `config.toml`. Genesis grants every role at execution delay 0 and every grant delay at 0.
+4. No delay is in `config.toml`. Genesis grants every role at execution delay 0 and every role grant delay at 0.
    The Owner Safe then sets the Curator's delay on the role (Step 1b, `propose-set-role-delays`), and every
    tool reads the live role from then on: each propose script through `Deploy.curatorDelay`, which asks
    `VifiGovernance.canCall`, and `verify-genesis` and the `check-*` input checks compare no delay with any
@@ -242,7 +242,7 @@ Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`.
 Run `make verify-genesis` before the float is funded. It reads the record from the working tree, and its
 commit must be an ancestor of HEAD. See the table in "What the recipes check for you" for what it refuses.
 It prints `note:` lines that no check compares: the Curator's live execution delay (and a scheduled change
-of it), and the grant delay of each role. Read them against the delays you meant to set (Step 1b). On Base
+of it), and the role grant delay of each role. Read them against the delays you meant to set (Step 1b). On Base
 Sepolia no USDC is pinned, because the testnet runs over a mock by design, so the USDC is compared with the
 record only and the output says so. The pins come from `script/helpers/Addresses.sol` in the checked-out tag.
 The tool's table of which constant each chain pins is checked against `Deploy.networkConfig` and
@@ -292,7 +292,7 @@ the run at that point. Raise its fee or wait, then resume.
 
 ## Step 1b, the Owner and Admin Safes set the role delays
 
-Genesis leaves every role at execution delay 0 and every grant delay at 0, and no delay is read from config
+Genesis leaves every role at execution delay 0 and every role grant delay at 0, and no delay is read from config
 (owner ruling 2026-12-07). Until the Owner Safe sets the Curator's delay, the Curator acts with no delay and
 the Guardian has nothing to cancel. **Run this step in the same deploy session, after `verify-genesis` and
 before any Curator proposal** (the venue listings of Step 3 and every admission of Steps 6 and 7 are Curator
@@ -300,30 +300,33 @@ calls). Base Sepolia runs this step too, with the same values as mainnet, so the
 executes its Curator batches as mainnet does.
 
 ```
-make propose-set-role-delays CORE=<MetaVifi> CURATOR_DELAY=<seconds> GRANT_DELAY=<seconds> CHAIN_ID=<id>
+make propose-set-role-delays CORE=<MetaVifi> CURATOR_DELAY=<seconds> ROLE_GRANT_DELAY=<seconds> CHAIN_ID=<id>
 ```
 
-Both values are arguments. The mainnet Curator delay is 1 day (`CURATOR_DELAY=86400`, the owner's ruling); the
-mainnet grant delay is not ruled yet (issue #307), so pass the agreed value and do not copy a default. Base
-Sepolia takes the same two values (owner ruling 2026-12-10): the same grant delay as mainnet, whatever #307
-rules. The recipe refuses an empty `GRANT_DELAY`, so a Sepolia run waits for that ruling. The script sends
-nothing. It simulates each batch as its Safe, reads the result back from the role, and writes up to two
+Both values are arguments, and the recipe refuses an empty one. Mainnet and Base Sepolia take the same two values
+(owner rulings; the role grant delay on 2026-12-15): a Curator delay of 1 day (`CURATOR_DELAY=86400`) and a role
+grant delay of 1 day (`ROLE_GRANT_DELAY=86400`). The Owner batch applies at once and the Admin batch five days
+after it runs. The deploy does not wait for those five days: only future role grants do. The Admin and the Owner
+keep no execution delay: each is a Safe, and its signing round is its delay. The script sends nothing. It
+simulates each batch as its Safe, reads the result back from the role, and writes up to two
 batches to `output/safe/<chainId>/`:
 
 - `set-role-delays.owner.json`, from the Owner Safe: `grantRole(1, <Curator Safe>, CURATOR_DELAY)`. An
   increase applies at once. A cut applies after the difference between the old and the new delay.
   `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`).
-- `set-role-delays.admin.json`, from the Admin Safe: `setGrantDelay(role, GRANT_DELAY)` for each of the five
-  roles. This is the Admin's door, not the Owner's. OpenZeppelin applies a grant delay change after the longer
-  of five days (`minSetback`) and the size of a cut, so each role reads its old value until then. Set the grant delay at least as
+- `set-role-delays.admin.json`, from the Admin Safe: `setGrantDelay(role, ROLE_GRANT_DELAY)` for each of the five
+  roles. This is the Admin's door, not the Owner's. OpenZeppelin applies a role grant delay change after the longer
+  of five days (`minSetback`) and the size of a cut, so each role reads its old value until then. Set the role grant delay at least as
   long as the Curator's delay: the Owner can revoke the Curator and appoint it again with any execution delay,
-  waiting only the grant delay, so a shorter grant delay makes the Curator's delay a starting value.
+  waiting only the role grant delay, so a shorter role grant delay makes the Curator's delay a starting value.
 
-A role already at its target is left out, and a run with nothing to change stops. A grant delay change that
+A role already at its target is left out, and a run with nothing to change stops. A role grant delay change that
 is still pending counts as done, so a rerun before it takes effect proposes nothing for it.
+The Curator actions of the first deployment (the venue listings of Step 3 and the admissions of Steps 6 and 7) are
+scheduled together and executed together one day later, the same path with no currency or several.
 Import each batch into its Safe and sign as in "Prepare and post a ViFi Safe
 transaction". Then check: `getAccess(1, <Curator Safe>)` returns `currentDelay` equal to `CURATOR_DELAY`, and
-after five days `getRoleGrantDelay(role)` returns `GRANT_DELAY` for every role.
+after five days `getRoleGrantDelay(role)` returns `ROLE_GRANT_DELAY` for every role.
 
 ## Step 2, the read lens
 
@@ -825,8 +828,7 @@ deployed from this build. Do these in order:
    that value is `<hash>`. On 2026-12-07 the gate bound verifier `0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5`
    (`Addresses.RECLAIM_VERIFIER_BASE_SEPOLIA`), prefix `https://www.cbn.gov.ng/` and hash
    `0xa3b2d6461acbf148def5d33d01551c46d72b4b3f635c946251127b2efda326e2` for NGN. Send the Safe
-   transaction from the Curator Safe (`curator` in `config.toml` `[governance.84532]`,
-   `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0`) to the gate, with the call data and no value. The
+   transaction from the Curator Safe (`curator` in `config.toml` `[governance.84532]`) to the gate, with the call data and no value. The
    Sepolia governance lets the Curator call selector `0xcd50a65b` with no delay (`canCall` is `(true,
    0)`, and it is `(false, 0)` for `0x623c95a7`), so the call runs at once. An `eth_call` of the same
    call data from the Curator Safe returns without a revert [read-only check, 2026-12-07]. Record the

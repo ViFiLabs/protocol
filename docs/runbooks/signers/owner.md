@@ -11,7 +11,7 @@ The Owner appoints and removes the Curator and the Allocator, sets the vifiUSDC 
 | Job | Contract | Function | Takes effect | Signing |
 |---|---|---|---|---|
 | [Remove a Curator or Allocator](#remove-a-curator-or-allocator) | `VifiGovernance` | `revokeRole(roleId, account)` | at once | fast path allowed |
-| [Appoint a Curator or Allocator](#appoint-a-curator-or-allocator) | `VifiGovernance` | `grantRole(roleId, account, executionDelay)` | after the grant delay | full process |
+| [Appoint a Curator or Allocator](#appoint-a-curator-or-allocator) | `VifiGovernance` | `grantRole(roleId, account, executionDelay)` | after the role grant delay | full process |
 | [Change the Curator's delay](#change-the-curators-delay) | `VifiGovernance` | `grantRole(1, curator, newDelay)` | a rise at once; a cut after the difference | full process |
 | [Set the vifiUSDC fees](#set-the-vifiusdc-fees) | `VifiUSDC` | `setFees(entry, exit, mgmt, perf)` | at once | full process |
 | [Collect the manager fee](#collect-the-manager-fee) | `MetaVifi` | `collectManagerFee(to, amount)` | at once | full process |
@@ -28,7 +28,7 @@ The Owner cannot appoint or remove the Guardian, the Owner or the Admin. A reque
 
 | Safe | Base Sepolia | Domain hash on your device |
 |---|---|---|
-| Owner | `0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129` | `0xc08a720cd5b103d1a6b856b6a8be8932645c733d66b223644e6d1df16fc9a558` |
+| Owner | `0x807c412fe3dD66a21C27424C1AcF33709f9a9397` | `0xc2507cfa714df2db2c255501ed055619d0c57c3cc11a4c690d5431c164ef8d16` |
 
 "Full process" means [How to check and sign a ViFi Safe transaction](how-to-sign.md), with the hashes posted by a proposer.
 
@@ -53,8 +53,8 @@ Appoint a replacement afterwards ([Appoint a Curator or Allocator](#appoint-a-cu
 
    | Remove | Calldata (Base Sepolia) |
    |---|---|
-   | Curator Safe `0xeaD4…45F0` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000001000000000000000000000000ead4bb08fad2b3891e955f7ea9cf60f1e25145f0` |
-   | Allocator Safe `0x22e4…F3D3` | `0xb7d2b162000000000000000000000000000000000000000000000000000000000000000200000000000000000000000022e42fbb99c07375360c015978c3d0817e59f3d3` |
+   | Curator Safe `0xE465…29F3` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000001000000000000000000000000e46519184cd56eb280c129b0feda4a98bf3429f3` |
+   | Allocator Safe `0xC31b…C27c` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000002000000000000000000000000c31bcb72f87c25954a4a855d5c8e62a15535c27c` |
 
    The calldata names the Safe being removed, so it differs on each network. Each row starts with `0xb7d2b162` (`revokeRole`), then the role id, then the Safe's address.
 4. **Create batch → Send batch**, after checking the device as below. Post the nonce and the hashes your device showed.
@@ -86,7 +86,7 @@ The call is `grantRole(roleId, account, executionDelay)`. Check each argument:
   - **Curator:** the agreed Curator delay (mainnet and Base Sepolia: 1 day, 86,400 seconds, the team's decisions of 2026-12-07 and 2026-12-10). Check the Curator's current delay first with `getAccess` (role id 1, the Curator Safe) and keep it unless the request says to change it. `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`), so the agreed mainnet delay must be at most 3 days. **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
   - **Allocator:** `0`. The Allocator acts at once by design.
 
-The new holder can act only after the role's grant delay. Genesis grants every role with a grant delay of 0. Base Sepolia gets the same grant delay as mainnet, see issue #307, which has not ruled a value yet. A grant delay above 0 takes effect five days after the Admin Safe calls `setGrantDelay`, and the grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.
+The new holder can act only after the role grant delay. Genesis grants every role with a role grant delay of 0. Mainnet and Base Sepolia set it to 1 day (86,400 seconds, the owner's ruling of 2026-12-15) with `make propose-set-role-delays`. A role grant delay above 0 takes effect five days after the Admin Safe calls `setGrantDelay`, and the role grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.
 
 **To move a role to a new Safe**, appoint the new one first, wait until its `since` has passed, check it can act, then remove the old one. In an emergency, remove first and appoint after.
 
@@ -94,14 +94,14 @@ The new holder can act only after the role's grant delay. Genesis grants every r
 
 ## Change the Curator's delay
 
-The Curator's delay is the time the Guardian has to cancel a Curator action. Deployment grants the Curator with a delay of 0 and no config file holds a delay, so **the first request after deployment is this one**: the proposer builds it with `make propose-set-role-delays` (mainnet and Base Sepolia: 1 day, 86,400 seconds). Until it has run, the Curator acts with no delay. The grant delay is not yours to set: it is the Admin Safe's call, `setGrantDelay`, and it applies five days after that call.
+The Curator's delay is the time the Guardian has to cancel a Curator action. Deployment grants the Curator with a delay of 0 and no config file holds a delay, so **the first request after deployment is this one**: the proposer builds it with `make propose-set-role-delays` (mainnet and Base Sepolia: 1 day, 86,400 seconds). Until it has run, the Curator acts with no delay. The role grant delay is not yours to set: it is the Admin Safe's call, `setGrantDelay` (mainnet and Base Sepolia: 1 day), and it applies five days after that call.
 
 To change the delay, call `grantRole` again for the existing Curator, with the new delay:
 
 - **A longer delay** takes effect at once.
 - **A shorter delay** takes effect only after the difference: cutting 7 days to 2 days takes 5 days to apply.
 
-Removing the Curator and appointing it again with a shorter delay skips that wait: the new delay applies after the grant delay alone. So the Curator's delay holds only as long as the grant delay does: the grant delay should be at least as long as the Curator's delay. **Stop if a request removes and re-appoints the Curator in one batch**, unless the request says that is the purpose.
+Removing the Curator and appointing it again with a shorter delay skips that wait: the new delay applies after the role grant delay alone. So the Curator's delay holds only as long as the role grant delay does: the role grant delay should be at least as long as the Curator's delay. **Stop if a request removes and re-appoints the Curator in one batch**, unless the request says that is the purpose.
 
 ## Set the vifiUSDC fees
 

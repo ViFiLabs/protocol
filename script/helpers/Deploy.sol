@@ -986,11 +986,11 @@ library Deploy {
     /// Allocator and `ADMIN_ROLE` administers the Owner and the Guardian, so `deployer` has to
     /// keep each administering role alive until after the last call that needs it. Dropping Admin
     /// first would strand every revocation below it and leave the deploy key seated forever.
-    /// @dev WHY NO GRANT-DELAY GUARD. A grant that had to wait would be a lock-out: the new holder
+    /// @dev WHY NO ROLE-GRANT-DELAY GUARD. A grant that had to wait would be a lock-out: the new holder
     /// would not be live when the deploy key stood down. It cannot happen here. `_setGrantDelay`
     /// goes through `Time.withUpdate`, which applies OpenZeppelin's `minSetback()` of 5 days to
-    /// every change including the constructor's own, so every grant delay reads **zero** for the
-    /// first five days whatever the grant delay is set to (`VifiGovernance`'s header). The
+    /// every change including the constructor's own, so every role grant delay reads **zero** for the
+    /// first five days whatever the role grant delay is set to (`VifiGovernance`'s header). The
     /// sweep runs inside the deploy transaction, which is always inside that window.
     /// @dev THE CURATOR'S EXECUTION DELAY IS CARRIED, not reset. It is a property of the member
     /// rather than of the role, so re-granting without `d.curator` would silently hand the
@@ -1807,8 +1807,8 @@ library Deploy {
         });
     }
 
-    /// @notice The Admin's calls that set the grant delay of each of the five roles to `delay`, leaving out a
-    /// role whose grant delay reads `delay`.
+    /// @notice The Admin's calls that set the role grant delay of each of the five roles to `delay`, leaving out a
+    /// role that already reads `delay`.
     /// @dev `setGrantDelay` is an Admin door, not the Owner's. A change applies after the longer of five days
     /// (OpenZeppelin's minimum setback) and the size of a cut, and the live read shows only the value in
     /// force. To count a pending change, a caller reads at a time past `grantDelayWait`, as
@@ -1829,7 +1829,7 @@ library Deploy {
         }
     }
 
-    /// @notice A wait after which every grant delay change made so far, and any one an Admin call makes now,
+    /// @notice A wait after which every role grant delay change made so far, and any one an Admin call makes now,
     /// has taken effect.
     /// @dev OpenZeppelin applies a change after the longer of `minSetback()` and the amount of a cut from the
     /// value in force. A change still pending was made while the value now in force was already in force, so
@@ -1842,7 +1842,7 @@ library Deploy {
         }
     }
 
-    /// @dev The five roles that carry a grant delay.
+    /// @dev The five roles that carry a role grant delay.
     function _grantDelayRoles(VifiGovernance gov) private view returns (uint64[5] memory roles) {
         roles = [gov.ADMIN_ROLE(), gov.OWNER_ROLE(), gov.CURATOR_ROLE(), gov.ALLOCATOR_ROLE(), gov.GUARDIAN_ROLE()];
     }

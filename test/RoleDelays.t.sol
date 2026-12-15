@@ -59,7 +59,7 @@ contract RoleDelaysTest is Test {
         });
     }
 
-    /// @dev What genesis builds: every role and the grant delay at zero.
+    /// @dev What genesis builds: every role and the role grant delay at zero.
     function _genesis(VifiGovernance.Appointment memory a) internal returns (VifiGovernance) {
         return new VifiGovernance(a, VifiGovernance.Delays({curator: 0, grant: 0}), 1 days);
     }
@@ -159,7 +159,7 @@ contract RoleDelaysTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                The Admin's grant delay calls               */
+    /*             The Admin's role grant delay calls             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_grantDelayCalls_buildsOneSetGrantDelayCallPerRole() public view {
@@ -188,7 +188,7 @@ contract RoleDelaysTest is Test {
         assertEq(Deploy.grantDelayCalls(gov, GRANT_DELAY).length, 0, "and nothing left to propose");
     }
 
-    /// @dev The Owner has no door on the grant delay: it is the Admin's.
+    /// @dev The Owner has no door on the role grant delay: it is the Admin's.
     function test_grantDelayCalls_theOwnerCannotSendThem() public {
         uint64 curatorRole = gov.CURATOR_ROLE();
         uint64 adminRole = gov.ADMIN_ROLE();
@@ -271,7 +271,7 @@ contract RoleDelaysTest is Test {
         assertGt(holders.owner.balance, 0, "and so can the Owner Safe");
     }
 
-    /// @dev A grant delay of zero on a table at zero builds no Admin batch, and a run with nothing left to
+    /// @dev A role grant delay of zero on a table at zero builds no Admin batch, and a run with nothing left to
     /// change stops by name.
     function test_proposal_leavesOutABatchWithNothingToChangeAndStopsWhenAllIsSet() public {
         (, address metaVifi) = _sepoliaGovernance();
@@ -279,14 +279,14 @@ contract RoleDelaysTest is Test {
         (SafeBatch.Call[] memory ownerCalls, SafeBatch.Call[] memory adminCalls) =
             new ProposeSetRoleDelays().run(metaVifi, CURATOR_DELAY, 0);
         assertEq(ownerCalls.length, 1, "the Owner batch is built");
-        assertEq(adminCalls.length, 0, "no Admin batch at an unchanged grant delay");
+        assertEq(adminCalls.length, 0, "no Admin batch at an unchanged role grant delay");
 
         ProposeSetRoleDelays script = new ProposeSetRoleDelays();
         vm.expectRevert(bytes("role delays: already at the targets"));
         script.run(metaVifi, CURATOR_DELAY, 0);
     }
 
-    /// @dev The first run leaves the grant delay pending for five days. A rerun inside that time has nothing
+    /// @dev The first run leaves the role grant delay pending for five days. A rerun inside that time has nothing
     /// to propose, so a signed duplicate cannot restart the five-day clock.
     function test_proposal_aRerunWhileTheGrantDelayIsPendingStopsWithNothingToPropose() public {
         (, address metaVifi) = _sepoliaGovernance();
@@ -346,7 +346,7 @@ contract RoleDelaysTest is Test {
         assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), GRANT_DELAY, "the cut lands after its own size");
     }
 
-    /// @dev The wait is the longer of the minimum setback and the largest grant delay in force.
+    /// @dev The wait is the longer of the minimum setback and the largest role grant delay in force.
     function test_grantDelayWait_isTheLongerOfTheMinimumSetbackAndTheLargestDelayInForce() public {
         assertEq(Deploy.grantDelayWait(gov), OZ_MIN_SETBACK, "genesis: the minimum setback");
         uint64 guardianRole = gov.GUARDIAN_ROLE();

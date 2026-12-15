@@ -8,7 +8,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 
-/// @notice Writes the Owner and Admin Safe batches that set the Curator's execution delay and the grant delay on
+/// @notice Writes the Owner and Admin Safe batches that set the Curator's execution delay and the role grant delay on
 /// the live role table, which genesis leaves at zero.
 /// @dev This script sends no transaction. The Owner Safe sends `grantRole` for the Curator (a raise applies at
 /// once, a cut after the difference). The Admin Safe sends `setGrantDelay` for each of the five roles, because
@@ -26,7 +26,7 @@ contract ProposeSetRoleDelays is ScriptUtils {
         VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(_config(), block.chainid);
 
         ownerCalls = Deploy.curatorDelayCalls(gov, holders.curator, curatorDelay);
-        // A grant delay change stays pending for the minimum setback or the size of a cut, and the live read
+        // A role grant delay change stays pending for the minimum setback or the size of a cut, and the live read
         // shows only the value in force. Reading after the longest such wait counts every pending change, so a
         // rerun never proposes one twice. The clock is read through the cheatcode: the compiler may re-read
         // `block.timestamp` after a warp.
@@ -55,22 +55,28 @@ contract ProposeSetRoleDelays is ScriptUtils {
         if (adminCalls.length != 0) {
             _runAs(holders.admin, adminCalls);
             vm.warp(nowTimestamp + wait);
-            require(gov.getRoleGrantDelay(gov.CURATOR_ROLE()) == grantDelay, "role delays: grant delay not applied");
+            require(
+                gov.getRoleGrantDelay(gov.CURATOR_ROLE()) == grantDelay, "role delays: role grant delay not applied"
+            );
             vm.warp(nowTimestamp);
-            console.log("simulated as the Admin: the grant delay calls succeed");
+            console.log("simulated as the Admin: the role grant delay calls succeed");
             adminPath = _writeSafeBatch(
-                holders.admin, "set-role-delays.admin", "Set the grant delay", "Admin sets the grant delay", adminCalls
+                holders.admin,
+                "set-role-delays.admin",
+                "Set the role grant delay",
+                "Admin sets the role grant delay",
+                adminCalls
             );
         }
 
-        console.log("chain:           %s", block.chainid);
-        console.log("VifiGovernance:  %s", address(gov));
-        console.log("curator delay:   %s", curatorDelay);
-        console.log("grant delay:     %s", grantDelay);
-        console.log("owner safe:      %s", holders.owner);
-        console.log("owner batch:     %s", ownerPath);
-        console.log("admin safe:      %s", holders.admin);
-        console.log("admin batch:     %s", adminPath);
-        console.log("A grant delay change applies at most %s seconds after the Admin batch runs.", wait);
+        console.log("chain:            %s", block.chainid);
+        console.log("VifiGovernance:   %s", address(gov));
+        console.log("curator delay:    %s", curatorDelay);
+        console.log("role grant delay: %s", grantDelay);
+        console.log("owner safe:       %s", holders.owner);
+        console.log("owner batch:      %s", ownerPath);
+        console.log("admin safe:       %s", holders.admin);
+        console.log("admin batch:      %s", adminPath);
+        console.log("A role grant delay change applies at most %s seconds after the Admin batch runs.", wait);
     }
 }

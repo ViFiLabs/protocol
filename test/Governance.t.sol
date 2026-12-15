@@ -43,7 +43,7 @@ contract VifiGovernanceTest is Test {
         bytes4(keccak256("Governance__CuratorDelayAboveMax(uint256,uint256)"));
 
     /// @dev OpenZeppelin's `minSetback()`, inherited rather than overridden. Named here because
-    /// the grant-delay tests have to wait it out, and the premise is pinned where it is used.
+    /// the role-grant-delay tests have to wait it out, and the premise is pinned where it is used.
     uint32 internal constant OZ_MIN_SETBACK = 5 days;
 
     VifiGovernance internal governance;
@@ -384,7 +384,7 @@ contract VifiGovernanceTest is Test {
     /// @dev THE ADMIN CANNOT APPOINT A CURATOR DIRECTLY, which the "Admin holds structure" framing
     /// makes easy to assume the opposite of. `CURATOR_ROLE` is administered by the Owner, so the
     /// Admin is refused -- it would first have to grant itself `OWNER_ROLE`, a visible step that
-    /// waits the grant delay. D81 in this topology: holding a tier is not holding the tiers below.
+    /// waits the role grant delay. D81 in this topology: holding a tier is not holding the tiers below.
     function test_admin_cannotAppointACuratorDirectly() public {
         uint64 curatorRole = governance.CURATOR_ROLE();
         uint64 ownerRole = governance.OWNER_ROLE();
@@ -517,10 +517,10 @@ contract VifiGovernanceTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*              Grant delays, and revocation                  */
+    /*             Role grant delays, and revocation              */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The configured grant delay reaches all five roles, and it does NOT land at deployment:
+    /// @dev The configured role grant delay reaches all five roles, and it does NOT land at deployment:
     /// setting it goes through `Time.withUpdate`, which applies OpenZeppelin's `minSetback()` even
     /// to the first change off zero. Pinned in both directions -- inert on day zero, live after
     /// the setback -- so the five-day window is a documented property rather than a surprise.
@@ -536,13 +536,13 @@ contract VifiGovernanceTest is Test {
         uint64[5] memory roles =
             [g.ADMIN_ROLE(), g.OWNER_ROLE(), g.CURATOR_ROLE(), g.ALLOCATOR_ROLE(), g.GUARDIAN_ROLE()];
         for (uint256 i = 0; i < roles.length; i++) {
-            assertEq(g.getRoleGrantDelay(roles[i]), 3 days, "the grant delay is live on every role");
+            assertEq(g.getRoleGrantDelay(roles[i]), 3 days, "the role grant delay is live on every role");
         }
     }
 
     /// @dev AND IT ACTUALLY DELAYS AN APPOINTMENT IN EACH OF THE FIVE, granted by each role's own
     /// admin. Read through `hasRole`, which reports a pending member as NOT a member -- so a
-    /// grant delay that was configured but never applied would fail here rather than in a getter.
+    /// role grant delay that was configured but never applied would fail here rather than in a getter.
     function test_grantDelay_delaysAnAppointmentInEachRole() public {
         VifiGovernance.Delays memory d = _delays();
         d.grant = 1 days;
@@ -571,7 +571,7 @@ contract VifiGovernanceTest is Test {
 
         for (uint256 i = 0; i < roles.length; i++) {
             (bool pending,) = g.hasRole(roles[i], next[i]);
-            assertFalse(pending, "not a member while the grant delay runs");
+            assertFalse(pending, "not a member while the role grant delay runs");
         }
 
         vm.warp(block.timestamp + 1 days);
@@ -582,14 +582,14 @@ contract VifiGovernanceTest is Test {
     }
 
     /// @dev REVOCATION IS IMMEDIATE, and it is pinned because it is the documented asymmetry the
-    /// Guardian's placement rests on. A grant waits the grant delay; a revoke waits nothing --
-    /// asserted here WITH a live grant delay, so the test cannot pass by both being instant.
+    /// Guardian's placement rests on. A grant waits the role grant delay; a revoke waits nothing --
+    /// asserted here WITH a live role grant delay, so the test cannot pass by both being instant.
     function test_revocation_isImmediateEvenUnderAGrantDelay() public {
         VifiGovernance.Delays memory d = _delays();
         d.grant = 3 days;
         VifiGovernance g = _deploy(_appointment(), d, EXPIRATION);
         vm.warp(block.timestamp + OZ_MIN_SETBACK);
-        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), 3 days, "a grant delay is live");
+        assertEq(g.getRoleGrantDelay(g.CURATOR_ROLE()), 3 days, "a role grant delay is live");
 
         uint64 curatorRole = g.CURATOR_ROLE();
         uint64 guardianRole = g.GUARDIAN_ROLE();
