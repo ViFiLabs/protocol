@@ -76,17 +76,18 @@
 # chain with no table is refused before anything deploys, and every one of the
 # five is refused at zero (Deploy.resolveGovernance).
 #
-# THE REMAINING GAP. These are Safes (verified on-chain 2026-09-29: Safe 1.5.0,
-# 2 of 3; the Owner is Safe 1.4.1, 2 of 4), but not yet behind a Zodiac Delay.
+# THE REMAINING GAP. These are Safes (Admin and Owner verified on-chain 2026-12-15:
+# 2 of 4 each; the Curator, Allocator and Guardian are not yet activated on-chain, so
+# they need a first Safe transaction before they can sign), but not yet behind a Zodiac Delay.
 # The enforcement surface is
 # feature-complete against canon's modifier surface and is NOT feature-parity
 # with canon's threat model until the Admin and Owner act through a delay.
 [governance.84532]
-admin     = "0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4"
-owner     = "0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129"
-curator   = "0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0"
-allocator = "0x22e42fBB99C07375360c015978c3d0817e59F3D3"
-guardian  = "0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa"
+admin     = "0x3f515e78C08c2b64aDd3648958e57B575D846FD4"
+owner     = "0x807c412fe3dD66a21C27424C1AcF33709f9a9397"
+curator   = "0xE46519184Cd56Eb280C129b0FEda4A98bf3429F3"
+allocator = "0xC31bcB72f87C25954A4a855d5c8e62A15535C27c"
+guardian  = "0xf58aC8A8D935dC027C4ea146039B1F6Ac154597F"
 
 # Base mainnet. THE FIVE SAFES DO NOT EXIST YET, so each holder below is the
 # zero address, which Deploy.resolveGovernance refuses by name ("governance:

@@ -438,11 +438,11 @@ contract NetworkConfigTest is Test {
 
     function test_resolveGovernance_baseSepoliaTableIsTheFiveSafes() public view {
         VifiGovernance.Appointment memory a = wrapper.resolveGovernance(config, Addresses.BASE_SEPOLIA);
-        assertEq(a.admin, 0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4, "admin safe");
-        assertEq(a.owner, 0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129, "owner safe");
-        assertEq(a.curator, 0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0, "curator safe");
-        assertEq(a.allocator, 0x22e42fBB99C07375360c015978c3d0817e59F3D3, "allocator safe");
-        assertEq(a.guardian, 0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa, "guardian safe");
+        assertEq(a.admin, 0x3f515e78C08c2b64aDd3648958e57B575D846FD4, "admin safe");
+        assertEq(a.owner, 0x807c412fe3dD66a21C27424C1AcF33709f9a9397, "owner safe");
+        assertEq(a.curator, 0xE46519184Cd56Eb280C129b0FEda4A98bf3429F3, "curator safe");
+        assertEq(a.allocator, 0xC31bcB72f87C25954A4a855d5c8e62A15535C27c, "allocator safe");
+        assertEq(a.guardian, 0xf58aC8A8D935dC027C4ea146039B1F6Ac154597F, "guardian safe");
     }
 
     /// @dev The Safes exist on one chain only, so a chain without a table is refused by name rather
