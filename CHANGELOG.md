@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.2](https://github.com/ViFiLabs/protocol/compare/v0.5.1...v0.5.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **governance:** give a Safe ETH before a proposal simulates as it ([39be3c9](https://github.com/ViFiLabs/protocol/commit/39be3c958d66daa94a03ac3b436484b7c6ac04dd))
+* **governance:** give a Safe ETH before a proposal simulates as it ([cfb99a8](https://github.com/ViFiLabs/protocol/commit/cfb99a884580b996166eb4db9f03d7717728d2c2))
+
 ## [0.5.1](https://github.com/ViFiLabs/protocol/compare/v0.5.0...v0.5.1) (2026-12-14)
 
 
