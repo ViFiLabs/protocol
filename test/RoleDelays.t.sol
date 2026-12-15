@@ -256,6 +256,21 @@ contract RoleDelaysTest is Test {
         );
     }
 
+    /// @dev A forge script run on a fork charges the gas of a call to the pranked sender, and a Safe holds no ETH
+    /// of its own, so the Admin step reverted with empty data on Base Sepolia while every test, which runs at
+    /// gas price zero, passed. The proposal now tops up each Safe it sends as, so the call has gas to spend.
+    function test_proposal_topsUpTheSafesItSimulatesAs() public {
+        (, address metaVifi) = _sepoliaGovernance();
+        VifiGovernance.Appointment memory holders = Deploy.resolveGovernance(vm.readFile("config.toml"), block.chainid);
+        assertEq(holders.admin.balance, 0, "the Admin Safe starts empty");
+        assertEq(holders.owner.balance, 0, "and so does the Owner Safe");
+
+        new ProposeSetRoleDelays().run(metaVifi, CURATOR_DELAY, GRANT_DELAY);
+
+        assertGt(holders.admin.balance, 0, "the Admin Safe can pay for its simulated calls");
+        assertGt(holders.owner.balance, 0, "and so can the Owner Safe");
+    }
+
     /// @dev A grant delay of zero on a table at zero builds no Admin batch, and a run with nothing left to
     /// change stops by name.
     function test_proposal_leavesOutABatchWithNothingToChangeAndStopsWhenAllIsSet() public {
