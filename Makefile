@@ -583,7 +583,7 @@ propose-set-theta-min: check-rpc check-core
 # proposal is a simulation and sends no transaction, so it has no broadcast twin.
 propose-set-role-delays: check-rpc check-core
 	@test -n "$(CURATOR_DELAY)" || { echo "error: set CURATOR_DELAY (seconds, e.g. 86400 for 1 day)"; exit 1; }
-	@test -n "$(ROLE_GRANT_DELAY)" || { echo "error: set ROLE_GRANT_DELAY (seconds; the owner has not ruled a mainnet value)"; exit 1; }
+	@test -n "$(ROLE_GRANT_DELAY)" || { echo "error: set ROLE_GRANT_DELAY (seconds, e.g. 86400 for 1 day)"; exit 1; }
 	@$(FORGE) script script/propose/ProposeSetRoleDelays.s.sol:ProposeSetRoleDelays \
 		--sig "run(address,uint32,uint32)" $(CORE) $(CURATOR_DELAY) $(ROLE_GRANT_DELAY) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)

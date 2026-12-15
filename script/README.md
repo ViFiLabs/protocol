@@ -303,11 +303,12 @@ executes its Curator batches as mainnet does.
 make propose-set-role-delays CORE=<MetaVifi> CURATOR_DELAY=<seconds> ROLE_GRANT_DELAY=<seconds> CHAIN_ID=<id>
 ```
 
-Both values are arguments. The mainnet Curator delay is 1 day (`CURATOR_DELAY=86400`, the owner's ruling); the
-mainnet role grant delay is not ruled yet (issue #307), so pass the agreed value and do not copy a default. Base
-Sepolia takes the same two values (owner ruling 2026-12-10): the same role grant delay as mainnet, whatever #307
-rules. The recipe refuses an empty `ROLE_GRANT_DELAY`, so a Sepolia run waits for that ruling. The script sends
-nothing. It simulates each batch as its Safe, reads the result back from the role, and writes up to two
+Both values are arguments, and the recipe refuses an empty one. Mainnet and Base Sepolia take the same two values
+(owner rulings; the role grant delay on 2026-12-15): a Curator delay of 1 day (`CURATOR_DELAY=86400`) and a role
+grant delay of 1 day (`ROLE_GRANT_DELAY=86400`). The Owner batch applies at once and the Admin batch five days
+after it runs. The deploy does not wait for those five days: only future role grants do. The Admin and the Owner
+keep no execution delay: each is a Safe, and its signing round is its delay. The script sends nothing. It
+simulates each batch as its Safe, reads the result back from the role, and writes up to two
 batches to `output/safe/<chainId>/`:
 
 - `set-role-delays.owner.json`, from the Owner Safe: `grantRole(1, <Curator Safe>, CURATOR_DELAY)`. An
@@ -321,6 +322,8 @@ batches to `output/safe/<chainId>/`:
 
 A role already at its target is left out, and a run with nothing to change stops. A role grant delay change that
 is still pending counts as done, so a rerun before it takes effect proposes nothing for it.
+The Curator actions of the first deployment (the venue listings of Step 3 and the admissions of Steps 6 and 7) are
+scheduled together and executed together one day later, the same path with no currency or several.
 Import each batch into its Safe and sign as in "Prepare and post a ViFi Safe
 transaction". Then check: `getAccess(1, <Curator Safe>)` returns `currentDelay` equal to `CURATOR_DELAY`, and
 after five days `getRoleGrantDelay(role)` returns `ROLE_GRANT_DELAY` for every role.

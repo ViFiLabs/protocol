@@ -38,7 +38,7 @@ contract StandInSafe {}
 /// holds five zero addresses on purpose (the Safes do not exist yet) and the NGN `issuer` is a placeholder, so
 /// the five role holders and the Issuer are stand-ins made here. Nothing else is overridden: the USDC, the
 /// PoolManager, Permit2, the Reclaim verifier and the cNGN are the pinned `Addresses` constants, every other
-/// value comes from the shipped files, and the stand-in role grant delay is the one value the runbook leaves open.
+/// value comes from the shipped files, and the two delays are the ruled ones.
 /// @dev THE LEGS ARE `deal`T, NOT MINTED. The Issuer's cNGN and USDC and the LP's USDC are written straight
 /// into the real tokens' balance slots, since no key of ours can mint either.
 contract MainnetForkGenesisTest is Test {
@@ -47,8 +47,8 @@ contract MainnetForkGenesisTest is Test {
 
     /// @dev The mainnet Curator delay, `config.toml`: the admission timelock and the Guardian's veto window.
     uint32 internal constant CURATOR_DELAY = 1 days;
-    /// @dev A stand-in: the role grant delay is unruled and #307 sets the real one. It is set equal to the Curator's
-    /// delay, the least `config.toml` advises (the effective Curator timelock is at most the role grant delay).
+    /// @dev The mainnet role grant delay. It equals the Curator's delay, the least `config.toml` advises (the effective
+    /// Curator timelock is at most the role grant delay).
     uint32 internal constant GRANT_DELAY = 1 days;
     /// @dev OpenZeppelin's minimum setback, which every role grant delay change waits out.
     uint256 internal constant MIN_SETBACK = 5 days;
@@ -489,7 +489,7 @@ contract MainnetForkGenesisTest is Test {
         }
         vm.warp(block.timestamp + MIN_SETBACK);
         for (uint256 i = 0; i < ROLE_COUNT; i++) {
-            assertEq(g.governance.getRoleGrantDelay(roles[i]), GRANT_DELAY, "the stand-in role grant delay applies");
+            assertEq(g.governance.getRoleGrantDelay(roles[i]), GRANT_DELAY, "the role grant delay applies");
         }
         assertEq(Deploy.grantDelayCalls(g.governance, GRANT_DELAY).length, 0, "a rerun proposes nothing");
         assertEq(Deploy.curatorDelayCalls(g.governance, curator, CURATOR_DELAY).length, 0, "nor a second Owner call");

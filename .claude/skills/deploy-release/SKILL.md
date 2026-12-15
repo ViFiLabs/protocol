@@ -24,9 +24,9 @@ Official deployments run only from a release-please tag. The tag is the code; `b
 
 ## 2b. Phase 1b: role delays (Owner and Admin Safes)
 
-- No delay is in config. Genesis leaves every role at delay 0. Straight after `verify-genesis`, and before any Curator proposal, run `make propose-set-role-delays CORE=<MetaVifi> CURATOR_DELAY=<seconds> ROLE_GRANT_DELAY=<seconds>` (`script/README.md`, Step 1b). Mainnet Curator delay: 86400 (1 day). Mainnet role grant delay: not ruled (issue #307), so take the agreed value from the owner and do not invent one. Base Sepolia runs this phase too, with the same two values as mainnet.
-- It writes an Owner batch (`grantRole` for the Curator; an increase applies at once) and an Admin batch (`setGrantDelay` for the five roles; applies five days later). The signers run them. Until the Owner batch has run, the Curator acts with no delay: do not propose a currency, a venue or any other Curator call first.
-- Confirm on chain: `getAccess(1, <Curator Safe>)` shows `currentDelay` equal to the Curator delay. After five days `getRoleGrantDelay` shows the role grant delay for each role. Every later tool reads these live values.
+- No delay is in config. Genesis leaves every role at delay 0. Straight after `verify-genesis`, and before any Curator proposal, run `make propose-set-role-delays CORE=<MetaVifi> CURATOR_DELAY=86400 ROLE_GRANT_DELAY=86400` (`script/README.md`, Step 1b). Mainnet and Base Sepolia take the same two ruled values: Curator delay 86400 (1 day) and role grant delay 86400 (1 day). Do not pass another value. The Admin and the Owner keep no execution delay: each is a Safe, and its signing round is its delay.
+- It writes an Owner batch (`grantRole` for the Curator; an increase applies at once) and an Admin batch (`setGrantDelay` for the five roles; applies five days later). The signers run them. The deploy does not wait for the five days: only future role grants do. The Curator actions of the first deployment are scheduled together and executed together one day later, the same path with no currency or several. Until the Owner batch has run, the Curator acts with no delay: do not propose a currency, a venue or any other Curator call first.
+- Confirm on chain: `getAccess(1, <Curator Safe>)` shows `currentDelay` equal to the Curator delay. After five days `getRoleGrantDelay` shows 86400 for each role. Every later tool reads these live values.
 
 ## 3. Phase 2: currencies
 

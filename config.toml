@@ -107,14 +107,15 @@ guardian  = "0x0000000000000000000000000000000000000000"
 # Owner Safe sets the Curator's execution delay with grantRole, and the Admin
 # Safe sets the role grant delay with setGrantDelay, both proposed by
 # `make propose-set-role-delays` with the values passed as arguments (mainnet
-# Curator: 1 day). Every tool that needs a delay afterwards (the propose scripts,
-# the runbooks) reads it from the live role: VifiGovernance.getAccess(1, curator)
-# or canCall. Base Sepolia runs the same step with the mainnet values.
+# and Base Sepolia: Curator delay 1 day, role grant delay 1 day). Every tool
+# that needs a delay afterwards (the propose scripts, the runbooks) reads it
+# from the live role: VifiGovernance.getAccess(1, curator) or canCall. Base
+# Sepolia runs the same step with the mainnet values.
 #
 # ONLY THE CURATOR HAS AN EXECUTION DELAY. admin, owner, allocator and guardian
 # all act with zero: the Guardian because a scheduled stop arrives after the
 # emergency, the Allocator because canon's defend answers a market move, and the
-# admin and owner because each is expected to BE a timelock contract.
+# admin and owner because each is a Safe, and its signing round is its delay.
 #
 # The Curator's delay is ONE number doing TWO of canon's jobs (D72): the
 # admission timelock and the Guardian's veto window, since cancel() is available
