@@ -76,9 +76,8 @@
 # chain with no table is refused before anything deploys, and every one of the
 # five is refused at zero (Deploy.resolveGovernance).
 #
-# THE REMAINING GAP. These are Safes (Admin and Owner verified on-chain 2026-12-15:
-# 2 of 4 each; the Curator, Allocator and Guardian are not yet activated on-chain, so
-# they need a first Safe transaction before they can sign), but not yet behind a Zodiac Delay.
+# THE REMAINING GAP. These are Safes (verified on-chain 2026-12-15: Safe 1.5.0,
+# 2 of 4 each, the Allocator 2 of 3), but not yet behind a Zodiac Delay.
 # The enforcement surface is
 # feature-complete against canon's modifier surface and is NOT feature-parity
 # with canon's threat model until the Admin and Owner act through a delay.

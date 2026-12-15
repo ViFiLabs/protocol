@@ -13,7 +13,7 @@ This page is the fast path. Its checks are a shortened form of [How to check and
 | | |
 |---|---|
 | Who decides | The Guardian signers, by signing. Any one of them can propose a pause and queue it; it runs once the Safe's threshold of signers (M of N, shown on the Safe's home screen) have signed. Engineers raise problems with the Guardian signers; they never propose or sign a pause. |
-| Safe | Guardian, `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` on Base Sepolia. |
+| Safe | Guardian, `0xf58aC8A8D935dC027C4ea146039B1F6Ac154597F` on Base Sepolia. |
 | Contract and function | `MetaVifi`, `pause(isGlobal, ccy, duration)` |
 | Delay | None. The pause starts in the block that executes it. |
 | Longest pause | `pauseMax()` on `MetaVifi`, per call. The code allows at most 7 days (604,800 seconds), and `config.toml` sets 7 days. A longer call reverts with `Core__PauseDurationExceedsMax`. Read `pauseMax` on the explorer before you use the 7-day calldata. A pause ends by itself. |
@@ -107,7 +107,7 @@ Each signer, including the one who queued it:
 - [ ] The transaction is a single call: no Multisend, no delegatecall, value 0.
 - [ ] The call goes to `MetaVifi`, at the address in the deployment record.
 - [ ] Safe{Wallet} decodes it as `pause` with the arguments you agreed: `isGlobal` true and `ccy` all zeros, or `isGlobal` false and `ccy` the currency's id from the table above; `duration` 604800.
-- [ ] Your device shows the domain hash `0xbcef86724108f9c4b1be9871053e562a450f0fe47d497169db6998a32861d150` (Guardian Safe, Base Sepolia). A different domain hash means the wrong Safe or the wrong network.
+- [ ] Your device shows the domain hash `0xa055a184557d34d771275c7c6792c07914ad18a8912483bcf998f6a566287625` (Guardian Safe, Base Sepolia). A different domain hash means the wrong Safe or the wrong network.
 - [ ] Your device shows the same message hash as the signer who queued it. Compare it by voice or in the channel.
 
 If a proposer or a technical signer can run `make safe-tx-hash` at once, have them confirm the message hash too. Do not wait for it.

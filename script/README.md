@@ -828,8 +828,7 @@ deployed from this build. Do these in order:
    that value is `<hash>`. On 2026-12-07 the gate bound verifier `0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5`
    (`Addresses.RECLAIM_VERIFIER_BASE_SEPOLIA`), prefix `https://www.cbn.gov.ng/` and hash
    `0xa3b2d6461acbf148def5d33d01551c46d72b4b3f635c946251127b2efda326e2` for NGN. Send the Safe
-   transaction from the Curator Safe (`curator` in `config.toml` `[governance.84532]`,
-   `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0`) to the gate, with the call data and no value. The
+   transaction from the Curator Safe (`curator` in `config.toml` `[governance.84532]`) to the gate, with the call data and no value. The
    Sepolia governance lets the Curator call selector `0xcd50a65b` with no delay (`canCall` is `(true,
    0)`, and it is `(false, 0)` for `0x623c95a7`), so the call runs at once. An `eth_call` of the same
    call data from the Curator Safe returns without a revert [read-only check, 2026-12-07]. Record the

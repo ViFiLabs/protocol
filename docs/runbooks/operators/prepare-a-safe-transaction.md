@@ -138,7 +138,7 @@ The tool rebuilds the transaction from the batch file and the nonce, and prints 
 Post one message per transaction in the signers' channel, in this shape. Signers check every line of it, so leave nothing out.
 
 ```text
-Safe:      Curator, 0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0
+Safe:      Curator, 0xE46519184Cd56Eb280C129b0FEda4A98bf3429F3
 Network:   Base Sepolia (84532)
 Nonce:     9
 What:      Step the venue's exposure cap to 250,000 USDC.

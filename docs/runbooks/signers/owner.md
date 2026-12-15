@@ -28,7 +28,7 @@ The Owner cannot appoint or remove the Guardian, the Owner or the Admin. A reque
 
 | Safe | Base Sepolia | Domain hash on your device |
 |---|---|---|
-| Owner | `0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129` | `0xc08a720cd5b103d1a6b856b6a8be8932645c733d66b223644e6d1df16fc9a558` |
+| Owner | `0x807c412fe3dD66a21C27424C1AcF33709f9a9397` | `0xc2507cfa714df2db2c255501ed055619d0c57c3cc11a4c690d5431c164ef8d16` |
 
 "Full process" means [How to check and sign a ViFi Safe transaction](how-to-sign.md), with the hashes posted by a proposer.
 
@@ -53,8 +53,8 @@ Appoint a replacement afterwards ([Appoint a Curator or Allocator](#appoint-a-cu
 
    | Remove | Calldata (Base Sepolia) |
    |---|---|
-   | Curator Safe `0xeaD4…45F0` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000001000000000000000000000000ead4bb08fad2b3891e955f7ea9cf60f1e25145f0` |
-   | Allocator Safe `0x22e4…F3D3` | `0xb7d2b162000000000000000000000000000000000000000000000000000000000000000200000000000000000000000022e42fbb99c07375360c015978c3d0817e59f3d3` |
+   | Curator Safe `0xE465…29F3` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000001000000000000000000000000e46519184cd56eb280c129b0feda4a98bf3429f3` |
+   | Allocator Safe `0xC31b…C27c` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000002000000000000000000000000c31bcb72f87c25954a4a855d5c8e62a15535c27c` |
 
    The calldata names the Safe being removed, so it differs on each network. Each row starts with `0xb7d2b162` (`revokeRole`), then the role id, then the Safe's address.
 4. **Create batch → Send batch**, after checking the device as below. Post the nonce and the hashes your device showed.

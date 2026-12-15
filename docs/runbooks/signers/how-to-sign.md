@@ -22,11 +22,11 @@ Open a Safe from these addresses, never from a link in a message. Check the netw
 
 | Safe | Base Sepolia (`basesep:`) | What it does |
 |---|---|---|
-| Admin | `0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4` | The role table and the one-time wiring of the core. Appoints the Owner and the Guardian. Acts with no delay. |
-| Owner | `0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129` | Appoints the Curator and the Allocator. Sets the vifiUSDC fees and collects the manager fee. Acts with no delay. |
-| Curator | `0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0` | Admits currencies, lists, caps and delists yield venues (at most four), sets OTC floors (refused while the forward door is posted if they leave more than 25% of the provision of parked fiat to sell), a currency's theta floor, oracle settings and vault epoch timing, declares a termination. Resets an oracle anchor only after the Guardian has approved the range. |
-| Allocator | `0x22e42fBB99C07375360c015978c3d0817e59F3D3` | Moves capital between idle, the hub and the venues. Adds and removes pool depth. Sets the OTC desk's door prices: a price of zero turns a door off. A reverse price below the oracle rate plus the opening premium, less four fees, is refused, and so is a non-zero post while the fee is under 20 bps, the rate is stale or the capacity is over 25% of the provision. Acts with no delay. |
-| Guardian | `0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa` | Pauses the protocol or one currency. Cancels a scheduled Curator or Allocator action. Co-signs a termination. Approves an oracle anchor reset ([Approve an oracle anchor reset](approve-an-oracle-reset.md)). Acts with no delay. |
+| Admin | `0x3f515e78C08c2b64aDd3648958e57B575D846FD4` | The role table and the one-time wiring of the core. Appoints the Owner and the Guardian. Acts with no delay. |
+| Owner | `0x807c412fe3dD66a21C27424C1AcF33709f9a9397` | Appoints the Curator and the Allocator. Sets the vifiUSDC fees and collects the manager fee. Acts with no delay. |
+| Curator | `0xE46519184Cd56Eb280C129b0FEda4A98bf3429F3` | Admits currencies, lists, caps and delists yield venues (at most four), sets OTC floors (refused while the forward door is posted if they leave more than 25% of the provision of parked fiat to sell), a currency's theta floor, oracle settings and vault epoch timing, declares a termination. Resets an oracle anchor only after the Guardian has approved the range. |
+| Allocator | `0xC31bcB72f87C25954A4a855d5c8e62A15535C27c` | Moves capital between idle, the hub and the venues. Adds and removes pool depth. Sets the OTC desk's door prices: a price of zero turns a door off. A reverse price below the oracle rate plus the opening premium, less four fees, is refused, and so is a non-zero post while the fee is under 20 bps, the rate is stale or the capacity is over 25% of the provision. Acts with no delay. |
+| Guardian | `0xf58aC8A8D935dC027C4ea146039B1F6Ac154597F` | Pauses the protocol or one currency. Cancels a scheduled Curator or Allocator action. Co-signs a termination. Approves an oracle anchor reset ([Approve an oracle anchor reset](approve-an-oracle-reset.md)). Acts with no delay. |
 
 The Safe's home screen shows how many signatures it needs, for example "2/3". Read it there, since the Safe's signers can change it.
 
