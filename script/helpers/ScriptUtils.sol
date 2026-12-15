@@ -16,6 +16,10 @@ abstract contract ScriptUtils is Script {
     string internal constant SAFE_DIR = "output/safe/";
     string internal constant PERMIT_DIR = "output/permits/";
 
+    /// @dev ETH a Safe is given before a simulation sends as it. A forge script on a fork charges each call's gas
+    /// to the sender, and a Safe holds no ETH of its own; the real batch is paid for by whoever executes it.
+    uint256 internal constant SIMULATION_GAS_FLOAT = 1 ether;
+
     /// @dev The protocol-level config file.
     function _config() internal view returns (string memory) {
         return vm.readFile(CONFIG_PATH);
@@ -63,6 +67,8 @@ abstract contract ScriptUtils is Script {
 
     /// @dev Sends each call as `safe`, bubbling the first revert as it came.
     function _runAs(address safe, SafeBatch.Call[] memory calls) internal {
+        // Without ETH the first call reverts with empty data before any code runs. It only raises the balance.
+        vm.deal(safe, safe.balance + SIMULATION_GAS_FLOAT);
         for (uint256 i = 0; i < calls.length; i++) {
             vm.prank(safe);
             (bool ok, bytes memory ret) = calls[i].to.call{value: calls[i].value}(calls[i].data);
