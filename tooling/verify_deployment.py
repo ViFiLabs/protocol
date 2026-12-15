@@ -504,7 +504,7 @@ def check_proof_requests(cast, root, record, chain, names, errors, notes):
 
 
 def report_delays(cast, governance, config_text, chain, notes):
-    """Print the Curator's execution delay and each role's grant delay as the governance reports them now.
+    """Print the Curator's execution delay and the role grant delay of each role as the governance reports them now.
 
     Nothing is compared: no delay lives in config. The operator reads these against the delay they meant to set.
     """
@@ -520,7 +520,7 @@ def report_delays(cast, governance, config_text, chain, notes):
     for role_name, key in ROLES.items():
         role = int(cast.call(governance, f"{role_name}()(uint64)")[0].split()[0])
         grants.append(f"{key} {int(cast.call(governance, 'getRoleGrantDelay(uint64)(uint32)', str(role))[0].split()[0])} s")
-    notes.append(f"{line}; grant delay by role: {', '.join(grants)}")
+    notes.append(f"{line}; role grant delay: {', '.join(grants)}")
 
 
 def check_gate_doors(cast, root, names, errors):

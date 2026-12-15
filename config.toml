@@ -103,9 +103,9 @@ guardian  = "0x0000000000000000000000000000000000000000"
 
 # NO DELAY LIVES IN THIS FILE (owner ruling 2026-12-07). A delay is state of a
 # role on chain, and a second copy here would drift from it. Genesis grants every
-# role with execution delay 0 and every grant delay at 0. After the role sweep the
+# role with execution delay 0 and every role grant delay at 0. After the role sweep the
 # Owner Safe sets the Curator's execution delay with grantRole, and the Admin
-# Safe sets the grant delay with setGrantDelay, both proposed by
+# Safe sets the role grant delay with setGrantDelay, both proposed by
 # `make propose-set-role-delays` with the values passed as arguments (mainnet
 # Curator: 1 day). Every tool that needs a delay afterwards (the propose scripts,
 # the runbooks) reads it from the live role: VifiGovernance.getAccess(1, curator)
@@ -121,16 +121,16 @@ guardian  = "0x0000000000000000000000000000000000000000"
 # for the whole scheduled period. VifiGovernance refuses a Curator delay above
 # MAX_CURATOR_DELAY (3 days).
 #
-# The grant delay is the delay before a NEW holder of any of the five roles
+# The role grant delay is the delay before a NEW holder of any of the five roles
 # takes effect. Two caveats, both from OpenZeppelin and neither enforced:
 #
-# - THE EFFECTIVE CURATOR TIMELOCK IS AT MOST THE GRANT DELAY. The owner can
+# - THE EFFECTIVE CURATOR TIMELOCK IS AT MOST THE ROLE GRANT DELAY. The owner can
 #   revoke the Curator and re-grant the same address with any execution delay,
-#   waiting only the grant delay. So the grant delay should be >= the Curator's
+#   waiting only the role grant delay. So the role grant delay should be >= the Curator's
 #   delay, or that delay is only a starting value.
-# - A GRANT DELAY LANDS FIVE DAYS AFTER IT IS SET. Setting it goes through
+# - A ROLE GRANT DELAY LANDS FIVE DAYS AFTER IT IS SET. Setting it goes through
 #   Time.withUpdate, which applies AccessManager's 5-day minSetback to every
-#   change, so a grant delay reads its old value for five days after the Admin
+#   change, so a role grant delay reads its old value for five days after the Admin
 #   sets it. An increase of the Curator's execution delay applies at once; a cut
 #   applies after the difference.
 

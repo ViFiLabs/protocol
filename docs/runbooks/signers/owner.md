@@ -11,7 +11,7 @@ The Owner appoints and removes the Curator and the Allocator, sets the vifiUSDC 
 | Job | Contract | Function | Takes effect | Signing |
 |---|---|---|---|---|
 | [Remove a Curator or Allocator](#remove-a-curator-or-allocator) | `VifiGovernance` | `revokeRole(roleId, account)` | at once | fast path allowed |
-| [Appoint a Curator or Allocator](#appoint-a-curator-or-allocator) | `VifiGovernance` | `grantRole(roleId, account, executionDelay)` | after the grant delay | full process |
+| [Appoint a Curator or Allocator](#appoint-a-curator-or-allocator) | `VifiGovernance` | `grantRole(roleId, account, executionDelay)` | after the role grant delay | full process |
 | [Change the Curator's delay](#change-the-curators-delay) | `VifiGovernance` | `grantRole(1, curator, newDelay)` | a rise at once; a cut after the difference | full process |
 | [Set the vifiUSDC fees](#set-the-vifiusdc-fees) | `VifiUSDC` | `setFees(entry, exit, mgmt, perf)` | at once | full process |
 | [Collect the manager fee](#collect-the-manager-fee) | `MetaVifi` | `collectManagerFee(to, amount)` | at once | full process |
@@ -86,7 +86,7 @@ The call is `grantRole(roleId, account, executionDelay)`. Check each argument:
   - **Curator:** the agreed Curator delay (mainnet and Base Sepolia: 1 day, 86,400 seconds, the team's decisions of 2026-12-07 and 2026-12-10). Check the Curator's current delay first with `getAccess` (role id 1, the Curator Safe) and keep it unless the request says to change it. `VifiGovernance` refuses a Curator delay above 3 days (`MAX_CURATOR_DELAY`), so the agreed mainnet delay must be at most 3 days. **Stop if it is lower than the agreed delay.** A Curator appointed with 0 has no timelock, and the Guardian has nothing to cancel.
   - **Allocator:** `0`. The Allocator acts at once by design.
 
-The new holder can act only after the role's grant delay. Genesis grants every role with a grant delay of 0. Base Sepolia gets the same grant delay as mainnet, see issue #307, which has not ruled a value yet. A grant delay above 0 takes effect five days after the Admin Safe calls `setGrantDelay`, and the grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.
+The new holder can act only after the role grant delay. Genesis grants every role with a role grant delay of 0. Base Sepolia gets the same role grant delay as mainnet, see issue #307, which has not ruled a value yet. A role grant delay above 0 takes effect five days after the Admin Safe calls `setGrantDelay`, and the role grant delay reads 0 until then. To see when a holder can act, read `VifiGovernance` → `getAccess` with the role id and the Safe: `since` is the time it takes effect.
 
 **To move a role to a new Safe**, appoint the new one first, wait until its `since` has passed, check it can act, then remove the old one. In an emergency, remove first and appoint after.
 
@@ -94,14 +94,14 @@ The new holder can act only after the role's grant delay. Genesis grants every r
 
 ## Change the Curator's delay
 
-The Curator's delay is the time the Guardian has to cancel a Curator action. Deployment grants the Curator with a delay of 0 and no config file holds a delay, so **the first request after deployment is this one**: the proposer builds it with `make propose-set-role-delays` (mainnet and Base Sepolia: 1 day, 86,400 seconds). Until it has run, the Curator acts with no delay. The grant delay is not yours to set: it is the Admin Safe's call, `setGrantDelay`, and it applies five days after that call.
+The Curator's delay is the time the Guardian has to cancel a Curator action. Deployment grants the Curator with a delay of 0 and no config file holds a delay, so **the first request after deployment is this one**: the proposer builds it with `make propose-set-role-delays` (mainnet and Base Sepolia: 1 day, 86,400 seconds). Until it has run, the Curator acts with no delay. The role grant delay is not yours to set: it is the Admin Safe's call, `setGrantDelay`, and it applies five days after that call.
 
 To change the delay, call `grantRole` again for the existing Curator, with the new delay:
 
 - **A longer delay** takes effect at once.
 - **A shorter delay** takes effect only after the difference: cutting 7 days to 2 days takes 5 days to apply.
 
-Removing the Curator and appointing it again with a shorter delay skips that wait: the new delay applies after the grant delay alone. So the Curator's delay holds only as long as the grant delay does: the grant delay should be at least as long as the Curator's delay. **Stop if a request removes and re-appoints the Curator in one batch**, unless the request says that is the purpose.
+Removing the Curator and appointing it again with a shorter delay skips that wait: the new delay applies after the role grant delay alone. So the Curator's delay holds only as long as the role grant delay does: the role grant delay should be at least as long as the Curator's delay. **Stop if a request removes and re-appoints the Curator in one batch**, unless the request says that is the purpose.
 
 ## Set the vifiUSDC fees
 

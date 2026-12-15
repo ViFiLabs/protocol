@@ -831,7 +831,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast.curator_delay, self.cast.grant_delay = 86_400, 432_000
         self.assertEqual(self.run_verify()[0], [])
         self.assertNoted("Curator execution delay 86400 s;")
-        self.assertNoted("grant delay by role: admin 432000 s, owner 432000 s, curator 432000 s, "
+        self.assertNoted("role grant delay: admin 432000 s, owner 432000 s, curator 432000 s, "
                          "allocator 432000 s, guardian 432000 s")
 
     def test_the_per_recipe_checks_do_not_print_the_delays(self):

@@ -37,18 +37,18 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 /// the Guardian could remove the pause and the veto in the same transaction as whatever it did next.
 ///
 /// Holding ADMIN_ROLE or OWNER_ROLE is the power to appoint, not to act: neither passes a Curator- or
-/// Allocator-gated function without first being granted that role, after the grant delay.
+/// Allocator-gated function without first being granted that role, after the role grant delay.
 ///
 /// # Operator notes, not enforced on-chain
 ///
 /// The Owner and the Admin are expected to be timelock or multisig contracts, and nothing checks. Both act
 /// with no execution delay, and the Guardian's veto covers only the Curator and the Allocator.
 ///
-/// Set the grant delay at least as long as the Curator's delay. The Owner may revoke a Curator and re-grant
-/// it with any execution delay up to MAX_CURATOR_DELAY, waiting only the grant delay.
+/// Set the role grant delay at least as long as the Curator's delay. The Owner may revoke a Curator and re-grant
+/// it with any execution delay up to MAX_CURATOR_DELAY, waiting only the role grant delay.
 ///
-/// A grant delay takes effect five days after it is set, OpenZeppelin's minimum setback. This holds for the
-/// constructor's first setting and for each later change by the Admin. Until then a grant delay reads its
+/// A role grant delay takes effect five days after it is set, OpenZeppelin's minimum setback. This holds for the
+/// constructor's first setting and for each later change by the Admin. Until then a role grant delay reads its
 /// old value, which is zero before the first setting.
 ///
 /// Nothing in the role table is write-once. The binders refuse a second run, but the Admin can remap any
@@ -67,11 +67,11 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         address guardian; // the pause and the veto; administered by the Admin, not the Owner
     }
 
-    /// @notice The Curator's execution delay and the grant delay every role shares, seconds.
+    /// @notice The Curator's execution delay and the role grant delay every role shares, seconds.
     /// @dev Only the Curator is delayed. The Guardian acts at once because a stop must not wait, the
     /// Allocator because a defend responds to a market move, and the Admin and Owner because each is
     /// expected to be a timelock contract itself. The Curator's delay is also the Guardian's window to
-    /// cancel; keep it at most the grant delay, as the contract header explains. It is at most MAX_CURATOR_DELAY.
+    /// cancel; keep it at most the role grant delay, as the contract header explains. It is at most MAX_CURATOR_DELAY.
     struct Delays {
         uint32 curator;
         uint32 grant; // before a new holder of any role takes effect; applies 5 days after it is set
@@ -100,7 +100,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice Whether bindVault has run.
     bool public vaultBound;
 
-    /// @dev Sets the appointments, the role tree, the Guardian's veto and the grant delays. AccessManager
+    /// @dev Sets the appointments, the role tree, the Guardian's veto and the role grant delays. AccessManager
     /// grants ADMIN_ROLE to a.admin itself.
     /// @dev Each address receives only the role it is appointed to; in particular the Curator is not made an
     /// Allocator, which would hand every Curator the Allocator's functions. The Owner may still appoint one
@@ -268,7 +268,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
 
     /// @inheritdoc AccessManager
     /// @dev The configured execution window: how long a scheduled operation stays executable once valid.
-    /// @dev minSetback is not overridden, so OpenZeppelin's five days applies. It bounds grant-delay and
+    /// @dev minSetback is not overridden, so OpenZeppelin's five days applies. It bounds role-grant-delay and
     /// target-admin-delay changes, not a role's execution delay.
     function expiration() public view override returns (uint32) {
         return i_executionWindow;

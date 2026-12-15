@@ -169,7 +169,7 @@ contract DeployGenesisTest is Test {
         );
     }
 
-    /// @dev No delay comes from config: genesis grants every role at execution delay 0 and every grant delay
+    /// @dev No delay comes from config: genesis grants every role at execution delay 0 and every role grant delay
     /// at 0. The Owner then sets the Curator's delay with the batch `Deploy.curatorDelayCalls` builds, and
     /// the live role carries it from that call.
     function test_genesis_leavesEveryRoleAtDelayZeroAndTheOwnerSetsTheCuratorDelay() public {
@@ -181,7 +181,7 @@ contract DeployGenesisTest is Test {
             (bool isMember, uint32 executionDelay) = gov.hasRole(roles[i], holders[i]);
             assertTrue(isMember, "holder seated");
             assertEq(executionDelay, 0, "at execution delay 0");
-            assertEq(gov.getRoleGrantDelay(roles[i]), 0, "and grant delay 0");
+            assertEq(gov.getRoleGrantDelay(roles[i]), 0, "and role grant delay 0");
         }
 
         SafeBatch.Call[] memory batch = Deploy.curatorDelayCalls(gov, curator, 1 days);

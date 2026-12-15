@@ -134,7 +134,7 @@ contract GovernanceGatesTest is ForkFixture {
                 // membership with no admin fallthrough, so the Admin passes only its own four
                 // pointer doors and the Owner passes NONE -- the Owner's whole power is appointing
                 // the Curator and the Allocator. Either reaches a Curator or Allocator door only
-                // by being granted that role, which waits the grant delay and emits an event.
+                // by being granted that role, which waits the role grant delay and emits an event.
                 bool shouldPass = roles[r] == expected[s];
                 assertEq(immediate, shouldPass, "the table admits exactly the mapped role");
 
@@ -347,7 +347,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// @dev AND THE FOLLOWING LINES PROVE IT IS NOT A LOCKOUT. The Owner administers the Curator
     /// role, so it reaches the door by granting itself that role -- a transaction, an event, and
     /// an on-chain state a monitor can alert on -- instead of holding a silent super-user path.
-    /// Under a live grant delay that self-appointment also waits the delay.
+    /// Under a live role grant delay that self-appointment also waits the delay.
     function test_gate_refusesTheOwnerAtACuratorDoorUntilItAppointsItself() public {
         vm.prank(owner);
         vm.expectRevert(
