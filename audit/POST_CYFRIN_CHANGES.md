@@ -26,6 +26,7 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Cyfrin #52 | Two tests now pin the `int128` revert | 2026-12-08 | `409cf6b7`, `fbd8765f` |
 | Cyfrin #53 | Two sentences narrowed to the stock quoter, as Cyfrin's last comment asked | 2026-12-11 | this log's pull request |
 | Cyfrin #54, item 3 | `setFees` and `clearDust` follow the global pause | 2026-12-06 | `05fc1422`, `de75230b` |
+| Olympix re-run, X1 (ViFi #529) | `VifiUSDC.fundingShortfall()` reads the USDC a priced settlement epoch still waits for; no change to how epochs are funded or settled | 2026-12-16 | this PR's commits |
 
 ## Cyfrin #1: the pause and the alpha split
 
@@ -108,6 +109,10 @@ Cyfrin's last comment on the finding (2026-12-04) asked to narrow two sentences 
 ## Cyfrin #54, item 3: the vault under a global pause
 
 At the review this item was acknowledged, to be done after the audit in the Guardian pause work. It is fixed ([ViFi #378](https://github.com/ViFiLabs/protocol/issues/378) part 4): under a global pause `setFees` and `clearDust` revert `ProtocolPaused`, like every other mutating vault entry a user can call. Tests: [`VifiUSDCPause.t.sol`](../test/vault/VifiUSDCPause.t.sol) (`test_setFees_followsTheGlobalPause`, `test_clearDust_followsTheGlobalPause`, `test_refusedEntries_changeNoState`). Commits `05fc1422` (fix) and `de75230b` (test).
+
+## The vault's funding shortfall view (ViFi #529)
+
+A struck epoch that the float cannot pay at once stays short until a deposit, an Allocator unwind or a termination frees float. `fundingShortfall()` on `VifiUSDC` returns `obligation - paid` of the settlement epoch while it is priced, and zero while it is unpriced, fully funded or closed. It is one read, with no loop and no new storage: an epoch is priced only while it is the settlement epoch, and the settlement epoch moves on once the epoch is whole or closed, so no later epoch can be priced and unfunded. It is a monitoring read and promises no payout. `AUDIT_READINESS.md` lists it in the monitoring targets. The runbook for a short epoch is a separate docs issue. Tests: [`vault/VifiUSDC.t.sol`](../test/vault/VifiUSDC.t.sol) (`VifiUSDCFundingShortfallTest`: zero before a strike, the full amount after a strike nothing funds, falling as `fund()` pays, zero once settled, two epochs queued, zero once dust closes an epoch with unfunded residue, and `test_fuzz_fundingShortfall_plusPaidIsTheObligationOfTheSettlementEpoch`).
 
 ## The vpAMM becomes a constant-product hook (ViFi #510)
 

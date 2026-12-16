@@ -839,6 +839,15 @@ contract VifiUSDC is
     }
 
     /// @inheritdoc IVifiUSDC
+    /// @dev One read, no walk: an epoch is priced only while it is the settlement epoch, and the settlement
+    /// epoch moves on once it is fully funded or closed, so no later epoch can be priced and unfunded. An
+    /// unpriced epoch has obligation and paid at zero
+    function fundingShortfall() external view returns (uint256) {
+        Epoch storage current = epochs[settlementEpoch];
+        return current.obligation - current.paid;
+    }
+
+    /// @inheritdoc IVifiUSDC
     function epochAt(uint64 index)
         external
         view
