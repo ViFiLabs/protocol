@@ -24,6 +24,7 @@ contract TerminationLibFrozenVenueTest is HolderCutFixture {
     uint256 internal constant MAX_REACH = 5_000e6;
     // A later venue's exposure cap must sit under the launch ramp's initial bound.
     uint256 internal constant EMPTY_VENUE_CAP = 1_000e6;
+    uint256 internal constant SECOND_VENUE_DEPOSIT = 100e6;
     bytes32 internal constant EVIDENCE = bytes32("evidence");
 
     /*  fixture  */
@@ -46,6 +47,17 @@ contract TerminationLibFrozenVenueTest is HolderCutFixture {
         assertLt(trueValue, meta.aycMarked(address(adapter)), "the venue is worth less than its watermark");
         _silence(address(adapter));
         assertEq(meta.silentSince(address(adapter)), 0, "no mark has stamped the silence");
+    }
+
+    /// @dev A second, empty and readable venue over the same Morpho vault
+    function _listSecondVenue() internal returns (ERC4626Adapter second) {
+        second = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(
+            address(second),
+            DataTypes.AdmissionParams(
+                EMPTY_VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
+        );
     }
 
     function _stamp() internal returns (uint256 silentAt) {
@@ -129,6 +141,40 @@ contract TerminationLibFrozenVenueTest is HolderCutFixture {
         assertEq(usdc.balanceOf(address(meta)), idleBefore, "no USDC left the core");
     }
 
+    /// @dev With a second readable venue and an open redeemer reservation, the refusal names the frozen venue's mark,
+    /// not the venues' total
+    function test_claimFiat_theErrorNamesTheFrozenSumAndNotTheTotalWithAnOpenReservation() public {
+        _terminate();
+        ERC4626Adapter second = _listSecondVenue();
+        meta.deployIdle(address(second), SECOND_VENUE_DEPOSIT);
+        assertGt(meta.aycMarked(address(second)), 0, "the second venue holds value");
+        assertGt(meta.aResU(), 0, "a redeemer reservation is open");
+        _silentUnstamped(_lossIntoTheClaims(CUT));
+
+        (uint256 total,, uint256 held) = meta.aycStatus();
+        assertEq(held, meta.aycMarked(address(adapter)), "the frozen sum is the silent venue's mark");
+        assertGt(total, held, "the total counts the readable venue too");
+        _fiatRefused(user2);
+        _stamp();
+        _rentRefused();
+    }
+
+    /// @dev A frozen sum of one raw unit still refuses: a write-down inside the window leaves the venue at 1
+    function test_claimFiat_aFrozenSumOfOneUnitStillRefuses() public {
+        _terminate();
+        uint256 trueValue = _silentUnstamped(_lossIntoTheClaims(CUT));
+        uint256 silentAt = _stamp();
+        vm.warp(silentAt + WRITE_DOWN_OPENS);
+        assertGt(trueValue, 1, "the write-down is below the watermark");
+        keeper.writeDown(address(adapter), 1, EVIDENCE);
+        assertEq(_frozenHeld(), 1, "the venue is held at one unit");
+        _fiatRefused(user2);
+
+        vm.warp(silentAt + FREEZE_WINDOW);
+        vm.clearMockedCalls();
+        _claimFiat(user2);
+    }
+
     /*  claimRent  */
 
     /// @dev A live currency: the rent claim reaches the same venue read, so it is refused while the venue is frozen
@@ -156,13 +202,7 @@ contract TerminationLibFrozenVenueTest is HolderCutFixture {
     /// @dev An empty venue that stops answering holds nothing a loss could hide in: neither claim waits for it
     function test_claims_anEmptyUnreadableVenueDoesNotBlock() public {
         _terminate();
-        ERC4626Adapter empty = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
-        meta.listAdapter(
-            address(empty),
-            DataTypes.AdmissionParams(
-                EMPTY_VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
-            )
-        );
+        ERC4626Adapter empty = _listSecondVenue();
         assertEq(empty.principal(), 0, "the venue holds nothing");
         _silence(address(empty));
         (, address[] memory unreadable, uint256 held) = meta.aycStatus();
