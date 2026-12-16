@@ -345,6 +345,18 @@ contract AycLibTest is Test {
         assertEq(metaVifi.adapterCount(), 2);
     }
 
+    /// @dev One raw unit of principal is a basis too, even with no watermark left
+    function test_delistAdapter_refusesAnUnreadableVenueThatHoldsOneRawUnitOfPrincipal() public {
+        _list(first, CAP);
+        metaVifi.deployIdle(address(first), 1);
+        metaVifi.setMarked(address(first), 0);
+        assertEq(first.principal(), 1);
+        first.setUnreadable(true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        metaVifi.delistAdapter(address(first));
+        assertEq(metaVifi.adapterCount(), 1);
+    }
+
     /// @dev A zero principal with a watermark left behind is a position the core still counts, so it is refused
     function test_delistAdapter_refusesAnUnreadableVenueThatHoldsAWatermark() public {
         _list(first, CAP);
