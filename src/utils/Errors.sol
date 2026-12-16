@@ -48,6 +48,7 @@ library Errors {
     error Core__OtcHubTooHigh(uint256 hub, uint256 maxHub);
     error Core__ManagerFeeWaitsForReservation(uint256 drawable, uint256 reserved);
     error Core__RentWaitsForWriteDown(uint256 pastVaultClaim);
+    error Core__ClaimWaitsForFrozenVenue(uint256 frozenHeld);
     error Core__PendingLossWindowOutOfRange(uint256 window, uint256 floor, uint256 ceiling);
     error Core__AlphaBpsAboveMax(uint256 alphaBps, uint256 max);
     error Core__DrawExceedsMax(uint256 requested, uint256 max);
