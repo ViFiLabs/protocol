@@ -298,8 +298,8 @@ library TerminationLib {
     /// closed currencies' claims once none is live. unmet is what is left past the rent and the holders' claims;
     /// with no close due it is what the pools could not raise
     /// @dev lapseAt is the time after which the open pending-loss record counts as past the window, or zero with no
-    /// record open. It makes the close due only while a loss above the rounding allowance of the claim gates still
-    /// stands at the call
+    /// record open. It makes the close due only while a loss past the vault claim, above the rounding allowance of
+    /// the claim gates, still stands at the call
     function raise(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -324,7 +324,7 @@ library TerminationLib {
             // A loss that has stood past the window is due whatever the equity covers: the close is then the only
             // way to book it.
             closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager)
-                || _lapsed(currencyIds, lapseAt, residual);
+                || _lapsed(currencyIds, lapseAt, need);
 
             unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need, total);
             realized = need - unmet;
@@ -348,10 +348,10 @@ library TerminationLib {
         newAU = ctx.aU;
     }
 
-    /// @dev Whether the open pending-loss record has stood past lapseAt with more than the rounding allowance
-    /// still unplaced
-    function _lapsed(bytes32[] storage currencyIds, uint256 lapseAt, uint256 residual) private view returns (bool) {
-        return lapseAt != 0 && block.timestamp > lapseAt && residual > _roundingTolerance(currencyIds);
+    /// @dev Whether the open pending-loss record has stood past lapseAt with more than the rounding allowance of
+    /// the loss past the vault claim still standing
+    function _lapsed(bytes32[] storage currencyIds, uint256 lapseAt, uint256 need) private view returns (bool) {
+        return lapseAt != 0 && block.timestamp > lapseAt && need > _roundingTolerance(currencyIds);
     }
 
     /// @dev Books the loss past the vault's books and every position: the Guarantors' rent first, then, once no
