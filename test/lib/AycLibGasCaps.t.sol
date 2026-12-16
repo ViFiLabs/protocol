@@ -784,6 +784,15 @@ contract AycLibGasCapsTest is Test {
         assertEq(asset.balanceOf(address(metaVifi)), idleBefore + 7e6);
     }
 
+    /// @dev The principal is read under the venue's whole read cap, as every other read of the venue is
+    function test_delistAdapter_readsThePrincipalUnderTheVenuesWholeReadCap() public {
+        GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
+        v.script(VALUATION, GasScriptedVenue.Mode.Revert, 0);
+        v.script(PRINCIPAL, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 100_000);
+        metaVifi.delistAdapter(address(v));
+        assertEq(metaVifi.adapterCount(), 0);
+    }
+
     /// @dev A venue that reverts every read, its principal included, proves nothing about itself
     function test_delistAdapter_refusesAVenueWhosePrincipalReadReverts() public {
         GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
