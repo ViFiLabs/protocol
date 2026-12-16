@@ -280,6 +280,13 @@ interface IVifiUSDC {
     /// @return assets The amount, USDC 6 dp
     function outstandingObligationTotal() external view returns (uint256 assets);
 
+    /// @notice Returns what the settlement epoch has been priced for and not yet funded
+    /// @dev A monitoring read, not a payout promise: it says how much float the struck epoch still waits for, not
+    /// when or whether it arrives. Claimants take only what has been funded. Zero while the settlement epoch is
+    /// unpriced, fully funded or closed
+    /// @return assets The unfunded amount, USDC 6 dp
+    function fundingShortfall() external view returns (uint256 assets);
+
     /// @notice Returns the cooldown and the epoch length
     /// @return cooldown Seconds from an epoch's cutoff to its earliest fulfilment
     /// @return epochLength Seconds between cutoffs
