@@ -12,8 +12,11 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 /// @notice Checks a listed AYC venue and writes the Curator Safe batch that delists it.
 /// @dev This script sends no transaction. The simulation runs `delistAdapter` as the configured
 /// Curator Safe, so a venue that still holds value or a watermark, or whose valuation read fails, stops the run
-/// before any batch is written. An open venue with a basis left stops it too. A closed venue that answers zero with
-/// a basis left does not: the batch retires it for good, its shares and basis stay in the adapter and the address can
+/// before any batch is written. An open venue with a basis left stops it too. An empty venue (principal and
+/// watermark zero) whose valuation read fails does not stop it: the batch retires that address for good, with
+/// nothing swept, and the shares gifted to it stay in the adapter for `recoverRetiredVenue`. A closed venue that
+/// answers zero with a basis left does not stop it either: the batch retires it for good, its shares and basis stay
+/// in the adapter and the address can
 /// never be listed again, and the run prints a warning for it. `recoverRetiredVenue` can redeem the shares later, and
 /// pays only once the adapter's value reads above zero again. Batch shapes match `ProposeListAdapter`.
 contract ProposeDelistAdapter is ScriptUtils {
