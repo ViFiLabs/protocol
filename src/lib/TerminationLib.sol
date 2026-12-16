@@ -519,7 +519,7 @@ library TerminationLib {
     }
 
     /// @dev Runs _forceTermination over every registered currency, in registration order. raise calls it only
-    /// when the loss passed the equity
+    /// when a close is due: the loss passed the equity, or a pending loss passed the window
     function _forceTerminations(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
