@@ -112,8 +112,8 @@ uint256 constant AYC_RETRY_WRITES = 1;
 /// or the rent write-down, each over every venue, and fund before each venue it asks, so a payout that the gas left
 /// cannot carry through the next venue reverts as a whole. Views never refuse. deployIdle, delistAdapter and the listing checks
 /// refuse as a whole when a venue call fails, so a short call there writes nothing, except that a delisting
-/// completes when the sweep reverts with data. A deposit and a sweep run with the caller's gas, because only the
-/// Allocator and the Curator start them and they can give more. A delisting refuses to ask for the sweep with less
+/// completes when the sweep reverts with data, and retires an empty venue whose valuation read fails. A deposit and
+/// a sweep run with the caller's gas, because only the Allocator and the Curator start them and they can give more. A delisting refuses to ask for the sweep with less
 /// than the venue's write cap, and a sweep that fails with no data reverts it. That keeps a short call from reading
 /// as a refusal only while the write cap covers the venue's whole sweep: a sweep that needs more, in a venue that
 /// answers a starved inner call with revert data, can be delisted unswept when the caller's gas is just above the
@@ -144,7 +144,7 @@ library AycLib {
     // struct sits in the middle of the core's storage, so a member added to it would move the slots after it.
     /// @custom:storage-location erc7201:vifi.storage.AycLib
     struct AycStorage {
-        mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
+        mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter, or empty and unread; never listed again.
         mapping(address venue => uint256 markedAt) markedAt; // Listing, a position's first deposit, or the last mark that read the venue.
     }
 
