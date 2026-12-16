@@ -12,7 +12,7 @@ so a caller is not denied a legitimate operation.
 - `MetaVifi_reverts_delist_holding_value.spec`: a delisting is refused while the venue reports a live value, or a principal or a watermark it cannot retire with.
 - `MetaVifi_reverts_relist_retired.spec`: a venue its delisting retired is never listed again.
 - `MetaVifi_reverts_relist_retired_admitted_run.spec`: over the core's admitted start, a venue delisted without a principal can be listed again, and one delisted with a principal is refused.
-- `MetaVifi_reverts_delist_unread.spec`: a delisting is refused while the venue does not answer its valuation.
+- `MetaVifi_reverts_delist_unread.spec`: a delisting is refused while the venue does not answer its valuation, unless the venue is empty (zero principal that answers, zero watermark).
 - `MetaVifi_reverts_deploy_cost_basis_cap.spec`: a deployment is refused when the venue's principal and the amount together exceed its cap.
 - `MetaVifi_reverts_deploy_untrusted_read.spec`: a deployment is refused while the venue's read is not trusted.
 - `MetaVifi_reverts_deposit_floor.spec`: a Guarantor deposit that mints the owner fewer shares than its floor is refused.
