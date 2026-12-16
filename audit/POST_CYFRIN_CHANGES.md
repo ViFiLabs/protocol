@@ -25,6 +25,7 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Cyfrin #52 | Two tests now pin the `int128` revert | 2026-12-08 | `409cf6b7`, `fbd8765f` |
 | Cyfrin #53 | Two sentences narrowed to the stock quoter, as Cyfrin's last comment asked | 2026-12-11 | this log's pull request |
 | Cyfrin #54, item 3 | `setFees` and `clearDust` follow the global pause | 2026-12-06 | `05fc1422`, `de75230b` |
+| Olympix re-run 4.1.2 | A lapsed pending-loss record closes a currency only on a loss past the vault claim that is above the rounding allowance, and a forced close skips a live currency while that loss is within it (ViFi #525) | 2026-12-16 | this PR's commits |
 
 ## Cyfrin #1: the pause and the alpha split
 
@@ -113,6 +114,13 @@ At the review this item was acknowledged, to be done after the audit in the Guar
 - The exit's shortfall fallback ([ViFi #373](https://github.com/ViFiLabs/protocol/issues/373), Cyfrin #44) is kept and unused: 0 fallbacks in 23,552 exits of `test_fuzz_contraction_fallback_neverRevertsAndPaysTheSizing` (512 runs over the seeds `0x5649`, 1, 2 and 12345 and the nightly profile), and the fixed sweeps at rates 1, 2, 5 and 6.8 assert 0 too.
 - Against a v4 full-range pool the core's swaps land within 1,898 wei and 4e-21 of the amount over the 16 swaps of `test/vpAMMDifferential.t.sol`; the test's tolerance is 3 wei plus 1e-15 of the amount.
 - The Certora model is not updated. `certora/harnesses/AirlockLibDeltaHarness.sol` and its three configurations (`unit_tests_rho_sale.conf`, `unit_tests_rho_point.conf`, `delta_slice.conf`) model the v4 position and are retired: the files stay, marked retired. A model of `vpAMMHook` is a follow-up issue.
+
+## A lapsed pending-loss record and dust (ViFi #525)
+
+- The window of [ViFi #416](https://github.com/ViFiLabs/protocol/issues/416) decided its close on the gross residual, which counts the vault claim. A record that lapsed with 1 to `2 * currencyIds.length` raw units past a nonzero vault claim therefore closed a live currency, through the permissionless `realizeForLoss` and through an ordinary `markYield` after a Curator `writeDown`. `TerminationLib.raise` now decides the lapse on the loss past the vault claim. A loss above the allowance still closes at the lapse.
+- A forced close of a live currency now skips while the loss past the vault claim, read after an earlier close or the raise's pulls, is within the same allowance. Before, a first close that left 1 to `2 * currencyIds.length` raw units past the claim closed the next currency in the registry [T: a two-currency bisection on the tree with the lapse fix found the second currency closed at a remainder of 1 unit].
+- Tests: `test_lapse_*` and `test_fuzz_lapse_closesExactlyWhenTheLossPastTheVaultClaimPassesTheAllowance` (`test/PendingLossWindow.t.sol`, both entry paths, 1, 2n and 2n+1 units, controls), and `test_window_aRemainderWithinTheAllowanceAfterTheFirstCloseClosesNoSecondCurrency` (two currencies).
+- `AUDIT_READINESS.md` section 8 (the pending-loss bullets) says the same.
 
 ## Renamed and removed tests
 
