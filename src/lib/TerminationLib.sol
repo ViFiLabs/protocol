@@ -532,7 +532,8 @@ library TerminationLib {
         }
     }
 
-    /// @dev Terminates id while a loss past the vault's books is still open, and writes the new float into ctx
+    /// @dev Terminates id while a loss past the vault's books, above the rounding allowance of the claim gates, is
+    /// still open, and writes the new float into ctx
     /// @dev Skips rather than reverts, since one revert would unwind the raise for every currency. It reads
     /// the impairment residual, not MetaVifi._realizationNeed, whose reverts fire in exactly the states this
     /// runs in
@@ -547,7 +548,8 @@ library TerminationLib {
         if (currencies[id].terminated) return;
 
         (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
-        if (residual <= vaultClaim) return;
+        // What an earlier close or the pulls left within the allowance is dust, not a reason to close a live currency.
+        if (residual <= vaultClaim + _roundingTolerance(currencyIds)) return;
 
         // The mark inside a forced close reports no loss past the claim: the raise reports once through Realized,
         // whatever the number of closes.
