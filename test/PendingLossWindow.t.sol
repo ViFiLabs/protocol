@@ -837,4 +837,52 @@ contract PendingLossWindowTwoCurrenciesTest is PendingLossFixture {
         _assertBooked("the next mark booked the loss");
         assertFalse(meta.currency(second).terminated, "the second stays live");
     }
+
+    // The loss, a mark that opens the record and the first mark past the window, then whether the second currency
+    // closed and the loss that stands past the vault claim of the currencies still live
+    function _lapseWithLoss(uint256 loss) internal returns (bool secondClosed, uint256 remainder) {
+        uint256 snap = vm.snapshotState();
+        _impair(loss);
+        keeper.markYield();
+        uint256 stamp = meta.pendingLossSince();
+        assertGt(stamp, 0, "the record opened");
+        vm.warp(stamp + WINDOW + 1);
+        keeper.markYield();
+        assertTrue(meta.currency(id).terminated, "the first in the registry closed");
+        secondClosed = meta.currency(second).terminated;
+        uint256 claim = _vaultClaimAll();
+        remainder = _unbooked() > claim ? _unbooked() - claim : 0;
+        vm.revertToState(snap);
+    }
+
+    // The largest loss at which the lapse closes the first currency only, found by bisecting between a loss that
+    // the first close covers and the combined equity
+    function _largestLossThatClosesOnlyTheFirst() internal returns (uint256 lo) {
+        lo = _vaultClaimAll() + lens.liquidCapacityTotal() + ROOM;
+        uint256 hi = _lossCeiling();
+        (bool closedLo,) = _lapseWithLoss(lo);
+        assertFalse(closedLo, "the lower loss closes only the first");
+        (bool closedHi,) = _lapseWithLoss(hi);
+        assertTrue(closedHi, "the upper loss closes the second as well");
+        while (hi - lo > 1) {
+            uint256 mid = (lo + hi) / 2;
+            (bool closed,) = _lapseWithLoss(mid);
+            if (closed) hi = mid;
+            else lo = mid;
+        }
+    }
+
+    // A remainder that the first close leaves past the vault claim, of no more than the claim gates' rounding
+    // allowance, closes no second currency and stays unbooked; one unit above the allowance closes the second
+    function test_window_aRemainderWithinTheAllowanceAfterTheFirstCloseClosesNoSecondCurrency() public {
+        uint256 edge = _largestLossThatClosesOnlyTheFirst();
+        uint256 allowance = 2 * ids.length;
+        for (uint256 j = 0; j < allowance; j++) {
+            (bool closed, uint256 remainder) = _lapseWithLoss(edge - j);
+            assertFalse(closed, "dust left by the first close closes no second currency");
+            assertEq(remainder, allowance - j, "the remainder is the dust the first close left");
+        }
+        (bool closedPast,) = _lapseWithLoss(edge + 1);
+        assertTrue(closedPast, "a remainder past the allowance closes the second");
+    }
 }
