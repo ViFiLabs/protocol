@@ -47,6 +47,13 @@ contract AycLibTest is Test {
         );
     }
 
+    /// @dev Light caps, so that the four venues the registry holds fit the one-transaction gas bound
+    function _listLight(FaultyAYCAdapter venue) internal {
+        metaVifi.listAdapter(
+            address(venue), DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, 100_000, 150_000)
+        );
+    }
+
     function _fundBoth() internal {
         _list(first, CAP);
         _list(second, CAP);
@@ -328,16 +335,75 @@ contract AycLibTest is Test {
         assertEq(metaVifi.adapterCount(), 2);
     }
 
-    /// @dev A failed read cannot prove the venue is empty, so it is never delisted. The unreadable
-    /// venue has to be unwound or fixed first, then delisted once its read works again.
-    function test_delistAdapter_refusesAnUnreadableVenueEvenWhenItLooksEmpty() public {
-        _list(first, CAP);
+    /// @dev A venue that holds a basis cannot be proven empty by a failed valuation read, so it is refused until
+    /// its read works again
+    function test_delistAdapter_refusesAnUnreadableVenueThatHoldsABasis() public {
+        _fundBoth();
         first.setUnreadable(true);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
         metaVifi.delistAdapter(address(first));
-        first.setUnreadable(false);
+        assertEq(metaVifi.adapterCount(), 2);
+    }
+
+    /// @dev A zero principal with a watermark left behind is a position the core still counts, so it is refused
+    function test_delistAdapter_refusesAnUnreadableVenueThatHoldsAWatermark() public {
+        _list(first, CAP);
+        metaVifi.setMarked(address(first), 1);
+        first.setUnreadable(true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
         metaVifi.delistAdapter(address(first));
-        assertEq(metaVifi.adapterCount(), 0);
+        assertEq(metaVifi.adapterCount(), 1);
+    }
+
+    /// @dev An empty venue whose valuation read fails is removed and retired with nothing swept, so gifted value
+    /// cannot hold its place. Its slot is reused, it is never listed again, and the Curator redeems the gift once
+    /// the venue answers
+    function test_delistAdapter_retiresAnEmptyVenueWhoseValuationFails() public {
+        FaultyAYCAdapter third = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        FaultyAYCAdapter fourth = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        FaultyAYCAdapter fifth = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        _listLight(first);
+        _listLight(second);
+        _listLight(third);
+        _listLight(fourth);
+        uint256 gift = 5e6;
+        asset.mint(address(first), gift);
+        first.setUnreadable(true);
+        uint256 idleBefore = asset.balanceOf(address(metaVifi));
+
+        vm.expectEmit(true, false, false, false, address(metaVifi));
+        emit IAYCRegistry.AdapterDelisted(address(first));
+        vm.expectEmit(true, false, false, true, address(metaVifi));
+        emit IAYCRegistry.AdapterRetired(address(first), 0);
+        metaVifi.delistAdapter(address(first));
+
+        assertEq(metaVifi.adapterCount(), 3, "the row left the registry");
+        assertEq(metaVifi.adapters(0), address(second), "the listing order of the others holds");
+        assertEq(asset.balanceOf(address(first)), gift, "nothing was swept");
+        assertEq(asset.balanceOf(address(metaVifi)), idleBefore, "and the core received nothing");
+
+        _listLight(fifth);
+        assertEq(metaVifi.adapterCount(), 4, "the freed slot takes a new venue");
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueRetired.selector, address(first)));
+        _listLight(first);
+
+        vm.expectRevert("FaultyAYCAdapter: unreadable");
+        metaVifi.recoverRetiredVenue(address(first));
+        first.setUnreadable(false);
+        assertEq(metaVifi.recoverRetiredVenue(address(first)), gift, "the gift comes back once the venue answers");
+        assertEq(asset.balanceOf(address(first)), 0);
+        assertEq(asset.balanceOf(address(metaVifi)), idleBefore + gift);
+    }
+
+    /// @dev The venue's valuation read answers again, so the venue is delisted by the ordinary rules and swept
+    function test_delistAdapter_sweepsAnEmptyVenueWhoseValuationAnswers() public {
+        _list(first, CAP);
+        asset.mint(address(first), 5e6);
+        uint256 idleBefore = asset.balanceOf(address(metaVifi));
+        metaVifi.delistAdapter(address(first));
+        assertEq(asset.balanceOf(address(metaVifi)), idleBefore + 5e6, "swept to the core");
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__NotRetired.selector, address(first)));
+        metaVifi.recoverRetiredVenue(address(first));
     }
 
     function test_delistAdapter_removesAnEmptyStaleVenue() public {

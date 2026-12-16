@@ -98,18 +98,48 @@ contract AycLibShortReturnTest is Test {
         assertEq(unreadable[0], address(first));
     }
 
-    function test_fuzz_shortValuation_refusesDeployAndDelist(uint256 seed) public {
-        _list(address(first));
+    function test_fuzz_shortValuation_refusesDeployAndDelistOfAFundedVenue(uint256 seed) public {
+        _fundBoth();
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
         metaVifi.deployIdle(address(first), CAP);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
         metaVifi.delistAdapter(address(first));
+        assertEq(metaVifi.adapterCount(), 2);
+    }
+
+    /// @dev An empty venue whose valuation is short is removed when its principal answers, and refused when it does not
+    function test_fuzz_shortValuation_retiresAnEmptyVenueOnlyWhenItsPrincipalAnswers(uint256 seed) public {
+        _list(address(first));
+        short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
+        short.setShort(first.principal.selector, _length(seed >> 8), true);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        metaVifi.deployIdle(address(first), CAP);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        metaVifi.delistAdapter(address(first));
+        assertEq(metaVifi.adapterCount(), 1, "a principal that does not answer proves nothing");
+
+        short.setShort(first.principal.selector, 0, false);
+        metaVifi.delistAdapter(address(first));
+        assertEq(metaVifi.adapterCount(), 0, "a principal that answers zero proves the venue empty");
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueRetired.selector, address(first)));
+        _list(address(first));
+    }
+
+    function test_fuzz_shortValuation_delistsAnEmptyVenueOnceItAnswers(uint256 seed) public {
+        _list(address(first));
+        short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
+        short.setShort(first.principal.selector, _length(seed >> 8), true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
+        metaVifi.delistAdapter(address(first));
 
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, 0, false);
+        short.setShort(first.principal.selector, 0, false);
         metaVifi.delistAdapter(address(first));
         assertEq(metaVifi.adapterCount(), 0);
+        assertEq(asset.balanceOf(address(first)), 0);
     }
 
     function test_fuzz_fund_skipsAVenueWithAShortValuation(uint256 seed) public {
