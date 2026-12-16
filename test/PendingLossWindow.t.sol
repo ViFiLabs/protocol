@@ -501,6 +501,148 @@ contract PendingLossWindowTest is PendingLossFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*          A lapsed record and the loss past the claim         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    // An expansion puts its fee into the vault's claim, so the claim is no longer empty
+    function _fillTheVaultClaim() internal {
+        uint256 volume = 25_000e6;
+        fundUSDC(address(router), volume);
+        router.expansion(id, volume, address(this));
+    }
+
+    // An open record whose venue then reads the vault claim plus need, so that need is the loss past the claim.
+    // Returns the record
+    function _openRecordWithNeedPastTheClaim(uint256 need) internal returns (uint256 stamp) {
+        stamp = _leavePending();
+        _fillTheVaultClaim();
+        uint256 claim = _vaultClaim();
+        assertGt(claim, 0, "the vault claim is not empty");
+        _impair(claim + need);
+        assertEq(_unbooked() - claim, need, "need is the loss past the vault claim");
+    }
+
+    // The write-down flow: the record a Curator write-down opened stands while the venue answers at its watermark,
+    // and USDC reaching the core leaves need past the vault claim. No call has read the books since. Returns the record
+    function _writeDownRecordWithNeedPastTheClaim(uint256 need) internal returns (uint256 since) {
+        since = _writeDownRemainderWithTheVenueBackAtTheWatermark();
+        _fillTheVaultClaim();
+        uint256 claim = _vaultClaim();
+        assertGt(claim, 0, "the vault claim is not empty");
+        fundUSDC(address(meta), _idle() + _unbooked() - claim - need);
+        assertEq(_unbooked() - claim, need, "need is the loss past the vault claim");
+        assertEq(meta.pendingLossSince(), since, "no call has read the books, so the record stands");
+    }
+
+    // One second past the window, through the permissionless raise or through the keeper's ordinary mark
+    function _lapseWithNeed(uint256 need, bool viaMark) internal {
+        if (viaMark) {
+            uint256 since = _writeDownRecordWithNeedPastTheClaim(need);
+            vm.warp(since + WINDOW + 1);
+            keeper.markYield();
+        } else {
+            uint256 stamp = _openRecordWithNeedPastTheClaim(need);
+            vm.warp(stamp + WINDOW + 1);
+            keeper.realizeForLoss();
+        }
+    }
+
+    function _assertDustClosesNothing() internal view {
+        assertFalse(meta.currency(id).terminated, "dust past the vault claim closes nothing");
+        assertEq(meta.pendingLossSince(), 0, "and the dust ends the record");
+    }
+
+    function test_lapse_realizeForLoss_aLossOfOneUnitPastTheVaultClaimClosesNothing() public {
+        _lapseWithNeed(1, false);
+        _assertDustClosesNothing();
+    }
+
+    function test_lapse_realizeForLoss_aLossOfTheAllowancePastTheVaultClaimClosesNothing() public {
+        _lapseWithNeed(2 * ids.length, false);
+        _assertDustClosesNothing();
+    }
+
+    function test_lapse_realizeForLoss_aLossAboveTheAllowancePastTheVaultClaimStillCloses() public {
+        _lapseWithNeed(2 * ids.length + 1, false);
+        assertTrue(meta.currency(id).terminated, "a loss past the allowance closes at the lapse");
+        _assertClosedAndCovered();
+    }
+
+    function test_lapse_realizeForLoss_aLargeLossPastTheVaultClaimStillCloses() public {
+        _lapseWithNeed(ROOM, false);
+        assertTrue(meta.currency(id).terminated, "a loss past the allowance closes at the lapse");
+        _assertClosedAndCovered();
+    }
+
+    function test_lapse_markYield_aLossOfOneUnitPastTheVaultClaimClosesNothing() public {
+        _lapseWithNeed(1, true);
+        _assertDustClosesNothing();
+    }
+
+    function test_lapse_markYield_aLossOfTheAllowancePastTheVaultClaimClosesNothing() public {
+        _lapseWithNeed(2 * ids.length, true);
+        _assertDustClosesNothing();
+    }
+
+    function test_lapse_markYield_aLossAboveTheAllowancePastTheVaultClaimStillCloses() public {
+        _lapseWithNeed(2 * ids.length + 1, true);
+        assertTrue(meta.currency(id).terminated, "a loss past the allowance closes at the lapse");
+        _assertClosedAndCovered();
+    }
+
+    function test_lapse_markYield_aLargeLossPastTheVaultClaimStillCloses() public {
+        _lapseWithNeed(ROOM, true);
+        assertTrue(meta.currency(id).terminated, "a loss past the allowance closes at the lapse");
+        _assertClosedAndCovered();
+    }
+
+    // Controls: a loss inside the vault claim closes nothing at the lapse. The raise refuses to run for it, and the
+    // mark books it against the claim and ends the record
+    function test_lapse_realizeForLoss_aLossInsideTheVaultClaimIsRefused() public {
+        uint256 stamp = _openRecordWithNeedPastTheClaim(0);
+        vm.warp(stamp + WINDOW + 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__ForcedRealizationNotRequired.selector, _unbooked(), _vaultClaim())
+        );
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(id).terminated, "nothing closes");
+    }
+
+    function test_lapse_markYield_aLossInsideTheVaultClaimClosesNothing() public {
+        _lapseWithNeed(0, true);
+        _assertDustClosesNothing();
+    }
+
+    // Control: at the end of the window a loss above the allowance closes nothing either, on both paths
+    function test_lapse_realizeForLoss_aLossAboveTheAllowanceAtTheEndOfTheWindowClosesNothing() public {
+        uint256 stamp = _openRecordWithNeedPastTheClaim(2 * ids.length + 1);
+        vm.warp(stamp + WINDOW);
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(id).terminated, "nothing closes at the window");
+        assertEq(meta.pendingLossSince(), stamp, "the record is kept");
+    }
+
+    function test_lapse_markYield_aLossAboveTheAllowanceAtTheEndOfTheWindowClosesNothing() public {
+        uint256 since = _writeDownRecordWithNeedPastTheClaim(2 * ids.length + 1);
+        vm.warp(since + WINDOW);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "nothing closes at the window");
+        assertEq(meta.pendingLossSince(), since, "the record is kept");
+    }
+
+    // Around the allowance, on both paths: the lapse closes exactly when the loss past the vault claim is above two
+    // raw units for each registered currency
+    function test_fuzz_lapse_closesExactlyWhenTheLossPastTheVaultClaimPassesTheAllowance(uint256 needSeed, bool viaMark)
+        public
+    {
+        uint256 allowance = 2 * ids.length;
+        uint256 need = bound(needSeed, 1, allowance + 3);
+        _lapseWithNeed(need, viaMark);
+        assertEq(meta.currency(id).terminated, need > allowance, "the close follows the allowance");
+        if (need <= allowance) assertEq(meta.pendingLossSince(), 0, "dust ends the record");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                The one-mark lag after a close               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
