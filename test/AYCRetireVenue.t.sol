@@ -13,6 +13,7 @@ import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {BreakableWipeableVault} from "test/utils/BreakableWipeableVault.sol";
 import {WipeableVault} from "test/utils/WipeableVault.sol";
 
 /// @notice The retired-venue doors this suite reads, written as an interface so that the suite compiles against the
@@ -83,7 +84,7 @@ contract AYCRetireVenueTest is Test {
         metaVifi.putFloat(100e6);
 
         for (uint256 i = 0; i < vaults.length; i++) {
-            vaults[i] = new WipeableVault(IERC20(address(usdc)));
+            vaults[i] = new BreakableWipeableVault(IERC20(address(usdc)));
             adapters[i] = new ERC4626Adapter(address(metaVifi), address(usdc), address(vaults[i]));
         }
     }
@@ -246,6 +247,69 @@ contract AYCRetireVenueTest is Test {
         assertEq(metaVifi.adapterCount(), 0, "the adapter is not in the registry");
         vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(adapters[0])));
         _list(0);
+    }
+
+    function _giftShares(uint256 index, uint256 amount) internal {
+        usdc.mint(address(this), amount);
+        usdc.approve(address(vaults[index]), amount);
+        vaults[index].deposit(amount, address(adapters[index]));
+    }
+
+    function _setBroken(uint256 index, bool value) internal {
+        BreakableWipeableVault(address(vaults[index])).setBroken(value);
+    }
+
+    /// @dev Four listed venues are empty and one holds gifted shares behind a preview that reverts. The Curator
+    /// removes it, its place is free for a new venue, the adapter never lists again, and the gift comes back as slack
+    /// once the preview answers
+    function test_delistAdapter_anEmptyVenueWithGiftedSharesAndABrokenPreviewRetiresAndFreesItsPlace() public {
+        for (uint256 i = 0; i < MAX_VENUES; i++) {
+            _list(i);
+        }
+        uint256 gift = 5e6;
+        _giftShares(0, gift);
+        _setBroken(0, true);
+        assertEq(adapters[0].principal(), 0);
+        assertEq(metaVifi.aycMarked(address(adapters[0])), 0);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__VenueLimitReached.selector, MAX_VENUES));
+        _list(MAX_VENUES);
+
+        uint256 shares = vaults[0].balanceOf(address(adapters[0]));
+        vm.recordLogs();
+        metaVifi.delistAdapter(address(adapters[0]));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 2, "a delisting and a retirement, with no sweep event");
+        assertEq(logs[0].topics[0], IAYCRegistry.AdapterDelisted.selector);
+        assertEq(logs[1].topics[0], RETIRED_TOPIC);
+        assertEq(logs[1].data, abi.encode(uint256(0)), "no principal was left");
+        assertEq(vaults[0].balanceOf(address(adapters[0])), shares, "the shares stay in the adapter");
+
+        assertEq(metaVifi.adapterCount(), MAX_VENUES - 1, "the place is free");
+        _list(MAX_VENUES);
+        assertEq(metaVifi.adapterCount(), MAX_VENUES);
+        vm.expectRevert(abi.encodeWithSelector(VENUE_RETIRED, address(adapters[0])));
+        _list(0);
+
+        IRetiredVenueViews doors = IRetiredVenueViews(address(metaVifi));
+        vm.expectRevert("BreakableWipeableVault: preview broken");
+        doors.recoverRetiredVenue(address(adapters[0]));
+
+        _setBroken(0, false);
+        uint256 idleBefore = usdc.balanceOf(address(metaVifi));
+        uint256 redeemed = doors.recoverRetiredVenue(address(adapters[0]));
+        assertEq(redeemed, gift, "the gift comes back");
+        assertEq(usdc.balanceOf(address(metaVifi)) - idleBefore, gift, "as idle USDC");
+        assertEq(metaVifi.pendingGain(), 0, "and joins no pending gain");
+        assertEq(vaults[0].balanceOf(address(adapters[0])), 0);
+    }
+
+    /// @dev A venue with a basis is not empty: a broken preview keeps it listed, as before
+    function test_delistAdapter_aFundedVenueWithABrokenPreviewStaysListed() public {
+        _fund(1);
+        _setBroken(0, true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(adapters[0])));
+        metaVifi.delistAdapter(address(adapters[0]));
+        assertEq(metaVifi.adapterCount(), 1);
     }
 
     function test_recoverRetiredVenue_refusesAnAddressThatWasNeverRetired() public {

@@ -24,7 +24,8 @@ methods {
     // UNSAFE: the venue runs no code that calls back into the core
     function _.deposit(uint256 usdcIn) external => DISPATCHER(true) UNRESOLVED;
 
-    // SAFE: a venue refusal reverts the plain call (delistAdapter, deployIdle) and, once it paid out, AycLib.fund
+    // SAFE: a venue refusal reverts the plain call (delistAdapter, deployIdle) and, once it paid out, AycLib.fund; the
+    // principal read of an unreadable venue in delistAdapter is a capped low-level read, and a refusal there keeps the venue listed
     function _.principal() external => DISPATCHER(true) UNRESOLVED;
 
     // SAFE: the venue's refusal is a revert of the stand-in's code, which reverts the delisting (AycLib.delistAdapter)
