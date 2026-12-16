@@ -17,6 +17,7 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Cyfrin #31 | The vent's bound gets its tests and NatSpec (ViFi #403) | 2026-12-09 | `d096bc7`, `efb3fd9` (PR #482) |
 | Cyfrin #32 | A raise's write-down is shared pro rata, not in listing order | 2026-11-28 | `a66dff08` |
 | Cyfrin #35, #42, #51 | A silent venue can be written down, force-delisted and recovered (ViFi #318); a recovery is slack (loss socialization) | 2026-12-06, 2026-12-07 | PR #383 (`bd1f1a18`), PR #459 (`3cce84e8`) |
+| Cyfrin #42 (Olympix 4.1.4) | `claimFiat` and `claimRent` refuse with `Core__ClaimWaitsForFrozenVenue` while a venue that holds value is frozen by the vault's own rule, from the first second of the silence, before any mark has stamped it; they pay again on the watermark once the freeze window ends. An empty unreadable venue does not block. The refusal rides the existing venue sweep behind `_lossPastVault`, so the gas floor of the read is unchanged (ViFi #527) | 2026-12-16 | this PR's commits |
 | Cyfrin #35 | Launch venue gas caps re-derived; the registry holds at most four venues | 2026-12-08, 2026-12-10 | `19164435`, PR #494 (`35607bf5`) |
 | Cyfrin #38 | A test now checks the bound | 2026-12-11 | this PR's commits (`e33f5ac5`) |
 | Cyfrin #44 | The exit's shortfall branch stays as slack; it fired in none of 23,552 measured exits on the reserve ledger (ViFi #510) | 2026-12-14 | PR #511 (`ea22cd69`), this PR's commits |
