@@ -15,6 +15,8 @@ import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 
 import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 
+import {AycLibReserveHarness} from "test/utils/AycLibReserveHarness.sol";
+
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -365,6 +367,24 @@ contract AycLibTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(first)));
         metaVifi.delistAdapter(address(first));
         assertEq(metaVifi.adapterCount(), 1);
+    }
+
+    /// @dev The rounding reserve does not excuse a watermark here: only a venue that reads zero with a basis, closed,
+    /// retires with a small watermark, and an unreadable venue has to carry none
+    function test_delistAdapter_refusesAnUnreadableVenueWhoseWatermarkIsWithinTheRoundingReserve() public {
+        AycLibReserveHarness core =
+            new AycLibReserveHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        FaultyAYCAdapter venue = new FaultyAYCAdapter(address(core), address(asset));
+        core.listAdapter(
+            address(venue),
+            DataTypes.AdmissionParams(CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS)
+        );
+        core.setRoundingReserve(5);
+        core.setMarked(address(venue), 3);
+        venue.setUnreadable(true);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(venue)));
+        core.delistAdapter(address(venue));
+        assertEq(core.adapterCount(), 1);
     }
 
     /// @dev An empty venue whose valuation read fails is removed and retired with nothing swept, so gifted value
