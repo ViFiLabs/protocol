@@ -79,10 +79,11 @@ interface ITerminator {
     /// loss stands
     /// that the raise has not written off yet: realizeForLoss writes it off once a close is due, and until then
     /// the claim waits for a later mark to place the loss or for the venue to recover. Reverts with
-    /// Core__ClaimWaitsForFrozenVenue while a venue that holds value does not answer, from the first second of
-    /// the silence until its freeze window ends, as the vault refuses to price in the same state; after the
-    /// window the claim pays again. Before it reads the venues for that check, and before each venue it pays from
-    /// when idle USDC does not cover the payment,
+    /// Core__ClaimWaitsForFrozenVenue while an unreadable or stale venue still carries a nonzero last mark inside
+    /// its freeze window, the state in which the vault refuses to price. The window runs from the first mark that
+    /// sees the silence, so the refusal lasts until that mark and its window have passed, or until the venue
+    /// answers again; after that the claim pays again. Before it reads the venues for that check, and before each
+    /// venue it pays from when idle USDC does not cover the payment,
     /// the call reverts as a whole if the gas left is below what that read or that venue's capped calls can use.
     /// A venue's rounding on the payout is borne by the Vault, not the holders; the call reverts with
     /// Core__FrictionExceedsFloat when the Vault's books cannot bear it, and a claim up to ViFiLens.idleUSDC pulls
