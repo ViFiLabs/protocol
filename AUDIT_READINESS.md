@@ -276,10 +276,13 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   never closes a currency; the vault itself still refuses over more than one raw unit, as before. Once the loss has stood for longer than `pendingLossWindow()`, the next raise
   (the escalation of `markYield` or `writeDown`, or `realizeForLoss`) treats the close as due when the loss past the
   vault claim, not the gross loss, is above the allowance, and the forced
-  termination closes the live currencies in registry order until the loss is booked. It skips a live currency while
-  the loss still past the vault claim, after an earlier close or the raise's pulls, is within the allowance, so a
-  loss of a few raw units past a nonzero vault claim closes nothing. The closed currency's
-  take then covers the loss inside the float, and the mark after the close books it and reopens the vault.
+  termination closes the live currencies in registry order until at most the allowance stands past the vault claim.
+  It skips a live currency while the loss still past the vault claim, after an earlier close or the raise's pulls,
+  is within the allowance, so a loss of a few raw units past a nonzero vault claim closes nothing. The closed
+  currency's take then covers the loss inside the float, and the mark after the close books it and reopens the
+  vault. When a skip leaves 2 to `2n` raw units past the claim, the books stay above the backing by that much,
+  and the vault keeps refusing until venue yield or USDC sent to the core covers it (a remainder of one raw unit
+  reopens it at the next mark).
   Before the window ends nothing changes. The window is 7 days, read from `pending_loss_window` in
   `[governance.windows]` into a constructor immutable under a compiled range of 1 to 30 days, which config
   may only tighten, and no role can change it after deployment. The record is read where the books are read: a
