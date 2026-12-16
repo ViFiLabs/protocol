@@ -38,6 +38,14 @@ contract ProposeDelistAdapter is ScriptUtils {
             );
             console.log("with its shares. The address can never be listed again. recoverRetiredVenue redeems");
             console.log("the shares only once the adapter's value reads above zero again.");
+        } else {
+            // A delisting that passed with a failing valuation read is the retirement of an empty venue.
+            try IBaseAYCAdapter(adapter).valuationInUSDC() returns (uint256) {}
+            catch {
+                console.log("WARNING: the venue's valuation read fails, so this delisting retires the adapter for");
+                console.log("good with nothing swept. Whatever shares it holds stay in it, and recoverRetiredVenue");
+                console.log("redeems them once the valuation answers. The address can never be listed again.");
+            }
         }
 
         string memory fileStem = string.concat("delist-adapter.", vm.toLowercase(vm.toString(adapter)));
