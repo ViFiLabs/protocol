@@ -1194,3 +1194,172 @@ contract VifiUSDCClaimRoundingBoundTest is VifiUSDCFixture {
         assertEq(vault.outstandingObligationTotal(), 0);
     }
 }
+
+contract VifiUSDCFundingShortfallTest is VifiUSDCFixture {
+    function _requestInSecondEpoch(address who, uint256 shares) internal returns (uint64 epoch) {
+        (uint64 cutoff,,,,,) = vault.epochAt(1);
+        vm.warp(cutoff);
+        epoch = uint64(_request(who, shares));
+    }
+
+    function test_fundingShortfall_zeroBeforeAnyStrike() public {
+        assertEq(vault.fundingShortfall(), 0, "a fresh vault owes nothing");
+        _deposit(alice, 100e6);
+        assertEq(vault.fundingShortfall(), 0, "a deposit is not a struck epoch");
+        _request(alice, 50e18);
+        assertEq(vault.fundingShortfall(), 0, "a queued request is not a struck epoch");
+    }
+
+    function test_fundingShortfall_theFullUnpaidAmountAfterAStrikeTheFloatCannotCover() public {
+        _deposit(alice, 100e6);
+        _request(alice, 50e18);
+        metaVifi.setDeliverableCap(0, true);
+        _fulfilNext();
+
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(1);
+        assertEq(obligation, 50e6);
+        assertEq(paid, 0);
+        assertEq(vault.fundingShortfall(), 50e6, "nothing was funded, so the whole obligation is unfunded");
+    }
+
+    function test_fundingShortfall_fallsAsFundPaysAndIsZeroOnceSettled() public {
+        _deposit(alice, 100e6);
+        _request(alice, 50e18);
+        metaVifi.setDeliverableCap(10e6, true);
+        _fulfilNext();
+        assertEq(vault.fundingShortfall(), 40e6);
+
+        metaVifi.setDeliverableCap(30e6, true);
+        vault.fund();
+        assertEq(vault.fundingShortfall(), 20e6);
+        assertEq(vault.settlementEpochIndex(), 1);
+
+        metaVifi.setDeliverableCap(0, false);
+        vault.fund();
+        assertEq(vault.fundingShortfall(), 0);
+        assertEq(vault.settlementEpochIndex(), 2, "the funded epoch settled");
+    }
+
+    function test_fundingShortfall_staysZeroAfterTheEpochIsClaimed() public {
+        _deposit(alice, 100e6);
+        _request(alice, 50e18);
+        _fulfilNext();
+        assertEq(vault.fundingShortfall(), 0, "a strike the float covers leaves no shortfall");
+
+        uint256 shares = vault.maxRedeem(alice);
+        vm.prank(alice);
+        vault.redeem(shares, alice, alice);
+        assertEq(vault.fundingShortfall(), 0);
+    }
+
+    function test_fundingShortfall_countsOnlyTheSettlementEpochWithASecondEpochQueued() public {
+        _deposit(alice, 100e6);
+        _request(alice, 20e18);
+        uint64 second = _requestInSecondEpoch(alice, 30e18);
+        assertEq(second, 2);
+
+        metaVifi.setDeliverableCap(5e6, true);
+        _fulfilNext();
+        assertEq(vault.fundingShortfall(), 15e6, "epoch 1 owes 20 and holds 5");
+        (,,,, uint256 secondObligation,) = vault.epochAt(second);
+        assertEq(secondObligation, 0, "the queued epoch is not priced");
+
+        (, uint64 eligible,,,,) = vault.epochAt(second);
+        vm.warp(eligible);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__AlreadyFulfilled.selector, uint64(1)));
+        vault.fulfillEpoch();
+
+        metaVifi.setDeliverableCap(20e6, true);
+        vault.fund();
+        assertEq(vault.fundingShortfall(), 0, "epoch 1 settled and epoch 2 is still unpriced");
+        assertEq(vault.settlementEpochIndex(), second);
+
+        metaVifi.setDeliverableCap(25e6, true);
+        vault.fulfillEpoch();
+        (,,,, secondObligation,) = vault.epochAt(second);
+        assertEq(secondObligation, 30e6);
+        assertEq(vault.fundingShortfall(), 25e6, "epoch 2 owes 30 and holds the 5 above epoch 1's 20");
+    }
+
+    function test_fundingShortfall_zeroOnceDustClosesAnEpochWithUnfundedResidue() public {
+        _deposit(alice, 3e6);
+        vm.prank(alice);
+        vault.transfer(bob, 2e18);
+        _request(alice, 1e18);
+        _request(bob, 2e18);
+        metaVifi.writeDownVaultClaim(1e6);
+        metaVifi.setDeliverableCap(2e6 - 1, true);
+        _fulfilNext();
+        assertEq(vault.fundingShortfall(), 1, "one raw unit is unfunded");
+
+        uint256 aliceShares = vault.maxRedeem(alice);
+        vm.prank(alice);
+        vault.redeem(aliceShares, alice, alice);
+        uint256 bobShares = vault.maxRedeem(bob);
+        vm.prank(bob);
+        vault.redeem(bobShares, bob, bob);
+        assertEq(vault.fundingShortfall(), 1, "the claims do not fund it");
+
+        vault.clearDust(alice);
+        vault.clearDust(bob);
+        assertEq(vault.settlementEpochIndex(), 2, "the dust closed the epoch");
+        assertEq(vault.fundingShortfall(), 0, "a closed epoch is no shortfall");
+    }
+
+    /// @dev Two epochs queued behind each other, with the strike and every top-up fuzzed. For the settlement
+    /// epoch the shortfall plus what it holds is its obligation, and an epoch that is not the settlement
+    /// epoch adds nothing.
+    function test_fuzz_fundingShortfall_plusPaidIsTheObligationOfTheSettlementEpoch(
+        uint256 deposit,
+        uint256 firstShares,
+        uint256 secondShares,
+        uint16 exitFee,
+        uint256[3] memory steps
+    ) public {
+        deposit = bound(deposit, 4e6, 500_000e6);
+        exitFee = uint16(bound(exitFee, 0, 100));
+        vault.setFees(0, exitFee, 0, 0);
+        _deposit(alice, deposit);
+        uint256 balance = vault.balanceOf(alice);
+        firstShares = bound(firstShares, 1e18, balance / 2);
+        secondShares = bound(secondShares, 1e18, balance - firstShares);
+
+        _request(alice, firstShares);
+        uint64 second = _requestInSecondEpoch(alice, secondShares);
+
+        metaVifi.setDeliverableCap(bound(steps[0], 0, deposit), true);
+        _fulfilNext();
+        _assertSettlementEpochAddsUp(second);
+
+        // Top-ups: each raises the cap by a fuzzed step, then the vault funds, until epoch 1 settles.
+        for (uint256 i = 1; i < steps.length; i++) {
+            uint256 cap = metaVifi.deliverableCap() + bound(steps[i], 0, deposit);
+            metaVifi.setDeliverableCap(cap, true);
+            vault.fund();
+            _assertSettlementEpochAddsUp(second);
+        }
+
+        // Settle epoch 1 in full, then strike epoch 2 against a cap that covers only part of it.
+        metaVifi.setDeliverableCap(0, false);
+        vault.fund();
+        assertEq(vault.settlementEpochIndex(), second);
+        assertEq(vault.fundingShortfall(), 0, "epoch 1 is whole and epoch 2 is unpriced");
+
+        uint256 held = metaVifi.aResU();
+        metaVifi.setDeliverableCap(held + bound(steps[0], 0, deposit), true);
+        _fulfilNext();
+        _assertSettlementEpochAddsUp(second);
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(second);
+        assertEq(vault.fundingShortfall(), obligation - paid, "epoch 2 alone is the shortfall once it is struck");
+    }
+
+    function _assertSettlementEpochAddsUp(uint64 queued) internal view {
+        uint64 index = vault.settlementEpochIndex();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(index);
+        assertEq(vault.fundingShortfall() + paid, obligation, "shortfall plus paid is the obligation");
+        if (index == 1) {
+            (,,,, uint256 queuedObligation,) = vault.epochAt(queued);
+            assertEq(queuedObligation, 0, "the queued epoch is unpriced while epoch 1 is short");
+        }
+    }
+}
