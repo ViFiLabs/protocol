@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {IRealizer} from "src/interfaces/core/IRealizer.sol";
+import {Vm} from "@forge-std/Vm.sol";
 import {AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {BackingBound} from "test/BackingBound.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -884,5 +886,67 @@ contract PendingLossWindowTwoCurrenciesTest is PendingLossFixture {
         }
         (bool closedPast,) = _lapseWithLoss(edge + 1);
         assertTrue(closedPast, "a remainder past the allowance closes the second");
+    }
+}
+
+/// @notice A lapsed record over dust past the vault claim, on a currency whose Guarantors hold rent. A close that is
+/// due for a loss within the claim gates' rounding allowance would write that dust off the rent, so the rent is
+/// the book that shows whether the lapse decided on the loss past the claim or on the gross loss
+contract PendingLossWindowRentTest is PendingLossFixture {
+    function setUp() public override {
+        super.setUp();
+        _openNgn();
+        // Half of each fee goes to the Guarantors as rent
+        meta.setAlphaBps(id, 5_000);
+    }
+
+    // An open record whose venue then reads the vault claim plus need. The expansion puts the fee into the claim and
+    // the rent book. Returns the record
+    function _openRecordWithNeedPastTheClaim(uint256 need) internal returns (uint256 stamp) {
+        stamp = _leavePending();
+        uint256 volume = 25_000e6;
+        fundUSDC(address(router), volume);
+        router.expansion(id, volume, address(this));
+        uint256 claim = _vaultClaim();
+        _impair(claim + need);
+        assertEq(_unbooked() - claim, need, "need is the loss past the vault claim");
+    }
+
+    function _countRentWrittenDown(Vm.Log[] memory logs) internal pure returns (uint256 n) {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] == IRealizer.RentWrittenDown.selector) n++;
+        }
+    }
+
+    function _lapseKeepsTheRent(uint256 need) internal {
+        uint256 stamp = _openRecordWithNeedPastTheClaim(need);
+        DataTypes.Currency memory before = meta.currency(id);
+        assertGt(before.bU, 0, "the Guarantors hold rent");
+        vm.warp(stamp + WINDOW + 1);
+        vm.recordLogs();
+        keeper.realizeForLoss();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        DataTypes.Currency memory afterLapse = meta.currency(id);
+        assertFalse(afterLapse.terminated, "dust closes nothing");
+        assertEq(meta.pendingLossSince(), 0, "and the dust ends the record");
+        assertEq(afterLapse.bU, before.bU, "none of it is written off the rent");
+        assertEq(afterLapse.bLossU, before.bLossU, "and none of it is booked as lost rent");
+        assertEq(_countRentWrittenDown(logs), 0, "and no rent write-down is announced");
+    }
+
+    function test_lapse_realizeForLoss_aLossOfOneUnitPastTheVaultClaimWritesNothingOffTheRent() public {
+        _lapseKeepsTheRent(1);
+    }
+
+    function test_lapse_realizeForLoss_aLossOfTheAllowancePastTheVaultClaimWritesNothingOffTheRent() public {
+        _lapseKeepsTheRent(2 * ids.length);
+    }
+
+    // Control: one unit above the allowance the lapse closes the currency
+    function test_lapse_realizeForLoss_aLossAboveTheAllowanceWithRentStillCloses() public {
+        uint256 stamp = _openRecordWithNeedPastTheClaim(2 * ids.length + 1);
+        vm.warp(stamp + WINDOW + 1);
+        keeper.realizeForLoss();
+        assertTrue(meta.currency(id).terminated, "a loss past the allowance closes at the lapse");
     }
 }
