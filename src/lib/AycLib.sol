@@ -112,8 +112,8 @@ uint256 constant AYC_RETRY_WRITES = 1;
 /// or the rent write-down, each over every venue, and fund before each venue it asks, so a payout that the gas left
 /// cannot carry through the next venue reverts as a whole. Views never refuse. deployIdle, delistAdapter and the listing checks
 /// refuse as a whole when a venue call fails, so a short call there writes nothing, except that a delisting
-/// completes when the sweep reverts with data. A deposit and a sweep run with the caller's gas, because only the
-/// Allocator and the Curator start them and they can give more. A delisting refuses to ask for the sweep with less
+/// completes when the sweep reverts with data, and retires an empty venue whose valuation read fails. A deposit and
+/// a sweep run with the caller's gas, because only the Allocator and the Curator start them and they can give more. A delisting refuses to ask for the sweep with less
 /// than the venue's write cap, and a sweep that fails with no data reverts it. That keeps a short call from reading
 /// as a refusal only while the write cap covers the venue's whole sweep: a sweep that needs more, in a venue that
 /// answers a starved inner call with revert data, can be delisted unswept when the caller's gas is just above the
@@ -144,7 +144,7 @@ library AycLib {
     // struct sits in the middle of the core's storage, so a member added to it would move the slots after it.
     /// @custom:storage-location erc7201:vifi.storage.AycLib
     struct AycStorage {
-        mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter; never listed again.
+        mapping(address venue => bool retired) retired; // Delisted with a basis left in the adapter, or empty and unread; never listed again.
         mapping(address venue => uint256 markedAt) markedAt; // Listing, a position's first deposit, or the last mark that read the venue.
     }
 
@@ -308,7 +308,8 @@ library AycLib {
     /// venue still holds is swept to the core after the removal. A sweep that fails with revert data does not stop
     /// the delisting, and the sweep is asked only when the gas left covers the venue's write cap.
     /// A closed venue that answers zero keeps its row's basis through the delisting: it is retired, nothing is
-    /// swept, its shares stay in the adapter, and the address is never listed again
+    /// swept, its shares stay in the adapter, and the address is never listed again. A venue whose valuation read
+    /// fails is retired the same way when its principal reads zero and its watermark is zero
     function delistAdapter(
         DataTypes.AycRegistry storage registry,
         mapping(address => uint256) storage marked,
@@ -317,7 +318,10 @@ library AycLib {
         require(registry.listed[venue], Errors.AYC__NotListed(venue));
         // Delisting follows the answering rule stated in the library header.
         (uint256 live, bool answered) = _answer(venue, registry.params[venue].readGas);
-        require(answered, Errors.AYC__UnreadableVenue(venue));
+        if (!answered) {
+            _retireEmptyUnreadable(registry, marked, venue);
+            return;
+        }
         uint256 principal = BaseAYCAdapter(venue).principal{gas: registry.params[venue].readGas}();
         uint256 watermark = marked[venue];
         // A basis blocks the delisting unless the venue is closed and reads zero. Then at most the rounding reserve
@@ -789,6 +793,27 @@ library AycLib {
         }
         redeemed = usdc.balanceOf(address(this)) - idleBefore;
         emit IAYCRegistry.AdapterRecovered(venue, redeemed);
+    }
+
+    /// @dev Removes a venue whose valuation read failed, when its principal reads zero and its watermark is zero:
+    /// the core counts such a venue at zero already, so no value leaves the books. The adapter is retired with
+    /// nothing swept, and recoverRetiredVenue redeems what it holds once its valuation answers. A principal read
+    /// that fails, a nonzero principal or a nonzero watermark keeps the delisting refused
+    function _retireEmptyUnreadable(
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage marked,
+        address venue
+    ) private {
+        uint256 readGas = registry.params[venue].readGas;
+        // The failed valuation read may have been cut short by the caller's gas. The gas left must cover another
+        // read, so a short call reverts and retires nothing.
+        _requireGas(readGas);
+        (bool known, uint256 principal) = readWord(venue, BaseAYCAdapter(venue).principal.selector, readGas);
+        require(known && principal == 0 && marked[venue] == 0, Errors.AYC__UnreadableVenue(venue));
+        aycStore().retired[venue] = true;
+        _remove(registry, venue);
+        emit IAYCRegistry.AdapterDelisted(venue);
+        emit IAYCRegistry.AdapterRetired(venue, 0);
     }
 
     /// @dev Deletes a venue's row and closes the gap in the listing order

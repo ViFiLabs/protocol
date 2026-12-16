@@ -43,9 +43,10 @@ interface IAYCRegistry {
     /// @param reason The first four bytes of the sweep's revert data, zero-padded when the data is shorter
     event AdapterSweepFailed(address indexed adapter, bytes4 reason);
 
-    /// @notice Emitted when a closed venue that reads zero is delisted with a basis left in its adapter
+    /// @notice Emitted when a venue is delisted and its adapter is retired with whatever it holds left in it
     /// @dev Follows AdapterDelisted in the same call, in place of AdapterSwept. The principal and the shares stay in
-    /// the adapter, nothing counts them, and the adapter can never be listed again
+    /// the adapter, nothing counts them, and the adapter can never be listed again. The principal is zero when an empty
+    /// venue whose valuation read failed was removed
     /// @param adapter The venue's adapter
     /// @param principal The adapter's principal left behind, in USDC 6 dp
     event AdapterRetired(address indexed adapter, uint256 principal);
@@ -127,7 +128,8 @@ interface IAYCRegistry {
     /// guaranteed to fit. A venue with lower caps takes less of that room, so how many venues fit depends on their
     /// caps. A payout asks the venues one at a time and does not bound the listing: a venue that burns its gas costs the payout the gas it
     /// burns, and a payout the transaction cannot carry through the next venue reverts as a whole. An adapter
-    /// that delistAdapter retired with a basis left in it is never listed again.
+    /// that delistAdapter retired, with a basis left in it or because its valuation read failed, is never listed
+    /// again.
     /// The gain rate is fixed at listing and bounds how fast the venue's gain books. A mark books at most the
     /// larger of the venue's watermark and its adapter's principal, times the rate, for the time since the
     /// venue's last mark, counted up to seven days, over a 365-day year. The rest of the gain stays unrecognized
@@ -165,12 +167,16 @@ interface IAYCRegistry {
 
     /// @notice Delists an empty venue and sweeps what it still holds to the core
     /// @dev Governance only, through the Curator. Reverts unless the venue's principal and watermark are
-    /// zero and its valuation reads zero. The one exception is a closed venue that answers with a valuation of
+    /// zero and its valuation reads zero. The first exception is a closed venue that answers with a valuation of
     /// zero while its principal is still nonzero, and whose watermark is at most the core's rounding reserve: it
     /// is retired. A retired venue leaves the registry with its principal, its watermark cleared and nothing
     /// swept, AdapterRetired is emitted after AdapterDelisted, and its shares and principal stay in the adapter,
     /// where nothing counts them until recoverRetiredVenue redeems them to the core as slack. The adapter can never
-    /// be listed again.
+    /// be listed again. The second exception is a venue whose valuation read fails: it is removed and retired the
+    /// same way, with nothing swept, when its principal reads zero and its watermark is zero, so a venue that holds
+    /// only gifted shares cannot hold its slot. For such a venue the call reverts when its principal read fails or
+    /// is not zero, when its watermark is not zero, and with AYC__GasBelowFloor when the gas left cannot cover
+    /// another read of the venue.
     /// Value left above the gain ceiling by a full pull, or sent to the
     /// adapter since, is redeemed to the core as idle USDC, with no basis and no watermark, so it renews no
     /// gain allowance. A venue that cannot redeem it, and reverts with data, does not stop the delisting: the venue

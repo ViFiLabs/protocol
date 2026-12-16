@@ -752,11 +752,12 @@ contract AycLibGasCapsTest is Test {
         assertEq(asset.balanceOf(address(metaVifi)), PAY);
     }
 
-    /// @dev An empty venue that outgrew its cap cannot be delisted, because delisting needs it to answer. The
-    /// raise makes it answer, and the delisting works again
+    /// @dev An empty venue whose valuation and principal reads both outgrew the cap cannot be delisted, because
+    /// neither read answers. The raise makes them answer, and the delisting works again
     function test_delistAdapter_worksAgainAfterTheCapIsRaised() public {
         GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
         v.script(VALUATION, GasScriptedVenue.Mode.Spend, TEST_READ_GAS + 20_000);
+        v.script(PRINCIPAL, GasScriptedVenue.Mode.Spend, TEST_READ_GAS + 20_000);
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(v)));
         metaVifi.delistAdapter(address(v));
         assertEq(metaVifi.adapterCount(), 1);
@@ -764,6 +765,67 @@ contract AycLibGasCapsTest is Test {
         metaVifi.raiseAdapterGasCaps(address(v), 450_000, TEST_WRITE_GAS);
         metaVifi.delistAdapter(address(v));
         assertEq(metaVifi.adapterCount(), 0);
+    }
+
+    /// @dev An empty venue whose valuation outgrew the cap while its principal still answers is removed and
+    /// retired, with nothing swept, and its value is redeemed once the cap covers the valuation
+    function test_delistAdapter_retiresAnEmptyVenueWhoseValuationOutgrewItsCap() public {
+        GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
+        asset.mint(address(v), 7e6);
+        v.script(VALUATION, GasScriptedVenue.Mode.Spend, TEST_READ_GAS + 20_000);
+
+        metaVifi.delistAdapter(address(v));
+        assertEq(metaVifi.adapterCount(), 0);
+        assertEq(asset.balanceOf(address(v)), 7e6, "nothing was swept");
+
+        v.script(VALUATION, GasScriptedVenue.Mode.Honest, 0);
+        uint256 idleBefore = asset.balanceOf(address(metaVifi));
+        assertEq(metaVifi.recoverRetiredVenue(address(v)), 7e6);
+        assertEq(asset.balanceOf(address(metaVifi)), idleBefore + 7e6);
+    }
+
+    /// @dev The principal is read under the venue's whole read cap, as every other read of the venue is
+    function test_delistAdapter_readsThePrincipalUnderTheVenuesWholeReadCap() public {
+        GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
+        v.script(VALUATION, GasScriptedVenue.Mode.Revert, 0);
+        v.script(PRINCIPAL, GasScriptedVenue.Mode.Spend, TEST_READ_GAS - 100_000);
+        metaVifi.delistAdapter(address(v));
+        assertEq(metaVifi.adapterCount(), 0);
+    }
+
+    /// @dev A venue that reverts every read, its principal included, proves nothing about itself
+    function test_delistAdapter_refusesAVenueWhosePrincipalReadReverts() public {
+        GasScriptedVenue v = _venue(0, TEST_READ_GAS, TEST_WRITE_GAS);
+        v.scriptReads(GasScriptedVenue.Mode.Revert, 0);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__UnreadableVenue.selector, address(v)));
+        metaVifi.delistAdapter(address(v));
+        assertEq(metaVifi.adapterCount(), 1);
+    }
+
+    /// @dev A venue that answers only when it is given nearly its whole read cap reads as failed to a call that is
+    /// short of gas. Such a call never retires a venue that would have answered: it reverts, or it delists the
+    /// venue by the ordinary rules, which leaves the address listable
+    function test_delistAdapter_aShortCallNeverRetiresAVenueThatWouldAnswer() public {
+        GasScriptedVenue v = _venue(0, TEST_READ_GAS, 150_000);
+        v.script(VALUATION, GasScriptedVenue.Mode.NeedsGas, TEST_READ_GAS - 20_000);
+        bytes memory delist = abi.encodeCall(metaVifi.delistAdapter, (address(v)));
+        bytes memory relist = abi.encodeCall(metaVifi.listAdapter, (address(v), _params(0, TEST_READ_GAS, 150_000)));
+        uint256 delisted;
+        uint256 reverted;
+        for (uint256 gasLimit = 100_000; gasLimit <= 500_000; gasLimit += 2_000) {
+            uint256 id = vm.snapshotState();
+            (bool ok,) = _call(address(metaVifi), delist, gasLimit);
+            if (ok) {
+                delisted++;
+                (bool listable,) = _call(address(metaVifi), relist, 10_000_000);
+                assertTrue(listable, "a delisting that went through did not retire the venue");
+            } else {
+                reverted++;
+            }
+            vm.revertToState(id);
+        }
+        assertGt(reverted, 0, "the short calls reverted");
+        assertGt(delisted, 0, "and the long calls went through");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

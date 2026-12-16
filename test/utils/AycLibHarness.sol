@@ -45,6 +45,10 @@ contract AycLibHarness {
         AycLib.delistAdapter(registry, aycMarked, venue);
     }
 
+    function recoverRetiredVenue(address venue) external returns (uint256) {
+        return AycLib.redeemRetired(venue);
+    }
+
     /// @dev A gas-only step: the exposure cap and the ramp stay as they are.
     function raiseAdapterGasCaps(address venue, uint256 readGas, uint256 writeGas) external {
         AycLib.stepAdapterCap(registry, aycMarked, venue, AYC_KEEP_EXPOSURE_CAP, readGas, writeGas);
