@@ -3,6 +3,7 @@
 Step-by-step procedures for running the ViFi protocol, one page per job. The pages are split by who reads them:
 
 - **`signers/`**: for the signers on the Admin, Owner, Curator, Allocator and Guardian Safes. Each page needs only a browser, Safe{Wallet} and a hardware wallet: no repository checkout, terminal or code.
+- **`issuers/`**: for a currency Issuer that holds an account in a browser wallet. The page needs a browser, `python3` and the JSON files the operator hands over.
 - **`operators/`**: for the engineers (proposers) who build Safe transactions, simulate them and run upkeep. These pages use the `make` targets and scripts in this repository. A signer who wants to build their own transaction follows these, at their own risk.
 
 The lifecycle events these jobs belong to (what happens, in what order and why) are described in the [design docs runbooks](https://github.com/ViFiLabs/protocol_design_docs/tree/main/runbook). Official deployments follow [`script/README.md`](../../script/README.md).
@@ -15,6 +16,7 @@ The pages state what the code on `main` does. The Base Sepolia record is from an
 
 | Role | Start with |
 |---|---|
+| Currency Issuer (account) | [Approve Permit2 and sign the admission permit in a browser](issuers/approve-and-sign-in-the-browser.md) |
 | Any signer | [How to check and sign a ViFi Safe transaction](signers/how-to-sign.md) |
 | Guardian signer | [Emergency pause](signers/emergency-pause.md), [Cancel a scheduled Curator action](signers/cancel-a-scheduled-action.md), [Approve an oracle anchor reset](signers/approve-an-oracle-reset.md) |
 | Owner signer | [Owner Safe: roles and fees](signers/owner.md) |
