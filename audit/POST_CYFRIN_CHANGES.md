@@ -9,7 +9,7 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Cyfrin #1 | The Guardian pause now stops the ssAMM swap and exit; the Curator can move a currency's alpha split | 2026-12-06 | PR #440 (`9b043af6`), PR #443 (`a4f321fd`) |
 | Cyfrin #5 | An anchor reset beyond the band needs the Guardian's co-sign | 2026-12-06 | PR #442 (`f98aa8df`) |
 | Cyfrin #12 | The gift case is recorded as not covered by the silent-venue doors | 2026-12-06 | PR #383 (`bd1f1a18`) |
-| Cyfrin #12 | An empty venue whose valuation read fails is removed and retired by the Curator, with nothing swept (Olympix 4.2.3, ViFi #530); the gift case is covered | 2026-12-16 | this PR's commits |
+| Cyfrin #12 | An empty venue whose valuation read fails is removed and retired by the Curator, with nothing swept (Olympix 4.2.3, ViFi #530); the gift case is covered | 2026-12-16 | `2ce86acb` (fix), `556517d1`, `2293e89d`, `8d8f0412`, `b8b5b556` (tests), `75857591` (Certora rule), `f1bb15f5`, `d10f1cb5` (docs) |
 | Cyfrin #13 | The `addDepth` price band is checked against the vpAMM hook's `priceReserves`, not a v4 `slot0` (ViFi #510) | 2026-12-14 | PR #511 (`ea22cd69`) |
 | Cyfrin #15 | The defend cap's bound gets its tests and records (ViFi #404) | 2026-12-09 | `1f2c5c9`, `d9a25a9` (PR #483) |
 | Cyfrin #28 | A test now checks the bound | 2026-12-11 | this PR's commits (`2f63dd9d`) |
