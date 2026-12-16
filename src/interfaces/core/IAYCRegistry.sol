@@ -43,9 +43,10 @@ interface IAYCRegistry {
     /// @param reason The first four bytes of the sweep's revert data, zero-padded when the data is shorter
     event AdapterSweepFailed(address indexed adapter, bytes4 reason);
 
-    /// @notice Emitted when a closed venue that reads zero is delisted with a basis left in its adapter
+    /// @notice Emitted when a venue is delisted and its adapter is retired with whatever it holds left in it
     /// @dev Follows AdapterDelisted in the same call, in place of AdapterSwept. The principal and the shares stay in
-    /// the adapter, nothing counts them, and the adapter can never be listed again
+    /// the adapter, nothing counts them, and the adapter can never be listed again. The principal is zero when an empty
+    /// venue whose valuation read failed was removed
     /// @param adapter The venue's adapter
     /// @param principal The adapter's principal left behind, in USDC 6 dp
     event AdapterRetired(address indexed adapter, uint256 principal);
@@ -170,7 +171,10 @@ interface IAYCRegistry {
     /// is retired. A retired venue leaves the registry with its principal, its watermark cleared and nothing
     /// swept, AdapterRetired is emitted after AdapterDelisted, and its shares and principal stay in the adapter,
     /// where nothing counts them until recoverRetiredVenue redeems them to the core as slack. The adapter can never
-    /// be listed again.
+    /// be listed again. A venue whose valuation read fails is removed and retired the same way, with nothing swept,
+    /// when its principal reads zero and its watermark is zero, so a venue that holds only gifted shares cannot hold
+    /// its slot. It reverts when the venue's principal read fails, or when the principal or the watermark is not
+    /// zero.
     /// Value left above the gain ceiling by a full pull, or sent to the
     /// adapter since, is redeemed to the core as idle USDC, with no basis and no watermark, so it renews no
     /// gain allowance. A venue that cannot redeem it, and reverts with data, does not stop the delisting: the venue
