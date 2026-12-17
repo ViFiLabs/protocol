@@ -244,7 +244,10 @@ function fillPermit(permit, signature) {
 // ---------------------------------------------------------------- wallet and page
 
 const $ = (id) => document.getElementById(id);
-const rpc = (method, params = []) => window.ethereum.request({ method, params });
+// The wallet: an EIP-6963 announcement if one arrives (Rabby, MetaMask and Brave announce this way), else
+// window.ethereum, which some wallets set only after the page has loaded.
+let wallet = window.ethereum || null, walletName = wallet ? "window.ethereum" : "";
+const rpc = (method, params = []) => wallet.request({ method, params });
 const word = (hexNoPrefix) => hexNoPrefix.toLowerCase().padStart(64, "0");
 const errText = (e) => (e && e.message) || String(e);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -284,7 +287,7 @@ const chainLabel = (id) => (CHAIN_NAMES[id] ? `${id} (${CHAIN_NAMES[id]})` : Str
 
 async function readWallet() {
   S.account = null; S.chainId = null;
-  if (!window.ethereum) return;
+  if (!wallet) return;
   const accounts = await rpc("eth_accounts");
   S.account = accounts[0] || null;
   S.chainId = BigInt(await rpc("eth_chainId")).toString();
@@ -292,7 +295,7 @@ async function readWallet() {
 
 /** Why the wallet may not act for this file yet. An empty list means it may. */
 function gate(chainId, issuer) {
-  if (!window.ethereum) return ["No wallet found. Open this page from http://localhost in a browser with a wallet extension."];
+  if (!wallet) return ["No wallet found. Open this page from http://localhost in a browser with a wallet extension."];
   if (!S.account) return ["Connect the wallet (step 1)."];
   const why = [];
   if (S.chainId !== chainId) why.push(`The wallet is on chain ${S.chainId}. The file is for chain ${chainLabel(chainId)}.`);
@@ -306,7 +309,7 @@ function gate(chainId, issuer) {
 async function loadChain() {
   S.meta = {}; S.issuerHasCode = false;
   const issuer = issuerOf(), chain = chainOf();
-  if (!window.ethereum || !issuer || !chain || S.chainId !== chain) return;
+  if (!wallet || !issuer || !chain || S.chainId !== chain) return;
   const tokens = [];
   if (S.approvals && !S.approvals.errors.length) S.approvals.calls.forEach((c) => tokens.push(c.token));
   if (S.permit && S.permit.facts) S.permit.facts.tokens.forEach((t) => tokens.push(t.token));
@@ -370,9 +373,10 @@ function tokenRows(token, raw) {
 function renderWallet() {
   const out = $("walletOut"), want = chainOf();
   out.replaceChildren(
-    h("button", { onclick: connect, disabled: window.ethereum ? null : "" }, S.account ? "Reconnect" : "Connect wallet"),
-    window.ethereum ? null : h("p", { class: "bad" }, "No wallet found (window.ethereum is missing). Serve this page over http://localhost and open it in a browser with a wallet extension."),
+    h("button", { onclick: connect, disabled: wallet ? null : "" }, S.account ? "Reconnect" : "Connect wallet"),
+    wallet ? null : h("p", { class: "bad" }, "No wallet found. Serve this page over http://localhost and open it in a browser with a wallet extension. In Brave, set brave://settings/web3 > Default Ethereum wallet to Extensions (no fallback), then reload."),
     table([
+      ["Wallet", wallet ? walletName : "none"],
       ["Account", S.account ? code(S.account) : "not connected"],
       ["Wallet chain", S.chainId ? chainLabel(S.chainId) : "unknown"],
       ["Chain the files name", want ? chainLabel(want) : "load a file first"],
@@ -549,10 +553,24 @@ function bind(fileId, textId) {
 }
 
 bind("approvalsFile", "approvalsText"); bind("permitFile", "permitText"); bind("typedFile", "typedText");
-if (window.ethereum && window.ethereum.on) {
-  window.ethereum.on("accountsChanged", update);
-  window.ethereum.on("chainChanged", update);
+function useWallet(provider, name) {
+  if (!provider || typeof provider.request !== "function") return;
+  if (provider === wallet) { walletName = name; update(); return; }
+  wallet = provider; walletName = name;
+  if (wallet.on) { wallet.on("accountsChanged", update); wallet.on("chainChanged", update); }
+  update();
 }
+// EIP-6963: each wallet answers with { info: { name, rdns }, provider }. Rabby is preferred when present;
+// otherwise the first wallet to answer is used.
+window.addEventListener("eip6963:announceProvider", (e) => {
+  const d = e.detail || {}, info = d.info || {};
+  const isRabby = String(info.rdns || "") === "io.rabby";
+  if (!wallet || isRabby || walletName === "window.ethereum") useWallet(d.provider, `${String(info.name || "wallet")} (${String(info.rdns || "no rdns")})`);
+});
+window.addEventListener("ethereum#initialized", () => { if (!wallet) useWallet(window.ethereum, "window.ethereum"); });
+if (wallet && wallet.on) { wallet.on("accountsChanged", update); wallet.on("chainChanged", update); }
+window.dispatchEvent(new Event("eip6963:requestProvider"));
+setTimeout(() => { if (!wallet && window.ethereum) useWallet(window.ethereum, "window.ethereum"); }, 1000);
 update();
 </script>
 </body>
