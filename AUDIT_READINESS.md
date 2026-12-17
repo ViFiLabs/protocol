@@ -2,7 +2,7 @@
 
 **Status**: Not ready for an audit. Facts checked against `main` at commit `ba7913f` on 2026-10-27. Every High item in section 15 is closed. The protocol is ready when every Medium and Low item is closed or waived in writing to the auditors.
 
-**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The measured figures (sections 3 and 4, the `MetaVifi` size in section 5, the tool results in section 12) describe the commit above. They are re-measured only when that commit is re-pinned.
+**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3 and the scope in section 5 describe the commit named in section 5. The other measured figures (section 4, the `MetaVifi` size in section 5, the tool results in section 12) describe the commit above. They are re-measured only when that commit is re-pinned.
 
 It follows the [Cyfrin audit readiness list](https://github.com/Cyfrin/security-and-auditing-full-course-s23?tab=readme-ov-file#audit-readiness): the [Simple Security Checklist](https://github.com/nascentxyz/simple-security-toolkit/blob/main/audit-readiness-checklist.md) and [The Rekt Test](https://blog.trailofbits.com/2023/08/14/can-you-pass-the-rekt-test/). It supersedes the old-design document in vfe-internal-dev-docs.
 
@@ -31,98 +31,67 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Metric | Value |
 |--------|-------|
-| nSLOC | **4,996** in the 66 in-scope files (4,819 in the 39 files outside `src/interfaces/`) |
-| Complexity score | **4,316** (3,932 without interfaces) |
-| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` without `src/mocks/`, the scope in section 5. `script/` is out of scope and not counted. 10,483 lines, 3,549 of them comments. Largest: `MetaVifi` 765, `VifiUSDC` 493. |
+| nSLOC | **6,599** in the 38 in-scope files |
+| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` at the commit in section 5, without `src/mocks/`, `src/interfaces/` and `src/utils/`: the scope in section 5. `script/` is out of scope and not counted. nSLOC counts code lines only: no comments, no blank lines. Largest: `MetaVifi` 721, `AycLib` 628, `VifiUSDC` 536. |
 | Security review timeline | Not set. See section 11. |
 
-nSLOC by directory, largest first. The complexity column is the same tool's score.
+nSLOC by directory, largest first.
 
-| Directory | Files | nSLOC | Complexity |
-|-----------|------:|------:|-----------:|
-| `src/lib/` | 10 | 1,592 | 1,280 |
-| `src/` (root) | 6 | 1,416 | 1,304 |
-| `src/vault/` | 2 | 571 | 482 |
-| `src/hooks/` | 3 | 461 | 360 |
-| `src/oracle/` | 4 | 264 | 232 |
-| `src/utils/` | 3 | 202 | 30 |
-| `src/interfaces/` (with `core/`, `erc7540/`) | 27 | 177 | 384 |
-| `src/ayc/` | 4 | 148 | 133 |
-| `src/math/` | 4 | 129 | 85 |
-| `src/tokens/` | 3 | 36 | 26 |
-| **Total** | **66** | **4,996** | **4,316** |
+| Directory | Files | nSLOC |
+|-----------|------:|------:|
+| `src/lib/` | 11 | 2,889 |
+| `src/` (root) | 6 | 1,524 |
+| `src/hooks/` | 3 | 651 |
+| `src/vault/` | 2 | 612 |
+| `src/oracle/` | 4 | 438 |
+| `src/math/` | 5 | 246 |
+| `src/ayc/` | 4 | 203 |
+| `src/tokens/` | 3 | 36 |
+| **Total** | **38** | **6,599** |
 
 <details>
 <summary>nSLOC by file</summary>
 
-| File | nSLOC | Complexity |
-|------|------:|-----------:|
-| `src/MetaVifi.sol` | 765 | 610 |
-| `src/vault/VifiUSDC.sol` | 493 | 428 |
-| `src/hooks/ssAMMHook.sol` | 330 | 265 |
-| `src/lib/AycLib.sol` | 248 | 245 |
-| `src/lib/ReclaimProofUtils.sol` | 232 | 234 |
-| `src/VifiKeeper.sol` | 231 | 217 |
-| `src/lib/VARQLib.sol` | 199 | 157 |
-| `src/ViFiFactory.sol` | 187 | 187 |
-| `src/lib/WaterfallLib.sol` | 180 | 120 |
-| `src/lib/AirlockLib.sol` | 172 | 152 |
-| `src/lib/OtcLib.sol` | 147 | 94 |
-| `src/oracle/OracleGate.sol` | 141 | 110 |
-| `src/lib/CoreLib.sol` | 133 | 89 |
-| `src/lib/TerminationLib.sol` | 133 | 81 |
-| `src/VifiGovernance.sol` | 122 | 178 |
-| `src/utils/DataTypes.sol` | 112 | 1 |
-| `src/ViFiLens.sol` | 101 | 106 |
-| `src/hooks/VARQHook.sol` | 89 | 77 |
-| `src/lib/GuarantorLib.sol` | 82 | 79 |
-| `src/vault/VifiUSDCStorage.sol` | 78 | 54 |
-| `src/oracle/OracleZk.sol` | 73 | 75 |
-| `src/lib/ThetaClockLib.sol` | 66 | 29 |
-| `src/utils/Errors.sol` | 54 | 1 |
-| `src/ayc/BaseAYCAdapter.sol` | 53 | 52 |
-| `src/math/ssAMMMath.sol` | 46 | 33 |
-| `src/ayc/SusdsAdapter.sol` | 45 | 40 |
-| `src/hooks/vpAMMHook.sol` | 42 | 18 |
-| `src/oracle/OracleGateStorage.sol` | 40 | 43 |
-| `src/interfaces/IMetaVifi.sol` | 37 | 35 |
-| `src/utils/Addresses.sol` | 36 | 28 |
-| `src/ayc/ERC4626Adapter.sol` | 35 | 28 |
-| `src/math/GenesisMath.sol` | 35 | 17 |
-| `src/math/VARQMath.sol` | 32 | 23 |
-| `src/tokens/SplitLeg.sol` | 18 | 14 |
-| `src/interfaces/core/IOTCDesk.sol` | 16 | 7 |
-| `src/math/ExitMath.sol` | 16 | 12 |
-| `src/ayc/BaseAYCAdapterStorage.sol` | 15 | 13 |
-| `src/interfaces/IVifiUSDC.sol` | 12 | 59 |
-| `src/interfaces/IOracleGate.sol` | 11 | 27 |
-| `src/ViFiLensStorage.sol` | 10 | 6 |
-| `src/oracle/OracleZkStorage.sol` | 10 | 4 |
-| `src/tokens/FT.sol` | 9 | 6 |
-| `src/tokens/RT.sol` | 9 | 6 |
-| `src/interfaces/core/IAYCRegistry.sol` | 9 | 17 |
-| `src/interfaces/IOracleZk.sol` | 8 | 11 |
-| `src/interfaces/core/ITerminator.sol` | 8 | 17 |
-| `src/interfaces/core/IBindings.sol` | 6 | 13 |
-| `src/interfaces/IViFiLens.sol` | 5 | 35 |
-| `src/interfaces/core/IRegistry.sol` | 5 | 7 |
-| `src/interfaces/core/IVARQ.sol` | 5 | 5 |
-| `src/interfaces/IBaseAYCAdapter.sol` | 4 | 19 |
-| `src/interfaces/core/ICircuitBreaker.sol` | 4 | 9 |
-| `src/interfaces/core/IGuarantor.sol` | 4 | 11 |
-| `src/interfaces/core/IManagerFees.sol` | 4 | 3 |
-| `src/interfaces/core/IRealizer.sol` | 4 | 9 |
-| `src/interfaces/core/IRent.sol` | 4 | 5 |
-| `src/interfaces/erc7540/IERC7540.sol` | 4 | 12 |
-| `src/interfaces/IRateSource.sol` | 3 | 5 |
-| `src/interfaces/IVARQCallback.sol` | 3 | 3 |
-| `src/interfaces/IVifiGovernance.sol` | 3 | 3 |
-| `src/interfaces/core/IAdmin.sol` | 3 | 7 |
-| `src/interfaces/core/IAirlock.sol` | 3 | 17 |
-| `src/interfaces/core/ICustodian.sol` | 3 | 27 |
-| `src/interfaces/core/IDeprecated.sol` | 3 | 5 |
-| `src/interfaces/core/IDepth.sol` | 3 | 13 |
-| `src/interfaces/core/IThetaSync.sol` | 3 | 3 |
+| File | nSLOC |
+|------|------:|
+| `src/MetaVifi.sol` | 721 |
+| `src/lib/AycLib.sol` | 628 |
+| `src/vault/VifiUSDC.sol` | 536 |
+| `src/lib/OtcLib.sol` | 535 |
+| `src/hooks/ssAMMHook.sol` | 420 |
+| `src/lib/TerminationLib.sol` | 329 |
+| `src/lib/ReclaimProofUtils.sol` | 321 |
+| `src/lib/WaterfallLib.sol` | 319 |
+| `src/VifiKeeper.sol` | 276 |
+| `src/oracle/OracleGate.sol` | 266 |
+| `src/lib/AirlockLib.sol` | 215 |
+| `src/lib/VARQLib.sol` | 197 |
+| `src/ViFiLens.sol` | 194 |
+| `src/ViFiFactory.sol` | 192 |
+| `src/hooks/vpAMMHook.sol` | 152 |
+| `src/VifiGovernance.sol` | 131 |
+| `src/lib/CoreLib.sol` | 108 |
+| `src/oracle/OracleZk.sol` | 108 |
+| `src/math/ssAMMMath.sol` | 97 |
+| `src/lib/GuarantorLib.sol` | 92 |
+| `src/hooks/VARQHook.sol` | 79 |
+| `src/lib/ThetaClockLib.sol` | 77 |
+| `src/vault/VifiUSDCStorage.sol` | 76 |
+| `src/ayc/SusdsAdapter.sol` | 73 |
+| `src/ayc/BaseAYCAdapter.sol` | 70 |
+| `src/lib/MintLib.sol` | 68 |
+| `src/oracle/OracleGateStorage.sol` | 50 |
+| `src/math/VARQMath.sol` | 46 |
+| `src/ayc/ERC4626Adapter.sol` | 45 |
+| `src/math/ExitMath.sol` | 37 |
+| `src/math/GenesisMath.sol` | 33 |
+| `src/math/vpAMMMath.sol` | 33 |
+| `src/tokens/SplitLeg.sol` | 18 |
+| `src/ayc/BaseAYCAdapterStorage.sol` | 15 |
+| `src/oracle/OracleZkStorage.sol` | 14 |
+| `src/ViFiLensStorage.sol` | 10 |
+| `src/tokens/FT.sol` | 9 |
+| `src/tokens/RT.sol` | 9 |
 
 </details>
 
@@ -137,11 +106,14 @@ nSLOC by directory, largest first. The complexity column is the same tool's scor
 
 ## 5. Security Review Scope
 
-**Commit:** `ba7913f145e9967e7a9e6b409f799cd2058e46e8`, the latest `main` on 2026-10-27, pinned at code freeze (issue #305).
+**Commit:** `c0d3d3d6578a7f30cf3d988445372a67e61033c0`, the latest `main` on 2026-12-17, proposed for the next audit. The code is not frozen yet.
+
+**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04: [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,617 in 36 files at `ba7913f` to 6,599 in 38 files: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new.
 
 | Path | Scope | Note |
 |------|-------|------|
-| `src/` except `src/mocks/` | IN | `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, eleven libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/`, `utils/`, `interfaces/` |
+| `src/` except `src/mocks/`, `src/interfaces/` and `src/utils/` | IN | 38 files: `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, eleven libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/` |
+| `src/interfaces/`, `src/utils/` | OUT | Declarations only: function signatures, NatSpec and events in `interfaces/`; errors, structs and enums in `utils/Errors.sol` and `utils/DataTypes.sol`. Auditors read them as reference. |
 | `script/`, `src/mocks/`, `test/` | OUT | The team keeps the deploy scripts out of scope by decision (issue #313). PR #304 hardened them, and the Base Sepolia suites rehearse the real deploy library. Mocks are testnet code. |
 | `lib/` | OUT | Vendored: v4-core, v4-periphery, OpenZeppelin, uniswap-hooks, spark-psm, erc20-helpers. `reclaim-contracts` is a 7-file copy committed here. `openzeppelin-contracts-upgradeable` stays for planned hook upgradeability. No file imports it today. |
 
