@@ -37,6 +37,8 @@ library TerminationLib {
     /// @dev Reads the venues before the hook settles anything, to refuse while rent stands and a loss past the
     /// vault's books is still to be booked: the raise cuts the rent first, so a claim paid ahead of it would move
     /// the cut onto the other Guarantors or the holders. With no rent, or with the loss booked, nobody is refused
+    /// @dev Refuses while a venue holding value reads untrusted inside its freeze window, the state in which the vault
+    /// refuses to price: the venue then reads at its mark, so a loss on it is not seen
     function claimRent(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -48,7 +50,7 @@ library TerminationLib {
     ) external returns (uint256 usdcOut) {
         DataTypes.Currency storage c = CoreLib.currency(currencies, id);
 
-        (uint256 past, uint256 rent,,) = _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+        (uint256 past, uint256 rent,,) = _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx, true);
         if (rent != 0 && past > _roundingTolerance(currencyIds)) revert Errors.Core__RentWaitsForWriteDown(past);
 
         uint256 claim = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
@@ -68,6 +70,8 @@ library TerminationLib {
     /// outrun it; Core__ClaimExceedsEscrow refuses one that would
     /// @dev The cut is booked by the raise, so a claim reads the venues only to refuse while a loss past the rent
     /// is still to be booked: a claim paid in full ahead of it would leave the later claims to bear it
+    /// @dev Refuses while a venue holding value reads untrusted inside its freeze window, the state in which the vault
+    /// refuses to price: the venue then reads at its mark, so a loss on it is not seen
     /// @dev Claimed keeps its redemption-token field and emits zero, so the event signature stays stable
     function claimFiat(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
@@ -85,7 +89,7 @@ library TerminationLib {
         if (claim > owed) revert Errors.Core__ClaimExceedsEscrow(claim, owed);
 
         (uint256 past, uint256 rent, uint256 fiat, bool live) =
-            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx, true);
         if (past > rent && (live || fiat != 0)) {
             // A live currency's position equity stands in front of the holders, so the raise closes it first. With
             // every currency closed, a loss past the rent that still leaves claims standing is one the raise has
@@ -298,8 +302,8 @@ library TerminationLib {
     /// closed currencies' claims once none is live. unmet is what is left past the rent and the holders' claims;
     /// with no close due it is what the pools could not raise
     /// @dev lapseAt is the time after which the open pending-loss record counts as past the window, or zero with no
-    /// record open. It makes the close due only while a loss above the rounding allowance of the claim gates still
-    /// stands at the call
+    /// record open. It makes the close due only while a loss past the vault claim, above the rounding allowance of
+    /// the claim gates, still stands at the call
     function raise(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -324,7 +328,7 @@ library TerminationLib {
             // A loss that has stood past the window is due whatever the equity covers: the close is then the only
             // way to book it.
             closeDue = residual > _freeFloat(ctx) + WaterfallLib.exitEquity(currencies, currencyIds, ctx.poolManager)
-                || _lapsed(currencyIds, lapseAt, residual);
+                || _lapsed(currencyIds, lapseAt, need);
 
             unmet = _pullDepth(currencies, currencyIds, ctx.poolManager, need, total);
             realized = need - unmet;
@@ -348,10 +352,10 @@ library TerminationLib {
         newAU = ctx.aU;
     }
 
-    /// @dev Whether the open pending-loss record has stood past lapseAt with more than the rounding allowance
-    /// still unplaced
-    function _lapsed(bytes32[] storage currencyIds, uint256 lapseAt, uint256 residual) private view returns (bool) {
-        return lapseAt != 0 && block.timestamp > lapseAt && residual > _roundingTolerance(currencyIds);
+    /// @dev Whether the open pending-loss record has stood past lapseAt with more than the rounding allowance of
+    /// the loss past the vault claim still standing
+    function _lapsed(bytes32[] storage currencyIds, uint256 lapseAt, uint256 need) private view returns (bool) {
+        return lapseAt != 0 && block.timestamp > lapseAt && need > _roundingTolerance(currencyIds);
     }
 
     /// @dev Books the loss past the vault's books and every position: the Guarantors' rent first, then, once no
@@ -366,7 +370,7 @@ library TerminationLib {
         DataTypes.CoreContext memory ctx
     ) private returns (uint256 unmet) {
         (uint256 past, uint256 rent, uint256 fiat, bool live) =
-            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx);
+            _lossPastVault(currencies, currencyIds, ayc, aycMarked, ctx, false);
         uint256 rentCut = Math.min(past, rent);
         uint256 pastRent = past - rentCut;
         // A live currency's position equity stands in front of the holders, so they are cut only with every
@@ -419,16 +423,28 @@ library TerminationLib {
     }
 
     /// @dev The loss past the vault's books, the Guarantors' rent and the closed currencies' claims, all USDC
-    /// 6 dp, and whether any currency is still live. Reads every venue, after the gas floor of that read
+    /// 6 dp, and whether any currency is still live. Reads every venue once, after the gas floor of that read, which
+    /// also gives the frozen sum the vault prices by; refuseFrozen makes a nonzero sum revert, before any loss is
+    /// weighed, for the claim doors. The raise passes false: it books the loss that a frozen venue leaves
     function _lossPastVault(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         DataTypes.AycRegistry storage ayc,
         mapping(address => uint256) storage aycMarked,
-        DataTypes.CoreContext memory ctx
+        DataTypes.CoreContext memory ctx,
+        bool refuseFrozen
     ) private view returns (uint256 past, uint256 rent, uint256 fiat, bool live) {
         AycLib.requireResidualGas(ayc);
-        (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
+        (uint256 aycTotal,, uint256 frozenHeld) = AycLib.status(ayc, aycMarked);
+        if (refuseFrozen && frozenHeld != 0) revert Errors.Core__ClaimWaitsForFrozenVenue(frozenHeld);
+        // The backing is the one WaterfallLib.impairmentResidual forms: idle USDC plus the venues' total.
+        (uint256 residual, uint256 vaultClaim) = WaterfallLib.residualAgainst(
+            currencies,
+            currencyIds,
+            ctx.aU - ctx.aResU,
+            ctx.tU + ctx.aResU,
+            ctx.usdc.balanceOf(address(this)) + aycTotal
+        );
         if (residual <= vaultClaim) return (0, 0, 0, false);
         past = residual - vaultClaim;
         for (uint256 i = 0; i < currencyIds.length; i++) {
@@ -519,7 +535,7 @@ library TerminationLib {
     }
 
     /// @dev Runs _forceTermination over every registered currency, in registration order. raise calls it only
-    /// when the loss passed the equity
+    /// when a close is due: the loss passed the equity, or a pending loss passed the window
     function _forceTerminations(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -532,7 +548,8 @@ library TerminationLib {
         }
     }
 
-    /// @dev Terminates id while a loss past the vault's books is still open, and writes the new float into ctx
+    /// @dev Terminates id while a loss past the vault's books, above the rounding allowance of the claim gates, is
+    /// still open, and writes the new float into ctx
     /// @dev Skips rather than reverts, since one revert would unwind the raise for every currency. It reads
     /// the impairment residual, not MetaVifi._realizationNeed, whose reverts fire in exactly the states this
     /// runs in
@@ -547,7 +564,8 @@ library TerminationLib {
         if (currencies[id].terminated) return;
 
         (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
-        if (residual <= vaultClaim) return;
+        // What an earlier close or the pulls left within the allowance is dust, not a reason to close a live currency.
+        if (residual <= vaultClaim + _roundingTolerance(currencyIds)) return;
 
         // The mark inside a forced close reports no loss past the claim: the raise reports once through Realized,
         // whatever the number of closes.

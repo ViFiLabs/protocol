@@ -33,9 +33,13 @@ interface IRent {
     /// @dev Permissionless; the payout always goes to holder, not the caller. After a loss writes id's rent
     /// down, every Guarantor is paid the same share of its rent. Reverts while rent stands and a loss past the
     /// Vault's books is not written off yet: realizeForLoss or markYield writes it off, and until then the claim
-    /// waits for a later mark to place the loss or for the venue to recover. Before it reads the venues for that
-    /// check, and before each venue it pays from when idle USDC does not cover the payment, the call reverts as a
-    /// whole if the gas left is below what that read or that venue's capped calls can use. A venue's rounding on the
+    /// waits for a later mark to place the loss or for the venue to recover. Reverts with
+    /// Core__ClaimWaitsForFrozenVenue while an unreadable or stale venue still carries a nonzero last mark inside
+    /// its freeze window, the state in which the vault refuses to price. The window runs from the first mark that
+    /// sees the silence, so the refusal lasts until that mark and its window have passed, or until the venue
+    /// answers again; after that the claim pays again. Before it reads the venues for that check, and before each
+    /// venue it pays from when idle USDC does not cover the payment, the call reverts as a whole if the gas left
+    /// is below what that read or that venue's capped calls can use. A venue's rounding on the
     /// payout is borne by the Vault, not the rent; the call reverts with Core__FrictionExceedsFloat when the Vault's
     /// books cannot bear it
     /// @param id The currency the rent accrued in
