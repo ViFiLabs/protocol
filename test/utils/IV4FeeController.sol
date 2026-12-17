@@ -24,9 +24,13 @@ interface IV4FeeController {
     function triggerFeeUpdate(PoolKey calldata key) external;
 }
 
-/// @notice The fee policy the controller delegates to
+/// @notice The fee policy the controller delegates to (Uniswap's `V4FeePolicy` on Base)
 interface IV4FeePolicy {
-    function isHookedNativeMathFeeOn() external view returns (bool);
+    /// @notice The ruleset set for hook, or the zero address when none is set
+    function rulesets(address hook) external view returns (address);
+
+    /// @notice The packed protocol fee of a pool that no ruleset prices, in pips
+    function defaultFee() external view returns (uint24);
 }
 
 /// @notice The PoolManager's owner getter, which `IPoolManager` does not declare
