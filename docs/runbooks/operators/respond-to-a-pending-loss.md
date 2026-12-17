@@ -16,6 +16,7 @@ A caller can also make such a loss: expand a currency, call the permissionless `
 | Deadline | `pendingLossSince() + pendingLossWindow()`. The first mark after that time closes the first live currency in the registry. |
 | Ends it | USDC sent to the core for the remainder, a venue recovery, fee income that places it, or a governance close that covers it. The next `markYield` reads the books: at most the rounding allowance unplaced (2 raw units for each registered currency) ends the record, a loss past the vault claim goes to the raise, and a loss inside the claim is booked against it. |
 | A pause | Does not stop the window and does not toll it. A mark past the deadline closes a currency inside a pause. |
+| A venue that keeps going silent | A venue carrying the loss that is silent at a mark once in each window ends the record each time, so the window never lapses and the vault stays refused. A keeper that marks the venue when it answers does not stop this. A recovery of the venue, a USDC top-up or a close ends it (Step 3, item 4). |
 
 ## Step 1: Watch
 
@@ -33,12 +34,13 @@ The raise also emits `Realized(residual, realized, unmet)`. A nonzero `unmet` af
 ## Step 2: Find the remainder
 
 1. The books less the backing is the remainder: `MetaVifi.aU()` plus `tU()` plus each currency's escrow, less the core's USDC balance and `aycStatus()`'s first value. The test suite's `BackingBound` library has the same sum.
-2. Check whether a recovery is coming: `MetaVifi.aycStatus()` lists unreadable venues, and `silentSince(venue)` shows a silent one. A venue that reads silent at a mark counts at its watermark and hides what it lost, so a mark made while it is silent can end the record, and the window starts again when it answers with the loss standing. Read the loss as the books less the backing with the venue's own last value, not as `pendingLossSince()` alone.
+2. Check whether a recovery is coming: `MetaVifi.aycStatus()` lists unreadable venues, and `silentSince(venue)` shows a silent one. A venue that reads silent at a mark counts at its watermark and hides what it lost, so a mark made while it is silent can end the record, and the window starts again when it answers with the loss standing. Read the loss as the books less the backing with the venue's own last value, not as `pendingLossSince()` alone. If the venue is silent at a mark again and again, the record restarts at each silence and the window never lapses. Check how often the venue goes silent: read `silentSince(venue)` after each mark and note each time it is not zero.
 
 ## Step 3: Respond before the deadline
 
 1. If the venue is expected to recover inside the window, do nothing. The next mark after the recovery ends the record.
-2. Otherwise send the remainder, in USDC, to the core address from any account. It counts as backing at once and books nothing. Then call `VifiKeeper.markYield()`, which anyone can do, and read `pendingLossSince()` again. It is zero once the books show at most the allowance unplaced.
+2. Otherwise send the remainder, in USDC, to the core address from any account. It counts as backing at once and books nothing. Then call `VifiKeeper.markYield()` at once, which anyone can do. The record ends at the next mark, not at the transfer. Read `pendingLossSince()` again. It is zero once the books show at most the allowance unplaced.
 3. If the remainder is large, tell the Curator and Guardian before the deadline. They can close a currency on their own terms with the co-sign and `declareTermination`, which spends that currency's vault take on the loss and avoids a forced close of the first currency in the registry.
+4. If the venue that carries the loss keeps going silent at marks (Step 2), waiting ends nothing, because each silent mark restarts the record. A keeper that marks the venue when it answers does not stop this. Send the remainder as in item 2 once the venue answers and the remainder shows. Or close a currency: the Guardian co-signs with `cosignTermination(bytes32)` and the Curator calls `VifiKeeper.declareTermination(bytes32)` within seven days. [Respond to a shut share gate](respond-to-a-shut-share-gate.md) lists the same two calls. A close is final.
 
 **Confirm:** `pendingLossSince()` returns zero and `vaultLiquidity()` returns `lossMarked` true. After a currency has closed on the window, the closing call books nothing more: a second `markYield` books the loss that the closed currency's take covers. If `lossMarked` is still false after that second mark, a venue may be silent (Step 2): send the remainder to the core as in Step 3.

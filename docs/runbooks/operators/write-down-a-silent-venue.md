@@ -24,6 +24,7 @@ A silent venue is one whose value read reverts, or whose price time is stale or 
 2. If the venue is paused or upgrading with funds intact, wait, or write down a small part.
 3. If the venue was hacked or is insolvent, take `w` from the post-mortem, the recovery plan or the share token's market price. With no code, `w` is 0.
 4. When unsure, state the lower value. A value too high keeps phantom value in the vault's price, and nothing on chain corrects it. A value too low comes back as a gain when the venue answers.
+5. Check that the venue is silent and not a trusted zero. A venue that answers a valuation of zero while the core still holds a basis in it (a vault that lost all its assets) is not silent: no mark stamps it while it answers, so the write-down reverts `AYC__SilenceNotMarked` and `markYield` does not change that. Its watermark can stay above the rounding reserve, and then it falls only when a later loss on another venue or a raise lowers it. The Curator closes the venue with `stepAdapterCap` to zero, and `delistAdapter` retires it once its watermark is at most the rounding reserve ([`AUDIT_READINESS.md`](../../../AUDIT_READINESS.md) section 8, the retired-venue entry).
 
 ## Step 2: Choose `w` against the last trusted read
 
