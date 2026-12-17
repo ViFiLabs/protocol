@@ -346,6 +346,8 @@ function h(tag, attrs, ...kids) {
   kids.flat().forEach((k) => { if (k !== null && k !== undefined && k !== false) el.append(k); });
   return el;
 }
+// replaceChildren writes null as the text "null" and an array as its string form; drop and flatten first.
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
 const code = (text) => h("code", {}, text);
 const table = (rows) => h("table", {}, rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, v))));
 const problems = (list, cls = "bad") => h("ul", { class: cls }, list.map((m) => h("li", {}, m)));
@@ -372,7 +374,7 @@ function tokenRows(token, raw) {
 
 function renderWallet() {
   const out = $("walletOut"), want = chainOf();
-  out.replaceChildren(
+  fill(out,
     h("button", { onclick: connect, disabled: wallet ? null : "" }, S.account ? "Reconnect" : "Connect wallet"),
     wallet ? null : h("p", { class: "bad" }, "No wallet found. Serve this page over http://localhost and open it in a browser with a wallet extension. In Brave, set brave://settings/web3 > Default Ethereum wallet to Extensions (no fallback), then reload."),
     table([
@@ -414,7 +416,7 @@ function renderApprovals() {
       why.length ? problems(why, "warn") : null,
     );
   });
-  out.replaceChildren(
+  fill(out,
     h("p", {}, "Issuer ", code(a.issuer), ` on chain ${chainLabel(a.chainId)}. Both calls are ERC-20 approvals to Permit2 and nothing else.`),
     cards,
     S.notes.approvals ? h("p", { class: "bad" }, S.notes.approvals) : null,
@@ -448,7 +450,7 @@ function renderPermit() {
   const f = p.facts, why = permitWhy(f), late = deadlineProblem(f.deadline, BigInt(Math.floor(Date.now() / 1000)));
   if (late) why.push(late);
   const [usdc, rwa] = f.tokens;
-  out.replaceChildren(
+  fill(out,
     h("div", { class: "card" },
       h("strong", {}, `You sign one Permit2 batch permit to create currency ${f.currencyName}.`),
       h("p", {}, "It lets ", code(f.spender), ` pull from your account, once, before ${when(f.deadline)}: up to ${amountText(usdc.cap, usdc.token)} and up to ${amountText(rwa.cap, rwa.token)}. `,
