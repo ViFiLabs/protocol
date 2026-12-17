@@ -1,0 +1,168 @@
+{
+  "types": {
+    "EIP712Domain": [
+      {
+        "name": "name",
+        "type": "string"
+      },
+      {
+        "name": "chainId",
+        "type": "uint256"
+      },
+      {
+        "name": "verifyingContract",
+        "type": "address"
+      }
+    ],
+    "PermitBatchWitnessTransferFrom": [
+      {
+        "name": "permitted",
+        "type": "TokenPermissions[]"
+      },
+      {
+        "name": "spender",
+        "type": "address"
+      },
+      {
+        "name": "nonce",
+        "type": "uint256"
+      },
+      {
+        "name": "deadline",
+        "type": "uint256"
+      },
+      {
+        "name": "witness",
+        "type": "SeedConsent"
+      }
+    ],
+    "TokenPermissions": [
+      {
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "SeedConsent": [
+      {
+        "name": "params",
+        "type": "CurrencyParams"
+      },
+      {
+        "name": "genesisRate",
+        "type": "uint256"
+      }
+    ],
+    "CurrencyParams": [
+      {
+        "name": "currencyName",
+        "type": "string"
+      },
+      {
+        "name": "rwaFiat",
+        "type": "address"
+      },
+      {
+        "name": "rateSource",
+        "type": "address"
+      },
+      {
+        "name": "issuer",
+        "type": "address"
+      },
+      {
+        "name": "provision",
+        "type": "uint256"
+      },
+      {
+        "name": "premium",
+        "type": "uint256"
+      },
+      {
+        "name": "buffer",
+        "type": "uint256"
+      },
+      {
+        "name": "gamma",
+        "type": "uint256"
+      },
+      {
+        "name": "thetaMin",
+        "type": "uint256"
+      },
+      {
+        "name": "alphaBps",
+        "type": "uint256"
+      },
+      {
+        "name": "ssammA",
+        "type": "uint256"
+      },
+      {
+        "name": "ssammFee",
+        "type": "uint256"
+      },
+      {
+        "name": "ssammHook",
+        "type": "address"
+      },
+      {
+        "name": "varqHook",
+        "type": "address"
+      },
+      {
+        "name": "vpammFee",
+        "type": "uint24"
+      },
+      {
+        "name": "vpammTickSpacing",
+        "type": "int24"
+      }
+    ]
+  },
+  "primaryType": "PermitBatchWitnessTransferFrom",
+  "domain": {
+    "name": "Permit2",
+    "chainId": "84532",
+    "verifyingContract": "0x000000000022d473030f116ddee9f6b43ac78ba3"
+  },
+  "message": {
+    "permitted": [
+      {
+        "token": "0x7b0517d2fef353bed26dbe012cd7b0f089c48563",
+        "amount": "10000000000"
+      },
+      {
+        "token": "0x40177725c6a68f33f483d1d702ac4aa6a9c0bfa2",
+        "amount": "13954500000000"
+      }
+    ],
+    "spender": "0x2222222222222222222222222222222222222222",
+    "nonce": "1234567890123456789012345678901234567890123456789012345678901234567890",
+    "deadline": "4102444800",
+    "witness": {
+      "params": {
+        "currencyName": "NGN",
+        "rwaFiat": "0x40177725c6a68f33f483d1d702ac4aa6a9c0bfa2",
+        "rateSource": "0x3333333333333333333333333333333333333333",
+        "issuer": "0x8f147bbb6dd8bea7afb32b2e78075aca5b22f617",
+        "provision": "100000000000",
+        "premium": "1",
+        "buffer": "2",
+        "gamma": "3",
+        "thetaMin": "4",
+        "alphaBps": "5",
+        "ssammA": "6",
+        "ssammFee": "7",
+        "ssammHook": "0x4444444444444444444444444444444444444444",
+        "varqHook": "0x5555555555555555555555555555555555555555",
+        "vpammFee": "3000",
+        "vpammTickSpacing": "-60"
+      },
+      "genesisRate": "1500000000000000000000"
+    }
+  }
+}

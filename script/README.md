@@ -590,6 +590,9 @@ is refused where one is mapped. It needs no hooks, so it can run any time before
 The script prints each `to` and `data` too. The Issuer sends the two transactions from its own wallet, in
 this order, each with `value` 0, and confirms both allowances on-chain before the proposal runs
 (`cast call <token> "allowance(address,address)(uint256)" <issuer> 0x000000000022D473030F116dDEE9F6B43aC78BA3`).
+An Issuer with a browser wallet can load this file in the Issuer page (`tooling/issuer/index.html`), which
+decodes both calls and sends them. See [Approve Permit2 and sign the admission permit in a
+browser](../docs/runbooks/issuers/approve-and-sign-in-the-browser.md).
 
 **A Safe Issuer** gets the same two calls as a Transaction Builder batch,
 `output/safe/<chainId>/<currency>-approve-permit2.issuer.json`, after the same balance check on the
@@ -656,6 +659,10 @@ nothing and sends no transaction, for any Issuer. It writes two files under `out
   digest on-chain (`SignMessageLib`) leaves the field empty. Permit2 checks an account by ECDSA and a Safe
   through EIP-1271. The Issuer checks the `message` against its own run of the script before it signs: the
   script recomputes both hooks, so the two runs agree only if the hooks are the first-party ones.
+- **An account Issuer can sign in the Issuer page** (`tooling/issuer/index.html`): it loads `<currency>.json` and
+  `<currency>.typed-data.json`, shows every field, calls `eth_signTypedData_v4` and returns the permit with the
+  `signature` filled in. See [Approve Permit2 and sign the admission permit in a
+  browser](../docs/runbooks/issuers/approve-and-sign-in-the-browser.md).
 - **A run replaces both files and empties `signature`.** Paste the signature after the last run. The
   proposal refuses an empty or stale signature for an account Issuer (`issuer permit signature`).
 

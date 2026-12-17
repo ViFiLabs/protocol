@@ -1,0 +1,579 @@
+<!doctype html>
+<!-- ViFi Issuer page. One file, no build step, no network request, no outside code.
+     Serve it with `python3 -m http.server` (see README.md next to it): wallets do not inject into file:// pages.
+     The checks live in the PURE block of the script and are tested by test/tooling/test_issuer_page.py. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page needs no network: connect-src and every fetch-like source are off, so a bug cannot send a file out. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ViFi Issuer page</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fafafa; --fg: #1b1b1f; --mute: #62646c; --line: #d6d7dc; --card: #fff; --bad: #b3261e; --good: #1b6e3a; --warn: #8a5a00; --accent: #2d4ed8; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #16171a; --fg: #e8e8ec; --mute: #9b9ea8; --line: #34363d; --card: #1e1f24; --bad: #ff8a80; --good: #7fd69a; --warn: #f2c26b; --accent: #8fa8ff; } }
+  body { margin: 0 auto; max-width: 62rem; padding: 1rem 16px 4rem; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 1.5rem; margin: 0.5rem 0; } h2 { font-size: 1.1rem; margin: 0 0 0.5rem; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  code, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.85em; word-break: break-all; }
+  table { border-collapse: collapse; width: 100%; margin: 0.5rem 0; } td, th { border-top: 1px solid var(--line); padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+  th { width: 14rem; color: var(--mute); font-weight: 500; }
+  textarea { width: 100%; min-height: 5rem; box-sizing: border-box; font: 12px ui-monospace, Menlo, Consolas, monospace; background: var(--bg); color: var(--fg); border: 1px solid var(--line); }
+  button { font: inherit; padding: 0.4rem 0.9rem; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; margin: 0.25rem 0.5rem 0.25rem 0; }
+  button.plain { background: transparent; color: var(--accent); } button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .bad { color: var(--bad); } .good { color: var(--good); } .warn { color: var(--warn); } .mute { color: var(--mute); }
+  .card { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 0.75rem; margin: 0.75rem 0; }
+  .banner { border: 2px solid var(--bad); color: var(--bad); border-radius: 6px; padding: 0.5rem 0.75rem; font-weight: 600; margin: 0.5rem 0; }
+  ul { margin: 0.25rem 0; padding-left: 1.2rem; }
+</style>
+</head>
+<body>
+<h1>ViFi Issuer page</h1>
+<p class="mute">Send the two Permit2 approvals and sign the admission permit from your browser wallet. The page makes no network request of its own: it reads two JSON files, talks to your wallet and nothing else. Check the page source if you want to confirm it.</p>
+
+<section id="wallet"><h2>1. Wallet</h2><div id="walletOut"></div></section>
+
+<section>
+  <h2>2. Permit2 approvals</h2>
+  <p>Load <code>output/issuer/&lt;chainId&gt;/&lt;currency&gt;-approve-permit2.json</code> from <code>make approve-issuer</code>.</p>
+  <input type="file" id="approvalsFile" accept=".json,application/json">
+  <textarea id="approvalsText" placeholder="or paste the JSON here" spellcheck="false"></textarea>
+  <div id="approvalsOut"></div>
+</section>
+
+<section>
+  <h2>3. Admission permit</h2>
+  <p>Load both files from <code>make sign-issuer-permit</code>, in <code>output/permits/&lt;chainId&gt;/</code>: the permit <code>&lt;currency&gt;.json</code> and <code>&lt;currency&gt;.typed-data.json</code>.</p>
+  <p class="mute">Permit <code>&lt;currency&gt;.json</code></p>
+  <input type="file" id="permitFile" accept=".json,application/json">
+  <textarea id="permitText" placeholder="or paste the permit JSON here" spellcheck="false"></textarea>
+  <p class="mute">Typed data <code>&lt;currency&gt;.typed-data.json</code></p>
+  <input type="file" id="typedFile" accept=".json,application/json">
+  <textarea id="typedText" placeholder="or paste the typed data JSON here" spellcheck="false"></textarea>
+  <div id="permitOut"></div>
+</section>
+
+<script>
+"use strict";
+
+/* BEGIN PURE: no DOM and no wallet below this line, so the test can run it under node. */
+
+const PERMIT2 = "0x000000000022d473030f116ddee9f6b43ac78ba3"; // Uniswap's Permit2: the same address on every chain
+const APPROVE_SELECTOR = "0x095ea7b3"; // approve(address,uint256)
+const MAX_UINT256 = (1n << 256n) - 1n;
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+const PRIMARY_TYPE = "PermitBatchWitnessTransferFrom";
+const CHAIN_NAMES = { "8453": "Base mainnet", "84532": "Base Sepolia" };
+
+// The type table VifiKeeper redeems. It must equal TYPED_DATA_TYPES in script/helpers/Permit2Digest.sol:
+// the test compares them. A file with any other table is refused, so a hidden field cannot ride along.
+const TYPES = {
+  EIP712Domain: [{ name: "name", type: "string" }, { name: "chainId", type: "uint256" }, { name: "verifyingContract", type: "address" }],
+  PermitBatchWitnessTransferFrom: [{ name: "permitted", type: "TokenPermissions[]" }, { name: "spender", type: "address" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }, { name: "witness", type: "SeedConsent" }],
+  TokenPermissions: [{ name: "token", type: "address" }, { name: "amount", type: "uint256" }],
+  SeedConsent: [{ name: "params", type: "CurrencyParams" }, { name: "genesisRate", type: "uint256" }],
+  CurrencyParams: [{ name: "currencyName", type: "string" }, { name: "rwaFiat", type: "address" }, { name: "rateSource", type: "address" }, { name: "issuer", type: "address" }, { name: "provision", type: "uint256" }, { name: "premium", type: "uint256" }, { name: "buffer", type: "uint256" }, { name: "gamma", type: "uint256" }, { name: "thetaMin", type: "uint256" }, { name: "alphaBps", type: "uint256" }, { name: "ssammA", type: "uint256" }, { name: "ssammFee", type: "uint256" }, { name: "ssammHook", type: "address" }, { name: "varqHook", type: "address" }, { name: "vpammFee", type: "uint24" }, { name: "vpammTickSpacing", type: "int24" }],
+};
+
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isAddress = (v) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v);
+const isDecimal = (v) => typeof v === "string" && /^(0|[1-9][0-9]*)$/.test(v);
+const sameAddress = (a, b) => isAddress(a) && isAddress(b) && a.toLowerCase() === b.toLowerCase();
+const deepEqual = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+function canonical(v) {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (isObject(v)) return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]));
+  return v;
+}
+
+/** Raw integer to a decimal string with `decimals` places, trailing zeros dropped. */
+function formatUnits(raw, decimals) {
+  const digits = raw.toString().padStart(decimals + 1, "0");
+  const whole = digits.slice(0, digits.length - decimals);
+  const fraction = digits.slice(digits.length - decimals).replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+/** Plain text of a token's string answer (string or bytes32), cut to printable ASCII: the token chooses it. */
+function decodeString(hex) {
+  const body = hex.replace(/^0x/, "");
+  let data = body;
+  if (body.length !== 64) {
+    const offset = Number(BigInt("0x" + body.slice(0, 64))) * 2;
+    const length = Number(BigInt("0x" + body.slice(offset, offset + 64)));
+    if (length > 256) throw new Error("string too long");
+    data = body.slice(offset + 64, offset + 64 + length * 2);
+  }
+  const bytes = Uint8Array.from((data.match(/../g) || []).map((b) => parseInt(b, 16)).filter((b) => b !== 0));
+  return new TextDecoder().decode(bytes).replace(/[^\x20-\x7e]/g, "?").slice(0, 32);
+}
+
+/** The Issuer's two Permit2 approvals file, decoded. Never throws: every problem lands in `errors`. */
+function decodeApprovals(doc) {
+  const out = { chainId: null, issuer: null, calls: [], errors: [] };
+  const bad = (msg) => out.errors.push(msg);
+  if (!isObject(doc)) { bad("The file is not a JSON object."); return out; }
+  if (isDecimal(String(doc.chainId))) out.chainId = String(doc.chainId); else bad("chainId is missing or not a number.");
+  if (isAddress(doc.issuer)) out.issuer = doc.issuer; else bad("issuer is missing or not an address.");
+  if (!Array.isArray(doc.transactions) || doc.transactions.length !== 2) { bad("The file must hold exactly two transactions: the USDC approval, then the rwaFiat approval."); return out; }
+  doc.transactions.forEach((tx, i) => {
+    const at = `Call ${i + 1}`;
+    if (!isObject(tx)) return bad(`${at} is not an object.`);
+    if (!isAddress(tx.to) || sameAddress(tx.to, PERMIT2)) return bad(`${at}: "to" is not a token address.`);
+    if (!["0", "0x0"].includes(String(tx.value))) return bad(`${at}: value is not 0. An approval must send no ETH.`);
+    const m = /^0x095ea7b3([0-9a-fA-F]{64})([0-9a-fA-F]{64})$/.exec(typeof tx.data === "string" ? tx.data : "");
+    if (!m) return bad(`${at}: the data is not an ERC-20 approve(address,uint256) call.`);
+    if (!/^0{24}/.test(m[1])) return bad(`${at}: the spender word is not a clean address.`);
+    const spender = "0x" + m[1].slice(24);
+    const amount = BigInt("0x" + m[2]);
+    if (spender.toLowerCase() !== PERMIT2) bad(`${at}: the spender is ${spender}, not Permit2 (0x000000000022D473030F116dDEE9F6B43aC78BA3).`);
+    if (amount === 0n) bad(`${at}: the amount is 0, which removes an approval.`);
+    if (amount === MAX_UINT256) bad(`${at}: the amount is unlimited. The protocol approves exact amounts only.`);
+    out.calls.push({ token: tx.to, spender, amount, data: tx.data });
+  });
+  if (out.calls.length === 2 && sameAddress(out.calls[0].token, out.calls[1].token)) bad("Both calls approve the same token: the second would replace the first.");
+  return out;
+}
+
+/** Walks `value` along the type table: every field present, no extra field, every leaf well formed. */
+function walkTyped(typeName, value, path, errors, rows) {
+  if (typeName.endsWith("[]")) {
+    if (!Array.isArray(value)) return errors.push(`${path} must be a list.`);
+    return value.forEach((v, i) => walkTyped(typeName.slice(0, -2), v, `${path}[${i}]`, errors, rows));
+  }
+  const fields = TYPES[typeName];
+  if (fields) {
+    if (!isObject(value)) return errors.push(`${path} must be an object.`);
+    const known = fields.map((f) => f.name);
+    Object.keys(value).filter((k) => !known.includes(k)).forEach((k) => errors.push(`${path}.${k} is not a field of ${typeName}.`));
+    return fields.forEach((f) => {
+      if (f.name in value) walkTyped(f.type, value[f.name], `${path}.${f.name}`, errors, rows);
+      else errors.push(`${path}.${f.name} is missing.`);
+    });
+  }
+  const m = /^(u?int)(\d+)$/.exec(typeName);
+  let ok;
+  if (typeName === "string") ok = typeof value === "string";
+  else if (typeName === "address") ok = isAddress(value);
+  else if (m && typeof value === "string" && /^-?(0|[1-9][0-9]*)$/.test(value)) {
+    const bits = BigInt(m[2]), n = BigInt(value);
+    ok = m[1] === "uint" ? n >= 0n && n < 1n << bits : n >= -(1n << (bits - 1n)) && n < 1n << (bits - 1n);
+  }
+  if (!ok) return errors.push(`${path} is not a valid ${typeName}.`);
+  rows.push({ path, type: typeName, value });
+}
+
+/**
+ * The admission permit and its typed data, checked against the type table and against each other.
+ * Returns the rows to show, the facts the page acts on and every problem found. Never throws.
+ */
+function checkPermit(permit, typed) {
+  const out = { errors: [], domainRows: [], rows: [], facts: null };
+  const bad = (msg) => out.errors.push(msg);
+  if (!isObject(permit)) bad("The permit file is not a JSON object.");
+  if (!isObject(typed)) bad("The typed data file is not a JSON object.");
+  if (out.errors.length) return out;
+  if (typed.primaryType !== PRIMARY_TYPE) bad(`primaryType is not ${PRIMARY_TYPE}.`);
+  if (!deepEqual(typed.types, TYPES)) bad("The type table differs from the one the protocol signs. Do not sign this file.");
+  Object.keys(typed).filter((k) => !["types", "primaryType", "domain", "message"].includes(k)).forEach((k) => bad(`Unknown top-level key "${k}".`));
+  walkTyped("EIP712Domain", typed.domain, "domain", out.errors, out.domainRows);
+  walkTyped(PRIMARY_TYPE, typed.message, "message", out.errors, out.rows);
+  if (out.errors.length) return out;
+
+  const d = typed.domain, m = typed.message, p = m.witness.params;
+  if (d.name !== "Permit2") bad('The domain name is not "Permit2".');
+  if (!sameAddress(d.verifyingContract, PERMIT2)) bad("The domain's verifying contract is not Permit2 (0x000000000022D473030F116dDEE9F6B43aC78BA3).");
+  if (m.permitted.length !== 2) bad("The permit must cover exactly two tokens: the USDC stake, then the rwaFiat seed.");
+  else {
+    if (sameAddress(m.permitted[0].token, m.permitted[1].token)) bad("Both permitted tokens are the same.");
+    if (!sameAddress(m.permitted[1].token, p.rwaFiat)) bad("The second permitted token is not the currency's rwaFiat.");
+  }
+  if (sameAddress(m.spender, ZERO_ADDRESS) || sameAddress(m.spender, PERMIT2) || sameAddress(m.spender, p.issuer)) bad("The spender is not a plausible VifiKeeper.");
+  if (sameAddress(p.ssammHook, ZERO_ADDRESS) || sameAddress(p.varqHook, ZERO_ADDRESS)) bad("A hook address is zero.");
+  // The proposal reads the permit file, so it must say what the typed data says.
+  const same = [
+    ["keeper", sameAddress(permit.keeper, m.spender)], ["currencyName", permit.currencyName === p.currencyName],
+    ["ssammHook", sameAddress(permit.ssammHook, p.ssammHook)], ["varqHook", sameAddress(permit.varqHook, p.varqHook)],
+    ["usdcAmount", permit.usdcAmount === (m.permitted[0] || {}).amount], ["rwaAmount", permit.rwaAmount === (m.permitted[1] || {}).amount],
+    ["nonce", permit.nonce === m.nonce], ["deadline", permit.deadline === m.deadline],
+  ];
+  same.filter(([, ok]) => !ok).forEach(([k]) => bad(`The permit's ${k} differs from the typed data.`));
+  if (out.errors.length) return out;
+  out.facts = {
+    chainId: d.chainId, issuer: p.issuer, spender: m.spender, currencyName: p.currencyName, rwaFiat: p.rwaFiat,
+    deadline: BigInt(m.deadline), nonce: m.nonce, genesisRate: m.witness.genesisRate,
+    tokens: m.permitted.map((t) => ({ token: t.token, cap: BigInt(t.amount) })),
+  };
+  return out;
+}
+
+/** Cross-checks the two files for one currency. */
+function checkTogether(approvals, facts) {
+  const errors = [];
+  if (approvals.chainId !== facts.chainId) errors.push(`The approvals are for chain ${approvals.chainId}, the permit for chain ${facts.chainId}.`);
+  if (!sameAddress(approvals.issuer, facts.issuer)) errors.push("The approvals and the permit name different Issuers.");
+  approvals.calls.forEach((c, i) => {
+    const t = facts.tokens[i];
+    if (!sameAddress(c.token, t.token)) errors.push(`Approval ${i + 1} is for a different token than permitted token ${i + 1}.`);
+    else if (c.amount > t.cap) errors.push(`Approval ${i + 1} is above the permit's cap for that token.`);
+  });
+  return errors;
+}
+
+/** The problem with a deadline, or null. `now` is unix seconds (BigInt). */
+function deadlineProblem(deadline, now) {
+  return deadline > now ? null : `The deadline ${deadline} has passed. Ask the operator to run sign-issuer-permit with a later PERMIT_DEADLINE.`;
+}
+
+/** Permit2 needs v of 27 or 28. A hardware wallet may return 0 or 1. */
+function normalizeSignature(sig) {
+  if (typeof sig !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(sig)) throw new Error("The wallet's signature is not 65 bytes.");
+  const v = parseInt(sig.slice(130), 16);
+  if (v === 27 || v === 28) return sig.toLowerCase();
+  if (v === 0 || v === 1) return (sig.slice(0, 130) + (v + 27).toString(16)).toLowerCase();
+  throw new Error(`The signature's v byte is ${v}; expected 27 or 28.`);
+}
+
+/** The permit file as the proposal reads it: the same JSON with `signature` set. */
+function fillPermit(permit, signature) {
+  return JSON.stringify({ ...permit, signature }, null, 2) + "\n";
+}
+
+/* END PURE */
+
+// ---------------------------------------------------------------- wallet and page
+
+const $ = (id) => document.getElementById(id);
+// The wallet: an EIP-6963 announcement if one arrives (Rabby, MetaMask and Brave announce this way), else
+// window.ethereum, which some wallets set only after the page has loaded.
+let wallet = window.ethereum || null, walletName = wallet ? "window.ethereum" : "";
+const rpc = (method, params = []) => wallet.request({ method, params });
+const word = (hexNoPrefix) => hexNoPrefix.toLowerCase().padStart(64, "0");
+const errText = (e) => (e && e.message) || String(e);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const S = {
+  account: null, chainId: null, // the wallet
+  approvals: null, permit: null, typed: null, permitJson: null, // parsed files; each has .errors
+  meta: {}, issuerHasCode: false, // read from the chain: per token {symbol, decimals, balance, allowance}
+  tx: {}, signature: null, filled: null, busy: false, notes: { approvals: "", permit: "" },
+};
+
+function parse(text) {
+  if (!text.trim()) return null;
+  try { return { doc: JSON.parse(text) }; } catch (e) { return { error: "This is not valid JSON: " + errText(e) }; }
+}
+
+function readInputs() {
+  const a = parse($("approvalsText").value);
+  S.approvals = a && (a.error ? { errors: [a.error], calls: [] } : decodeApprovals(a.doc));
+  const p = parse($("permitText").value), t = parse($("typedText").value);
+  S.permit = null;
+  if (p || t) {
+    if (!p || !t) S.permit = { errors: ["Load both the permit and the typed data."], rows: [], domainRows: [], facts: null };
+    else if (p.error || t.error) S.permit = { errors: [p.error, t.error].filter(Boolean), rows: [], domainRows: [], facts: null };
+    else { S.permit = checkPermit(p.doc, t.doc); S.permitJson = p.doc; S.typed = t.doc; }
+  }
+  if (S.approvals && S.permit && S.permit.facts && !S.approvals.errors.length) {
+    S.permit.errors.push(...checkTogether(S.approvals, S.permit.facts));
+    if (S.permit.errors.length) S.permit.facts = null;
+  }
+  S.signature = null; S.filled = null;
+}
+
+const issuerOf = () => (S.approvals && S.approvals.issuer) || (S.permit && S.permit.facts && S.permit.facts.issuer);
+const chainOf = () => (S.approvals && S.approvals.chainId) || (S.permit && S.permit.facts && S.permit.facts.chainId);
+const chainLabel = (id) => (CHAIN_NAMES[id] ? `${id} (${CHAIN_NAMES[id]})` : String(id));
+
+async function readWallet() {
+  S.account = null; S.chainId = null;
+  if (!wallet) return;
+  const accounts = await rpc("eth_accounts");
+  S.account = accounts[0] || null;
+  S.chainId = BigInt(await rpc("eth_chainId")).toString();
+}
+
+/** Why the wallet may not act for this file yet. An empty list means it may. */
+function gate(chainId, issuer) {
+  if (!wallet) return ["No wallet found. Open this page from http://localhost in a browser with a wallet extension."];
+  if (!S.account) return ["Connect the wallet (step 1)."];
+  const why = [];
+  if (S.chainId !== chainId) why.push(`The wallet is on chain ${S.chainId}. The file is for chain ${chainLabel(chainId)}.`);
+  if (!sameAddress(S.account, issuer)) {
+    why.push(`The connected account ${S.account} is not the file's Issuer ${issuer}. Switch account in the wallet.`);
+    if (S.issuerHasCode) why.push("The Issuer is a contract (a Safe). Use the Safe batch and sign the typed data as a Safe message instead.");
+  }
+  return why;
+}
+
+async function loadChain() {
+  S.meta = {}; S.issuerHasCode = false;
+  const issuer = issuerOf(), chain = chainOf();
+  if (!wallet || !issuer || !chain || S.chainId !== chain) return;
+  const tokens = [];
+  if (S.approvals && !S.approvals.errors.length) S.approvals.calls.forEach((c) => tokens.push(c.token));
+  if (S.permit && S.permit.facts) S.permit.facts.tokens.forEach((t) => tokens.push(t.token));
+  try { S.issuerHasCode = (await rpc("eth_getCode", [issuer, "latest"])) !== "0x"; } catch (e) { /* only a hint */ }
+  for (const token of tokens) {
+    const key = token.toLowerCase();
+    if (S.meta[key]) continue;
+    const m = (S.meta[key] = {});
+    const call = (data) => rpc("eth_call", [{ to: token, data }, "latest"]);
+    try {
+      if ((await rpc("eth_getCode", [token, "latest"])) === "0x") { m.error = "No contract at this address on this chain."; continue; }
+      m.decimals = Number(BigInt(await call("0x313ce567")));
+      m.balance = BigInt(await call("0x70a08231" + word(issuer.slice(2))));
+      m.allowance = BigInt(await call("0xdd62ed3e" + word(issuer.slice(2)) + word(PERMIT2.slice(2))));
+      m.symbol = await call("0x95d89b41").then(decodeString).catch(() => "?");
+    } catch (e) { m.error = "Could not read the token: " + errText(e); }
+  }
+}
+
+async function update() {
+  const run = (update.run = (update.run || 0) + 1);
+  try { readInputs(); await readWallet(); await loadChain(); } catch (e) { S.notes.approvals = errText(e); }
+  if (run === update.run) render();
+}
+
+// ---------------------------------------------------------------- rendering
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
+  }
+  kids.flat().forEach((k) => { if (k !== null && k !== undefined && k !== false) el.append(k); });
+  return el;
+}
+// replaceChildren writes null as the text "null" and an array as its string form; drop and flatten first.
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+const code = (text) => h("code", {}, text);
+const table = (rows) => h("table", {}, rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, v))));
+const problems = (list, cls = "bad") => h("ul", { class: cls }, list.map((m) => h("li", {}, m)));
+const when = (seconds) => (seconds < 8.64e12 ? new Date(Number(seconds) * 1000).toISOString().replace(".000Z", "Z") : "far future");
+
+/** "10000 USDC" style text from what the chain said, or the raw number when decimals are unknown. */
+function amountText(raw, token) {
+  const m = S.meta[token.toLowerCase()] || {};
+  return m.decimals === undefined ? `${raw} (raw; decimals not read)` : `${formatUnits(raw, m.decimals)} ${m.symbol || "?"}`;
+}
+
+function tokenRows(token, raw) {
+  const m = S.meta[token.toLowerCase()];
+  const rows = [["Token", code(token)]];
+  if (!m) return rows.concat([["Token details", h("span", { class: "mute" }, "Read once the wallet is on the file's chain.")]]);
+  if (m.error) return rows.concat([["Token details", h("span", { class: "bad" }, m.error)]]);
+  rows.push(["Symbol, as the token reports it", `${m.symbol} (the token chooses this text: trust the address)`]);
+  rows.push(["Decimals", String(m.decimals)]);
+  rows.push(["Exact amount", `${formatUnits(raw, m.decimals)} ${m.symbol} (raw ${raw})`]);
+  rows.push(["Issuer's balance", h("span", { class: m.balance >= raw ? "good" : "warn" }, `${formatUnits(m.balance, m.decimals)} ${m.symbol}${m.balance >= raw ? "" : ": below the amount"}`)]);
+  rows.push(["Permit2 allowance now", `${formatUnits(m.allowance, m.decimals)} ${m.symbol}`]);
+  return rows;
+}
+
+function renderWallet() {
+  const out = $("walletOut"), want = chainOf();
+  fill(out,
+    h("button", { onclick: connect, disabled: wallet ? null : "" }, S.account ? "Reconnect" : "Connect wallet"),
+    wallet ? null : h("p", { class: "bad" }, "No wallet found. Serve this page over http://localhost and open it in a browser with a wallet extension. In Brave, set brave://settings/web3 > Default Ethereum wallet to Extensions (no fallback), then reload."),
+    table([
+      ["Wallet", wallet ? walletName : "none"],
+      ["Account", S.account ? code(S.account) : "not connected"],
+      ["Wallet chain", S.chainId ? chainLabel(S.chainId) : "unknown"],
+      ["Chain the files name", want ? chainLabel(want) : "load a file first"],
+    ]),
+    want && S.account && S.chainId !== want ? h("button", { class: "plain", onclick: () => switchChain(want) }, `Switch wallet to chain ${want}`) : null,
+    want === "8453" ? h("div", { class: "banner" }, "Base mainnet: these steps move real funds.") : null,
+  );
+}
+
+function sendButtonState(i) {
+  const a = S.approvals, c = a.calls[i], m = S.meta[c.token.toLowerCase()];
+  const why = gate(a.chainId, a.issuer);
+  if (!m || m.error || m.decimals === undefined) why.push("The token's details are not read, so the amount cannot be shown. Do not send.");
+  if (i === 1 && S.meta[a.calls[0].token.toLowerCase()] && S.meta[a.calls[0].token.toLowerCase()].allowance !== a.calls[0].amount) why.push("Send call 1 first.");
+  if (S.busy) why.push("Waiting for the wallet or the chain.");
+  return why;
+}
+
+function renderApprovals() {
+  const out = $("approvalsOut"), a = S.approvals;
+  if (!a) return out.replaceChildren();
+  if (a.errors.length) return out.replaceChildren(h("p", { class: "bad" }, "Refused. Do not send anything from this file."), problems(a.errors));
+  const cards = a.calls.map((c, i) => {
+    const m = S.meta[c.token.toLowerCase()] || {};
+    const done = m.allowance === c.amount, why = sendButtonState(i), tx = S.tx[i];
+    return h("div", { class: "card" },
+      h("strong", {}, `Call ${i + 1} of 2: approve Permit2 for exactly ${amountText(c.amount, c.token)}`),
+      table(tokenRows(c.token, c.amount).concat([
+        ["Spender", h("span", {}, code(c.spender), " is the Permit2 address")],
+        ["Call", h("span", {}, code(`approve(${c.spender}, ${c.amount})`), " sent with 0 ETH")],
+      ])),
+      done ? h("p", { class: "good" }, "The allowance already equals this amount.") : null,
+      tx ? h("p", { class: tx.status === "failed" ? "bad" : tx.status === "confirmed" ? "good" : "warn" }, `Transaction ${tx.status}: `, code(tx.hash)) : null,
+      h("button", { onclick: () => sendCall(i), disabled: why.length ? "" : null }, done ? `Send call ${i + 1} again` : `Send call ${i + 1}`),
+      why.length ? problems(why, "warn") : null,
+    );
+  });
+  fill(out,
+    h("p", {}, "Issuer ", code(a.issuer), ` on chain ${chainLabel(a.chainId)}. Both calls are ERC-20 approvals to Permit2 and nothing else.`),
+    cards,
+    S.notes.approvals ? h("p", { class: "bad" }, S.notes.approvals) : null,
+  );
+}
+
+function annotate(row, f) {
+  if (row.type === "address") {
+    if (sameAddress(row.value, PERMIT2)) return "Permit2";
+    if (sameAddress(row.value, f.issuer)) return "the Issuer (you)";
+    if (row.path === "message.spender") return "the VifiKeeper: must match deployments/<chainId>.md";
+  }
+  const slot = /^message\.permitted\[(\d)\]\.amount$/.exec(row.path);
+  if (slot) return `up to ${amountText(BigInt(row.value), f.tokens[Number(slot[1])].token)}`;
+  if (row.path === "message.deadline") return when(BigInt(row.value));
+  if (row.path === "message.witness.genesisRate") return `${formatUnits(BigInt(row.value), 18)} if read as an 18-decimal number`;
+  return "";
+}
+
+function permitWhy(f) {
+  const why = gate(f.chainId, f.issuer);
+  f.tokens.forEach((t) => { const m = S.meta[t.token.toLowerCase()]; if (!m || m.error || m.decimals === undefined) why.push("A permitted token's details are not read, so its amount cannot be shown. Do not sign."); });
+  if (S.busy) why.push("Waiting for the wallet.");
+  return why.filter((w, i, all) => all.indexOf(w) === i);
+}
+
+function renderPermit() {
+  const out = $("permitOut"), p = S.permit;
+  if (!p) return out.replaceChildren();
+  if (p.errors.length) return out.replaceChildren(h("p", { class: "bad" }, "Refused. Do not sign this file."), problems(p.errors));
+  const f = p.facts, why = permitWhy(f), late = deadlineProblem(f.deadline, BigInt(Math.floor(Date.now() / 1000)));
+  if (late) why.push(late);
+  const [usdc, rwa] = f.tokens;
+  fill(out,
+    h("div", { class: "card" },
+      h("strong", {}, `You sign one Permit2 batch permit to create currency ${f.currencyName}.`),
+      h("p", {}, "It lets ", code(f.spender), ` pull from your account, once, before ${when(f.deadline)}: up to ${amountText(usdc.cap, usdc.token)} and up to ${amountText(rwa.cap, rwa.token)}. `,
+        `Nonce ${f.nonce}: it works once. The signature also binds every parameter below. It sends no transaction and costs no gas.`)),
+    h("p", {}, `Domain: Permit2 (${PERMIT2}) on chain ${chainLabel(f.chainId)}. Every message field, as your wallet will hash it:`),
+    h("table", {}, p.rows.map((r) => h("tr", {}, h("th", {}, r.path.replace(/^message\./, "")), h("td", {}, r.type === "address" ? code(r.value) : r.value, " ", h("span", { class: "mute" }, annotate(r, f)))))),
+    permit2DomainNote(),
+    h("button", { onclick: sign, disabled: why.length ? "" : null }, "Sign the typed data in the wallet"),
+    why.length ? problems(why, "warn") : null,
+    S.notes.permit ? h("p", { class: "bad" }, S.notes.permit) : null,
+    S.signature ? signedView() : null,
+  );
+}
+
+const permit2DomainNote = () => h("p", { class: "mute" }, "Before you sign, check the spender against the VifiKeeper in the deployment record, and the other fields against your own run of make sign-issuer-permit.");
+
+function signedView() {
+  const name = (S.permit.facts.currencyName.toLowerCase().replace(/[^a-z0-9_-]/g, "") || "permit") + ".json";
+  return h("div", { class: "card" },
+    h("strong", { class: "good" }, "Signed."), " Give the operator the permit file below. It is the permit with the signature in its ", code("signature"), " field.",
+    h("p", { class: "mute" }, "Signature"), h("textarea", { readonly: "", rows: "3" }, S.signature),
+    h("button", { onclick: () => copy(S.signature) }, "Copy signature"),
+    h("p", { class: "mute" }, "Permit JSON, as propose-currency-admission reads it"), h("textarea", { readonly: "", rows: "12" }, S.filled),
+    h("button", { onclick: () => copy(S.filled) }, "Copy permit JSON"),
+    h("button", { class: "plain", onclick: () => download(name, S.filled) }, `Download ${name}`),
+    h("p", { class: "mute" }, "A new run of make sign-issuer-permit replaces the permit file and empties the signature. Sign again after that run."),
+  );
+}
+
+function render() { renderWallet(); renderApprovals(); renderPermit(); }
+
+// ---------------------------------------------------------------- actions
+
+async function connect() {
+  try { await rpc("eth_requestAccounts"); } catch (e) { S.notes.approvals = errText(e); }
+  await update();
+}
+
+async function switchChain(id) {
+  try { await rpc("wallet_switchEthereumChain", [{ chainId: "0x" + BigInt(id).toString(16) }]); }
+  catch (e) { S.notes.approvals = e && e.code === 4902 ? `The wallet does not know chain ${id}. Add the network in the wallet, then retry.` : errText(e); }
+  await update();
+}
+
+async function waitReceipt(hash) {
+  for (let i = 0; i < 300; i++) {
+    const r = await rpc("eth_getTransactionReceipt", [hash]);
+    if (r) return r.status === "0x1" ? "confirmed" : "failed";
+    await sleep(2000);
+  }
+  return "not seen after 10 minutes: look it up in a block explorer";
+}
+
+async function sendCall(i) {
+  S.busy = true; S.notes.approvals = ""; render();
+  try {
+    await readWallet();
+    const a = S.approvals, why = gate(a.chainId, a.issuer);
+    if (why.length) throw new Error(why[0]);
+    const c = a.calls[i];
+    const hash = await rpc("eth_sendTransaction", [{ from: S.account, to: c.token, value: "0x0", data: c.data }]);
+    S.tx[i] = { hash, status: "pending" }; render();
+    S.tx[i].status = await waitReceipt(hash);
+    await loadChain();
+  } catch (e) { S.notes.approvals = errText(e); }
+  S.busy = false; render();
+}
+
+async function sign() {
+  S.busy = true; S.notes.permit = ""; S.signature = null; S.filled = null; render();
+  try {
+    await readWallet();
+    const f = S.permit.facts, why = gate(f.chainId, f.issuer);
+    if (why.length) throw new Error(why[0]);
+    // The chain's clock beats the computer's: refuse if either says the deadline is past.
+    const block = await rpc("eth_getBlockByNumber", ["latest", false]);
+    const late = deadlineProblem(f.deadline, BigInt(block.timestamp)) || deadlineProblem(f.deadline, BigInt(Math.floor(Date.now() / 1000)));
+    if (late) throw new Error(late);
+    const raw = await rpc("eth_signTypedData_v4", [S.account, JSON.stringify(S.typed)]);
+    S.signature = normalizeSignature(raw);
+    S.filled = fillPermit(S.permitJson, S.signature);
+  } catch (e) { S.notes.permit = errText(e); }
+  S.busy = false; render();
+}
+
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); } catch (e) { S.notes.permit = "Copy failed. Select the text and copy it by hand."; render(); }
+}
+
+function download(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const a = h("a", { href: url, download: name }); document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function bind(fileId, textId) {
+  $(textId).addEventListener("input", update);
+  $(fileId).addEventListener("change", async (ev) => {
+    const file = ev.target.files[0];
+    if (file) { $(textId).value = await file.text(); update(); }
+  });
+}
+
+bind("approvalsFile", "approvalsText"); bind("permitFile", "permitText"); bind("typedFile", "typedText");
+function useWallet(provider, name) {
+  if (!provider || typeof provider.request !== "function") return;
+  if (provider === wallet) { walletName = name; update(); return; }
+  wallet = provider; walletName = name;
+  if (wallet.on) { wallet.on("accountsChanged", update); wallet.on("chainChanged", update); }
+  update();
+}
+// EIP-6963: each wallet answers with { info: { name, rdns }, provider }. Rabby is preferred when present;
+// otherwise the first wallet to answer is used.
+window.addEventListener("eip6963:announceProvider", (e) => {
+  const d = e.detail || {}, info = d.info || {};
+  const isRabby = String(info.rdns || "") === "io.rabby";
+  if (!wallet || isRabby || walletName === "window.ethereum") useWallet(d.provider, `${String(info.name || "wallet")} (${String(info.rdns || "no rdns")})`);
+});
+window.addEventListener("ethereum#initialized", () => { if (!wallet) useWallet(window.ethereum, "window.ethereum"); });
+if (wallet && wallet.on) { wallet.on("accountsChanged", update); wallet.on("chainChanged", update); }
+window.dispatchEvent(new Event("eip6963:requestProvider"));
+setTimeout(() => { if (!wallet && window.ethereum) useWallet(window.ethereum, "window.ethereum"); }, 1000);
+update();
+</script>
+</body>
+</html>
