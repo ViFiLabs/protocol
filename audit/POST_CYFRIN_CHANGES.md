@@ -29,6 +29,7 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Cyfrin #54, item 3 | `setFees` and `clearDust` follow the global pause | 2026-12-06 | `05fc1422`, `de75230b` |
 | Olympix re-run, X1 (ViFi #529) | `VifiUSDC.fundingShortfall()` reads the USDC a priced settlement epoch still waits for; no change to how epochs are funded or settled | 2026-12-16 | this PR's commits |
 | Olympix re-run 4.1.2 | A lapsed pending-loss record closes a currency only on a loss past the vault claim that is above the rounding allowance, and a forced close skips a live currency while that loss is within it (ViFi #525) | 2026-12-16 | this PR's commits |
+| Olympix re-run 4.1.3 | `AUDIT_READINESS.md` section 8 says a replacement print keeps the first deadline, so one accepted in the last block goes live one block later, and says why no deadline extension is built. Wording only, no code change (ViFi #526) | 2026-12-17 | this PR's commits |
 
 ## Cyfrin #1: the pause and the alpha split
 
