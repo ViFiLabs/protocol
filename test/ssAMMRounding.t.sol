@@ -127,9 +127,11 @@ contract ssAMMRoundingTest is ForkFixture {
     /// row, and the assertions are all local (the state before the step against the
     /// state after it), which is what makes a run robust to whatever the previous runs
     /// left the pool in.
-    /// @dev RUN COUNT CAPPED ON THE PR GATE ONLY. A run costs 3-6M gas, so 10,000 runs of this
+    /// @dev RUN COUNT CAPPED ON THE PR GATE AND THE DEFAULT PROFILE. A run costs 3-6M gas, so 10,000 runs of this
     /// and the round trip below set the PR gate's longest suite. ci and nightly keep their
     /// profile depth.
+    /// @dev Unoptimized, 1,000 runs took 12.2 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     /// forge-config: pr.fuzz.runs = 2500
     function test_fuzz_poolSequenceNeverLowersTheSharePrice(uint256 seed, uint8 rounds) public {
         rounds = uint8(bound(rounds, 4, 16));
@@ -186,7 +188,9 @@ contract ssAMMRoundingTest is ForkFixture {
     /// every root on the trip to land integral with `D` conserved exactly, which the
     /// decimal gap of the 18/6 pair forbids in practice and a same-denomination pair
     /// permits; the leak direction (more back than spent) is the edge this guards.
-    /// @dev Run count capped on the PR gate; see test_fuzz_poolSequenceNeverLowersTheSharePrice.
+    /// @dev Run count capped on the PR gate and the default profile; see test_fuzz_poolSequenceNeverLowersTheSharePrice.
+    /// @dev Unoptimized, 1,000 runs took 8.82 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     /// forge-config: pr.fuzz.runs = 2500
     function test_fuzz_roundTripNeverReturnsMoreThanItSpent(uint256 seed, uint8 rounds) public {
         rounds = uint8(bound(rounds, 2, 8));

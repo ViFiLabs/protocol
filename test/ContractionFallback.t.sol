@@ -421,8 +421,9 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     /// @dev The rate is drawn from four decades (1 to 5, 5 to 50, 50 to 500, 500 to 5,000) so the low rates,
     /// where the rounding bites, are not a thin slice. Each run sweeps the roots one to twelve wei above a unit
     /// at three places in the holding, six random sizes and the whole holding; a run admits a currency on the
-    /// fork, so the runs are capped at 64.
-    /// forge-config: default.fuzz.runs = 64
+    /// fork, so the pr and ci runs are capped at 64.
+    /// @dev Unoptimized, 64 runs took 22.3 seconds, so the default profile is capped at 16.
+    /// forge-config: default.fuzz.runs = 16
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 64
     /// forge-config: nightly.fuzz.runs = 256

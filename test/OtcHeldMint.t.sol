@@ -314,6 +314,8 @@ contract OtcHeldMintTest is OtcDeskFixture {
     }
 
     /// @dev From 100 USDC to the rule's capacity, the gain stays within its share of the mint, to one raw unit
+    /// @dev Unoptimized, 1,000 runs took 3.28 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_heldMint_gainStaysWithinItsShareOfTheMint(uint256 usdIn) public {
         usdIn = bound(usdIn, MIN_MINT, RULE_CAPACITY);
         _start();

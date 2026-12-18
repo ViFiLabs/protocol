@@ -540,6 +540,8 @@ contract ThetaCampaignTest is ThetaCampaignBase {
 
     /// @dev A script of fourteen calls drawn from the whole mix: no close falls due before a full grace window of
     /// breach, and no call reverts. The same property as the campaign, over short scripts the fuzzer shrinks
+    /// @dev Unoptimized, 1,000 runs took 12.3 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     /// forge-config: pr.fuzz.runs = 200
     /// forge-config: ci.fuzz.runs = 400
     function test_fuzz_noCloseIsDueBeforeAGraceWindowUnderAnyMix(uint256 seed) public {
@@ -612,6 +614,8 @@ contract ThetaSwapCampaignTest is ThetaCampaignBase {
     }
 
     /// @dev A script of twenty swaps, time and door calls: theta never falls under one and no breach is opened
+    /// @dev Unoptimized, 1,000 runs took 15.6 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     /// forge-config: pr.fuzz.runs = 200
     /// forge-config: ci.fuzz.runs = 400
     function test_fuzz_swapsAloneNeverMakeACloseDue(uint256 seed) public {
@@ -736,6 +740,8 @@ abstract contract ThetaEdgeCampaignBase is ThetaCampaignBase {
 /// forge-config: ci.invariant.fail-on-revert = true
 /// forge-config: nightly.invariant.fail-on-revert = true
 /// forge-config: debug.invariant.fail-on-revert = true
+/// @dev Unoptimized, 1,000 runs of the fuzz test took 31.0 seconds, so the default profile is capped at 64.
+/// forge-config: default.fuzz.runs = 64
 /// forge-config: pr.fuzz.runs = 200
 /// forge-config: ci.fuzz.runs = 400
 contract ThetaEdgeCampaignFiatFirstTest is ThetaEdgeCampaignBase {
@@ -751,6 +757,8 @@ contract ThetaEdgeCampaignFiatFirstTest is ThetaEdgeCampaignBase {
 /// forge-config: ci.invariant.fail-on-revert = true
 /// forge-config: nightly.invariant.fail-on-revert = true
 /// forge-config: debug.invariant.fail-on-revert = true
+/// @dev Unoptimized, 1,000 runs of the fuzz test took 31.2 seconds, so the default profile is capped at 64.
+/// forge-config: default.fuzz.runs = 64
 /// forge-config: pr.fuzz.runs = 200
 /// forge-config: ci.fuzz.runs = 400
 contract ThetaEdgeCampaignFtFirstTest is ThetaEdgeCampaignBase {

@@ -125,7 +125,8 @@ contract SilentVenueRecoveryTest is SilentVenueWriteDownBase {
 
     /// @dev Bounded over the loss and what stays lost: the mark books no more than came back, and the books stay
     /// covered
-    /// forge-config: default.fuzz.runs = 256
+    /// @dev Unoptimized, 256 runs took 13.7 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     /// forge-config: pr.fuzz.runs = 256
     /// forge-config: ci.fuzz.runs = 256
     function test_fuzz_recovery_theMarkBooksNoMoreThanCameBack(uint256 lossSeed, uint256 stillLostSeed) public {

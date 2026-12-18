@@ -140,6 +140,8 @@ contract AYCSusdsPocketForkTest is ForkFixture {
     /// @dev The pocket holds anything from nothing to twice the pull. Whichever of the two venues pays, each pull is
     /// neutral for its venue within AYC_WITHDRAW_FRICTION_MAX, and the venues give up no more than the payout plus
     /// that friction for each pull
+    /// @dev Unoptimized, 1,000 runs took 3.88 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_payout_everyPullIsNeutralWhateverThePocketHolds(
         uint256 pullSeed,
         uint256 leftSeed,

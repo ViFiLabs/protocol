@@ -1070,6 +1070,8 @@ contract OtcPricingTest is OtcDeskFixture {
     /// @dev Every fill clears on the vault's side and within a band of the live street price: forward at or below
     /// the live mint price and at least a band under the lower of the mint and street prices, reverse at or above
     /// the street price and at most a band over it
+    /// @dev Unoptimized, 1,000 runs took 3.06 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_fillPricesAreOnTheVaultsSide(
         uint256 pushUsd,
         uint256 sizeUsd,

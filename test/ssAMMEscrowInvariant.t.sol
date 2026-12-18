@@ -447,6 +447,8 @@ abstract contract ssAMMEscrowCampaign is ssAMMEscrowFixture {
 }
 
 /// @notice The campaign with the FT as currency0
+/// @dev Unoptimized, 1,000 runs of the fuzz test took 5.69 seconds, so the default profile is capped at 64.
+/// forge-config: default.fuzz.runs = 64
 contract ssAMMEscrowCampaignFtFirstTest is ssAMMEscrowCampaign {
     function _fiatAddress() internal pure override returns (address) {
         return address(type(uint160).max);
@@ -454,6 +456,8 @@ contract ssAMMEscrowCampaignFtFirstTest is ssAMMEscrowCampaign {
 }
 
 /// @notice The campaign with the FT as currency1
+/// @dev Unoptimized, 1,000 runs of the fuzz test took 5.70 seconds, so the default profile is capped at 64.
+/// forge-config: default.fuzz.runs = 64
 contract ssAMMEscrowCampaignFiatFirstTest is ssAMMEscrowCampaign {
     function _fiatAddress() internal pure override returns (address) {
         return address(uint160(0xF1A7));

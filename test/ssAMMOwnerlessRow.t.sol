@@ -177,6 +177,8 @@ contract ssAMMOwnerlessRowTest is ForkFixture {
     }
 
     /// @dev The rate is anywhere the oracle admits and the pool is skewed either way by up to five times its reserve on the leg sold into
+    /// @dev Unoptimized, 1,000 runs took 30.7 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_sweep_theOwnerlessRowIsWorthNothingAtEveryAdmittedRate(
         uint256 rateSeed,
         bool lowRates,

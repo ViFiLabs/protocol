@@ -228,7 +228,8 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
 
     /// @dev Bounded over what comes back: the idle USDC grows by exactly what the adapter paid, the slack with it, and
     /// nothing is booked, whatever the loss and the gift
-    /// forge-config: default.fuzz.runs = 256
+    /// @dev Unoptimized, 256 runs took 8.81 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     /// forge-config: pr.fuzz.runs = 256
     /// forge-config: ci.fuzz.runs = 256
     function test_fuzz_recover_landsWhatWasPaidAsSlackAndBooksNothing(uint256 lostSeed, uint256 giftSeed) public {

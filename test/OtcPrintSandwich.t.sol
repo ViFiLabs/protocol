@@ -259,6 +259,8 @@ contract OtcPrintSandwichTest is OtcDeskFixture {
     /// @dev The print size, direction, fill size and door posts are fuzzed. Only the attacker's result is asserted:
     /// with a large fill the nav bound sends the rest through VARQ and the reverse door can buy that fiat back at the
     /// street price, which lowers the hub's USDC with or without a print
+    /// @dev Unoptimized, 1,000 runs took 3.66 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_publishRate_acrossDelay_neverProfits(
         uint256 moveBps,
         bool up,

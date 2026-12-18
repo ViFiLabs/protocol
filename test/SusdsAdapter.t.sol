@@ -177,6 +177,8 @@ contract SusdsAdapterTest is ForkFixture {
         assertApproxEqAbs(adapter.principal(), 6_000e6, 1, "remaining basis follows the fraction withdrawn");
     }
 
+    /// @dev Unoptimized, 1,000 runs took 1.42 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_withdrawExact_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
         uint256 deposit = 100_000e6;
         _deposit(deposit);

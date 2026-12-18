@@ -66,6 +66,8 @@ contract AycLibShortReturnTest is Test {
         assertTrue(readable[1]);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 1.61 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_shortValuation_isSilentOnEveryRead(uint256 seed) public {
         _fundBoth();
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
@@ -76,6 +78,8 @@ contract AycLibShortReturnTest is Test {
         assertGt(metaVifi.silentSince(address(first)), 0, "and starts its silence");
     }
 
+    /// @dev Unoptimized, 1,000 runs took 1.64 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_shortPriceTime_isSilentOnEveryRead(uint256 seed) public {
         _fundBoth();
         short.setShort(BaseAYCAdapter.priceUpdatedAt.selector, _length(seed), true);
@@ -86,6 +90,8 @@ contract AycLibShortReturnTest is Test {
     }
 
     /// @dev An empty venue whose valuation is silent counts as zero only when its principal read answers.
+    /// @dev Unoptimized, 1,000 runs took 0.39 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_shortPrincipal_doesNotProveAnEmptyVenue(uint256 seed) public {
         _list(address(first));
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
@@ -98,6 +104,8 @@ contract AycLibShortReturnTest is Test {
         assertEq(unreadable[0], address(first));
     }
 
+    /// @dev Unoptimized, 1,000 runs took 1.25 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_shortValuation_refusesDeployAndDelistOfAFundedVenue(uint256 seed) public {
         _fundBoth();
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
@@ -110,6 +118,8 @@ contract AycLibShortReturnTest is Test {
     }
 
     /// @dev An empty venue whose valuation is short is removed when its principal answers, and refused when it does not
+    /// @dev Unoptimized, 1,000 runs took 0.58 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_shortValuation_retiresAnEmptyVenueOnlyWhenItsPrincipalAnswers(uint256 seed) public {
         _list(address(first));
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
@@ -128,6 +138,8 @@ contract AycLibShortReturnTest is Test {
         _list(address(first));
     }
 
+    /// @dev Unoptimized, 1,000 runs took 0.53 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_shortValuation_delistsAnEmptyVenueOnceItAnswers(uint256 seed) public {
         _list(address(first));
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
@@ -142,6 +154,8 @@ contract AycLibShortReturnTest is Test {
         assertEq(asset.balanceOf(address(first)), 0);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 1.31 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_fund_skipsAVenueWithAShortValuation(uint256 seed) public {
         _fundBoth();
         short.setShort(BaseAYCAdapter.valuationInUSDC.selector, _length(seed), true);
@@ -154,6 +168,8 @@ contract AycLibShortReturnTest is Test {
     }
 
     /// @dev A short liquidity report is unknown, so the pull is not capped by it and still pays.
+    /// @dev Unoptimized, 1,000 runs took 1.27 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_fund_pullsDespiteAShortLiquidityReport(uint256 seed) public {
         _fundBoth();
         short.setShort(BaseAYCAdapter.withdrawableNow.selector, _length(seed), true);

@@ -850,6 +850,8 @@ contract PauseMatrixTest is PauseMatrixBase {
 
     /// @dev Any script of pauses, releases, time and calls keeps every door in its class, and no handler call
     /// reverts. The same property as the campaign, over short scripts the fuzzer shrinks
+    /// @dev Unoptimized, 1,000 runs took 2.15 seconds, so the default profile is capped at 25.
+    /// forge-config: default.fuzz.runs = 25
     /// forge-config: pr.fuzz.runs = 25
     /// forge-config: ci.fuzz.runs = 50
     function test_fuzz_anyScriptKeepsEveryDoorInItsClass(uint256 seed) public {

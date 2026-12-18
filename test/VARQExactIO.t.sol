@@ -254,7 +254,8 @@ contract VARQExactIOTest is VARQExactIOBase {
     /// @notice D120's bounded overcharge: the reported USDC in, spent exact-in, yields at least the
     /// target, and it is at most 2 raw units over the least input that does (4 with a fee), found
     /// by searching exact-in. Exact-in is the function exact-out inverts.
-    /// forge-config: default.fuzz.runs = 256
+    /// @dev Unoptimized, 256 runs took 1.19 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     function test_fuzz_expansion_exactOutOverchargeIsBounded(uint256 want, bool fee) public {
         _assertBoundedExactOut(_pick(fee), bound(want, 1e12, 40_000_000e18));
     }
@@ -299,7 +300,8 @@ contract VARQExactIOTest is VARQExactIOBase {
 
     /// @notice The bounded-overcharge property over funding rates on both sides of par, so both
     /// branches and `lambda < 1` are all reached.
-    /// forge-config: default.fuzz.runs = 256
+    /// @dev Unoptimized, 256 runs took 1.23 seconds, so the default profile is capped at 64.
+    /// forge-config: default.fuzz.runs = 64
     function test_fuzz_expansion_exactOutAcrossFundingRates(uint256 want, uint256 pct, bool fee) public {
         bytes32 cid = _pick(fee);
         _setFr(cid, bound(pct, 40, 250));
@@ -355,7 +357,8 @@ contract VARQExactIOTest is VARQExactIOBase {
 
     /// @notice D123's fee under the ceiling gross-up (D121), with and without a fee: exact payout,
     /// and a fee of exactly `ceil(gross*gamma)`.
-    /// forge-config: default.fuzz.runs = 256
+    /// @dev Unoptimized, 256 runs took 0.46 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     function test_fuzz_contraction_exactOutFeeIsBounded(uint256 usdcWant, bool fee) public {
         bytes32 cid = _pick(fee);
         _stock(cid, 20_000e6);
@@ -1055,7 +1058,8 @@ contract VARQExactOutStressTest is VARQExactIOBase {
     }
 
     /// @notice The bound across the three markets and funding rates from 40% to 250%.
-    /// forge-config: default.fuzz.runs = 128
+    /// @dev Unoptimized, 128 runs took 0.63 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     function test_fuzz_expansion_exactOutStressed(uint256 want, uint256 pct, uint256 which, bool fee) public {
         (bytes32 cid, address source, uint256 maxWant) = _market(which, fee);
         _setFrOn(cid, source, bound(pct, 40, 250));
@@ -1065,7 +1069,8 @@ contract VARQExactOutStressTest is VARQExactIOBase {
     /// @notice Targets packed around I2's threshold: the exact-in output a few raw units either side
     /// of `u_c`, moved by up to two raw units' worth of FT, so the root lands on either branch and
     /// at every position inside a raw unit.
-    /// forge-config: default.fuzz.runs = 128
+    /// @dev Unoptimized, 128 runs took 0.79 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     function test_fuzz_expansion_exactOutAtTheBudgetThreshold(
         uint256 pct,
         uint256 k,

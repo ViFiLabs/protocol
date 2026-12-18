@@ -1596,6 +1596,8 @@ contract RealizationTest is ForkFixture {
     /// @dev Each case deploys and trades live Base-fork currencies and quotes the picker's contractions.
     /// A 64-case run of this test took 48 seconds with its setup, so the 100,000 cases of the nightly
     /// profile would take hours; nightly runs twice the CI count.
+    /// @dev Unoptimized, 1,000 runs took 281.7 seconds, so the default profile is capped at 16.
+    /// forge-config: default.fuzz.runs = 16
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 128
     /// forge-config: nightly.fuzz.runs = 256
@@ -1607,6 +1609,8 @@ contract RealizationTest is ForkFixture {
 
     /// @dev The other token order, where the spot price reads low instead of high. A 64-case run took 37
     /// seconds with its setup.
+    /// @dev Unoptimized, 1,000 runs took 290.5 seconds, so the default profile is capped at 16.
+    /// forge-config: default.fuzz.runs = 16
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 128
     /// forge-config: nightly.fuzz.runs = 256

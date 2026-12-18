@@ -129,6 +129,8 @@ contract AYCRoundingUnitTest is Test {
         venue.withdrawExact(1e6, address(this));
     }
 
+    /// @dev Unoptimized, 1,000 runs took 0.31 seconds, so the default profile is capped at 16.
+    /// forge-config: default.fuzz.runs = 16
     function test_fuzz_withdrawExact_passesExactlyUpToTheTolerance(uint256 loss) public {
         loss = bound(loss, 0, 2 * AYC_WITHDRAW_FRICTION_MAX);
         (WithdrawToleranceProbe venue,) = _funded();
@@ -166,6 +168,8 @@ contract AYCRoundingUnitTest is Test {
         venue.deposit(1e6);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 0.31 seconds, so the default profile is capped at 16.
+    /// forge-config: default.fuzz.runs = 16
     function test_fuzz_deposit_passesExactlyUpToTheTolerance(uint256 loss) public {
         loss = bound(loss, 0, 2 * AYC_DEPOSIT_FRICTION_MAX);
         (WithdrawToleranceProbe venue, MockUSDC usdc) = _funded();

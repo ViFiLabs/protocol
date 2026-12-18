@@ -378,6 +378,8 @@ contract DepthTest is ForkFixture {
     /// @dev Each case deploys and trades a live Base-fork currency; 128 PR cases took 5.84 seconds
     /// and 256 CI cases took 11.77 seconds locally. At that rate the 100,000 cases of the nightly profile
     /// would take over an hour, so nightly runs twice the CI count.
+    /// @dev Unoptimized, 1,000 runs took 41.1 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     /// forge-config: pr.fuzz.runs = 128
     /// forge-config: ci.fuzz.runs = 256
     /// forge-config: nightly.fuzz.runs = 512
@@ -758,6 +760,8 @@ contract DepthTest is ForkFixture {
     /// capacity unfloored, rebuilt from `liquidCapacity`'s own terms, and every amount below it.
     /// @dev Killed by: a pull that rounds the fiat it returns below what the exercise burns (the raise
     /// reverts `Core__ParkedFiatShortfall` at its last pull and every escalating mark with it).
+    /// @dev Unoptimized, 1,000 runs took 38.4 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     /// forge-config: pr.fuzz.runs = 1000
     /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_removeDepth_clearsTheParkedFiatCheckAtTheExactCapacity(uint256 parkedSeed, uint256 drawSeed)
