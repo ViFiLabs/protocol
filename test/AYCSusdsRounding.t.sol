@@ -35,6 +35,8 @@ contract AYCSusdsRoundingTest is ForkFixture {
         adapter = new SusdsAdapter(registry, Addresses.USDC, Addresses.SUSDS, Addresses.PSM3, MAX_PREMIUM_BPS);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 1.69 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_withdrawExact_consumptionAndQuoteStayWithinTheBound(
         uint256 amountSeed,
         uint256 timeSeed,

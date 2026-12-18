@@ -141,6 +141,8 @@ contract ERC4626AdapterTest is ForkFixture {
         assertEq(tight.valuationInUSDC(), principal + principal / 100, "a 10x donation still marks at basis + 1%");
     }
 
+    /// @dev Unoptimized, 1,000 runs took 5.43 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_withdrawExact_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
         uint256 deposit = 100_000e6;
         _deposit(deposit);

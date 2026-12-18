@@ -426,7 +426,8 @@ contract HeadroomDefendCapTest is LambdaFixture {
     /// one, the Allocator's total through `deployHubToHeadroom` stays inside the cap, no spend moves `navL()`, and
     /// the vent leaves no headroom above `rrMax` times the redemption supply
     /// @dev Each run admits a currency on the fork, so the runs are capped
-    /// forge-config: default.fuzz.runs = 64
+    /// @dev Unoptimized, 64 runs took 4.79 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 64
     /// forge-config: nightly.fuzz.runs = 256

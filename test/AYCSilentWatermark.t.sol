@@ -163,6 +163,8 @@ contract AYCSilentWatermarkTest is AycFixture {
     /// later loss, a silent venue hides no more than its watermark sits over
     /// its last read, and the NAV the vault prices on once the venue answers is the NAV it would have had
     /// with no silence
+    /// @dev Unoptimized, 1,000 runs took 2.48 seconds, so the default profile is capped at 256.
+    /// forge-config: default.fuzz.runs = 256
     function test_fuzz_silentVenue_hidesNoMoreThanItsWatermarkGapAndTheNavReturns(
         uint256 gain,
         uint256 loss,

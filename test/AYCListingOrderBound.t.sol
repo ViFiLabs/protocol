@@ -241,6 +241,8 @@ contract AYCListingOrderBoundTest is ForkFixture {
     /// @dev The same two-venue state in both listing orders. Slack covers part of the loss, so the order decides which
     /// watermark falls, and the total written down is the fall past the slack either way. Once both venues recover and
     /// the marks have run, nav() is the same
+    /// @dev Unoptimized, 1,000 runs took 6.09 seconds, so the default profile is capped at 256.
+    /// forge-config: default.fuzz.runs = 256
     function test_fuzz_markYield_totalWrittenDownDoesNotDependOnListingOrder(
         uint256 firstSeed,
         uint256 secondSeed,
@@ -328,6 +330,8 @@ contract AYCListingOrderBoundTest is ForkFixture {
     /// @dev A deposit made while slack sits outside nav() gains no more than deposit * slack / nav(), whatever the
     /// fees. The gain is what its shares redeem for after the mark that books the slack, less the deposit. The
     /// tolerance is the share rounding on the way in and out and the vault's one virtual asset unit
+    /// @dev Unoptimized, 1,000 runs took 3.26 seconds, so the default profile is capped at 256.
+    /// forge-config: default.fuzz.runs = 256
     function test_fuzz_deposit_gainsAtMostItsShareOfTheSlackOutsideNav(
         uint256 gainSeed,
         uint256 lossSeed,

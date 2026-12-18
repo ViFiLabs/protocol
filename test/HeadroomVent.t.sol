@@ -308,7 +308,8 @@ contract HeadroomVentTest is ForkFixture {
     /// @notice Across the fee and the size of the dip, an actor that dips with its own fiat and vents pays at
     /// least `2 * gamma * e / (rrMax - 1)`, the vent conserves `E_U`, and `nav()` does not fall
     /// @dev Each run admits a currency on the fork, so the runs are capped
-    /// forge-config: default.fuzz.runs = 64
+    /// @dev Unoptimized, 64 runs took 2.35 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 64
     /// forge-config: nightly.fuzz.runs = 256
@@ -323,7 +324,8 @@ contract HeadroomVentTest is ForkFixture {
 
     /// @notice The same bound for an actor with no fiat, no role and no capital but the fee: the dip, the
     /// vent and the restore all run inside one PoolManager lock
-    /// forge-config: default.fuzz.runs = 64
+    /// @dev Unoptimized, 64 runs took 2.32 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 64
     /// forge-config: nightly.fuzz.runs = 256
@@ -353,7 +355,8 @@ contract HeadroomVentTest is ForkFixture {
     /// A second round trip vents again, and the second refill in the same window reverts `Core__DefendCapExceeded`
     /// whenever the two together pass the cap. The Allocator then refills up to the cap and a Curator returns
     /// the rest, which charges no budget. At the end the hub holds what it held before the first dip
-    /// forge-config: default.fuzz.runs = 64
+    /// @dev Unoptimized, 64 runs took 2.51 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     /// forge-config: pr.fuzz.runs = 64
     /// forge-config: ci.fuzz.runs = 64
     /// forge-config: nightly.fuzz.runs = 256

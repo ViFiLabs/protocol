@@ -2459,6 +2459,8 @@ contract TerminationTest is ForkFixture {
 
     /// @dev The gate is exactly `maxDraw() < aResU()`, over a free float of any size and a residual of any size.
     /// @dev Run count capped per profile; see test_fuzz_claimFiat_preservesUnmarkedYield.
+    /// @dev Unoptimized, 1,000 runs took 46.8 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     /// forge-config: pr.fuzz.runs = 200
     /// forge-config: ci.fuzz.runs = 500
     function test_fuzz_collectManagerFee_followsMaxDrawAgainstTheReservation(uint256 reserveSeed, uint256 residualSeed)
@@ -2492,6 +2494,8 @@ contract TerminationTest is ForkFixture {
     /// junior holders their subordination. Marked to rest, the rent falls only past the float, the
     /// escrow stages and every position, and by no more than what is past them.
     /// @dev Run count capped per profile; see test_fuzz_claimFiat_preservesUnmarkedYield.
+    /// @dev Unoptimized, 1,000 runs took 34.1 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     /// forge-config: pr.fuzz.runs = 1000
     /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_markYield_writesTheRentDownOnlyPastTheVaultClaimAndEveryPosition(uint256 lossSeed) public {
@@ -5192,6 +5196,8 @@ contract TerminationTest is ForkFixture {
     /// currency on the fork inside the fuzz body, about 25M gas: 10,000 runs of the three
     /// tests took the PR gate's Termination suite to 1,020s, and 100,000 took ~45 min on the
     /// merge gate, past its budget. The nightly profile keeps the full 100,000.
+    /// @dev Unoptimized, 1,000 runs took 54.5 seconds, so the default profile is capped at 16.
+    /// forge-config: default.fuzz.runs = 16
     /// forge-config: pr.fuzz.runs = 1000
     /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_claimFiat_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
@@ -5213,6 +5219,8 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev Run count capped per profile; see test_fuzz_claimFiat_preservesUnmarkedYield.
+    /// @dev Unoptimized, 1,000 runs took 52.8 seconds, so the default profile is capped at 16.
+    /// forge-config: default.fuzz.runs = 16
     /// forge-config: pr.fuzz.runs = 1000
     /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_claimRent_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
@@ -5236,6 +5244,8 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev Run count capped per profile; see test_fuzz_claimFiat_preservesUnmarkedYield.
+    /// @dev Unoptimized, 1,000 runs took 55.0 seconds, so the default profile is capped at 16.
+    /// forge-config: default.fuzz.runs = 16
     /// forge-config: pr.fuzz.runs = 1000
     /// forge-config: ci.fuzz.runs = 2500
     function test_fuzz_contraction_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {

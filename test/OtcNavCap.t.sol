@@ -473,6 +473,8 @@ contract OtcNavCapTest is OtcDeskFixture {
 
     /// @dev Over any sequence of forward and reverse requests of any size, in any order, every fill leaves the
     /// currency's effect and the sum in the band or between their old value and zero
+    /// @dev Unoptimized, 1,000 runs took 24.4 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_theBandHoldsOverAnySequence(uint256 seed) public {
         _holderWithFiat(id, HOLDER_BUY);
         uint256 sizes = seed;
@@ -1122,7 +1124,8 @@ contract OtcNavCapTest is OtcDeskFixture {
         assertLe(_effect(t.ccy), hi + UNITS, "the effect ends at the top or under it, to the unit");
     }
 
-    /// forge-config: default.fuzz.runs = 256
+    /// @dev Unoptimized, 256 runs took 20.8 seconds, so the default profile is capped at 32.
+    /// forge-config: default.fuzz.runs = 32
     /// forge-config: pr.fuzz.runs = 256
     /// forge-config: ci.fuzz.runs = 256
     /// forge-config: nightly.fuzz.runs = 1_000

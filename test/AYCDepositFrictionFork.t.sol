@@ -202,6 +202,8 @@ contract AYCDepositFrictionLaunchVenueTest is ForkFixture {
         assertEq(Deploy.resolveAycVenue("", Addresses.BASE, address(0)), Addresses.MORPHO_PRIME_USDC);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 6.23 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_deposit_morphoPrimeLosesAtMostOneRawUnit(uint256 firstSeed, uint256 timeSeed, uint256 secondSeed)
         public
     {
@@ -211,6 +213,8 @@ contract AYCDepositFrictionLaunchVenueTest is ForkFixture {
         assertLe(_deposit(address(adapter), bound(secondSeed, 1, 900_000e6)), PRIME_FRICTION_MAX);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 2.80 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_deposit_susdsLosesAtMostTwoRawUnits(uint256 firstSeed, uint256 timeSeed, uint256 secondSeed)
         public
     {

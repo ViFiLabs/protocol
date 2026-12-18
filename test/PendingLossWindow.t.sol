@@ -634,6 +634,8 @@ contract PendingLossWindowTest is PendingLossFixture {
 
     // Around the allowance, on both paths: the lapse closes exactly when the loss past the vault claim is above two
     // raw units for each registered currency
+    /// @dev Unoptimized, 1,000 runs took 5.58 seconds, so the default profile is capped at 10.
+    /// forge-config: default.fuzz.runs = 10
     function test_fuzz_lapse_closesExactlyWhenTheLossPastTheVaultClaimPassesTheAllowance(uint256 needSeed, bool viaMark)
         public
     {

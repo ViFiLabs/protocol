@@ -391,18 +391,26 @@ contract AlphaBpsTest is OtcDeskFixture {
         _assertSplit(before, _books(), fee, alphaBps);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 2.34 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_setAlphaBps_theEntryFeeSplitsWithNoDust(uint256 alphaBps, uint256 size) public {
         _fuzzPath(Path.Entry, alphaBps, size);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 3.22 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_setAlphaBps_theExitFeeSplitsWithNoDust(uint256 alphaBps, uint256 size) public {
         _fuzzPath(Path.Exit, alphaBps, size);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 2.41 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_setAlphaBps_theForwardFillFeeSplitsWithNoDust(uint256 alphaBps, uint256 size) public {
         _fuzzPath(Path.Forward, alphaBps, size);
     }
 
+    /// @dev Unoptimized, 1,000 runs took 2.31 seconds, so the default profile is capped at 128.
+    /// forge-config: default.fuzz.runs = 128
     function test_fuzz_setAlphaBps_theReverseFillFeeSplitsWithNoDust(uint256 alphaBps, uint256 size) public {
         _fuzzPath(Path.Reverse, alphaBps, size);
     }
