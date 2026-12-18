@@ -178,18 +178,22 @@ abstract contract ReentrantRwaFiatSuite is ReentryFixture {
         ReadSet memory rs = _reads(guarantor);
         DoorProbe.Call[] memory cs = _calls(rs);
 
-        uint256 s1 = vm.snapshotState();
-        probe.batch(cs);
-        ReadOutcome memory pre = _collect(rs.n);
-        primary();
-        probe.batch(cs);
-        ReadOutcome memory fin = _collect(rs.n);
-        vm.revertToState(s1);
-        if (allPre) assertGt(_moved(pre, fin), 0, "the door moves some read, so the comparison is not empty");
+        ReadExpectation memory e;
+        // Scoped so the coverage build, which compiles without via_ir, keeps trigger in reach in the loop below.
+        {
+            uint256 s1 = vm.snapshotState();
+            probe.batch(cs);
+            ReadOutcome memory pre = _collect(rs.n);
+            primary();
+            probe.batch(cs);
+            ReadOutcome memory fin = _collect(rs.n);
+            vm.revertToState(s1);
+            if (allPre) assertGt(_moved(pre, fin), 0, "the door moves some read, so the comparison is not empty");
 
-        ReadExpectation memory e = ReadExpectation({
-            pre: pre, fin: fin, held: w == Window.Held, allPre: allPre, preNames: preNames, transients: _none()
-        });
+            e = ReadExpectation({
+                pre: pre, fin: fin, held: w == Window.Held, allPre: allPre, preNames: preNames, transients: _none()
+            });
+        }
         // A payout forwards a capped amount of gas to the token, so the reads go in small batches.
         for (uint256 from = 0; from < rs.n; from += readChunk) {
             uint256 to = from + readChunk < rs.n ? from + readChunk : rs.n;

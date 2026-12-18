@@ -1,15 +1,15 @@
 {
-  "VifiUSDC bytecode size": "17975",
+  "VifiUSDC bytecode size": "18046",
   "VifiUSDC.clearDust": "63586",
   "VifiUSDC.deposit": "241327",
-  "VifiUSDC.fulfillEpoch": "239273",
-  "VifiUSDC.fund": "35527",
+  "VifiUSDC.fulfillEpoch": "239295",
+  "VifiUSDC.fund": "35549",
   "VifiUSDC.mint": "151024",
-  "VifiUSDC.redeem": "111036",
+  "VifiUSDC.redeem": "111053",
   "VifiUSDC.requestRedeem": "176914",
   "VifiUSDC.rollOpenEpoch": "32074",
   "VifiUSDC.setEpochTiming": "46093",
   "VifiUSDC.setFees": "62700",
   "VifiUSDC.setOperator": "52220",
-  "VifiUSDC.withdraw": "167148"
+  "VifiUSDC.withdraw": "167170"
 }
