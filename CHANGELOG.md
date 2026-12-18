@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.6.0](https://github.com/ViFiLabs/protocol/compare/v0.5.2...v0.6.0) (2026-12-18)
+
+
+### Features
+
+* **vault:** a fundingShortfall view for unpaid struck epochs ([9adfa16](https://github.com/ViFiLabs/protocol/commit/9adfa16dec7887427427d59aab051c041a0b66e3))
+* **vault:** add fundingShortfall, the USDC a priced settlement epoch still waits for ([0adb86c](https://github.com/ViFiLabs/protocol/commit/0adb86c3f3855ddef1ccb4c57be52ed5a10704ad))
+
+
+### Bug Fixes
+
+* **ayc:** let the Curator remove an empty venue whose valuation read fails ([bd9e109](https://github.com/ViFiLabs/protocol/commit/bd9e109fa89c9856d103db7ace2ccb2ee1aaf391))
+* **ayc:** let the Curator remove an empty venue whose valuation read fails ([2ce86ac](https://github.com/ViFiLabs/protocol/commit/2ce86acb539e9295d21d44f02a53b0dd2e973496))
+* **core:** close a lapsed pending-loss record only on a loss past the vault claim ([79a5748](https://github.com/ViFiLabs/protocol/commit/79a5748812245d1cad5c31a7357cc46002b8c21b))
+* **core:** close a lapsed pending-loss record only on a loss past the vault claim ([8493c4d](https://github.com/ViFiLabs/protocol/commit/8493c4d9531d68c2b3b0e5d76fcf0e54efd10da9))
+* **core:** keep _lossPastVault within the stack of the coverage build ([1481e9f](https://github.com/ViFiLabs/protocol/commit/1481e9f0ef4c54810febcc376dd19ab137ae1d03))
+* **core:** keep _lossPastVault within the stack of the coverage build ([334ec09](https://github.com/ViFiLabs/protocol/commit/334ec09826521d07f9bc86ea9871a3fba74eb0dc))
+* **core:** refuse claimFiat and claimRent while a nonempty AYC venue is frozen ([c130a62](https://github.com/ViFiLabs/protocol/commit/c130a622603fa3bafba1805801c77b8924d93625))
+* **core:** refuse claimFiat and claimRent while a nonempty AYC venue is frozen ([fc5fca8](https://github.com/ViFiLabs/protocol/commit/fc5fca8da2c5c7b28873cc0aab1458dd95a8bb2a))
+* **core:** skip a forced close while the loss past the vault claim is within the rounding allowance ([d3fc4a9](https://github.com/ViFiLabs/protocol/commit/d3fc4a9e99853e63467698d4edca69b25b0ac1b5))
+* drop empty children before replaceChildren on the Issuer page ([fcf6f33](https://github.com/ViFiLabs/protocol/commit/fcf6f3391c3bdc1f0213bdba395e460919e333cb))
+
 ## [0.5.2](https://github.com/ViFiLabs/protocol/compare/v0.5.1...v0.5.2) (2026-12-15)
 
 
