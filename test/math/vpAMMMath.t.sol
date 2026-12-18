@@ -339,17 +339,8 @@ contract vpAMMMathTest is V4ReferenceDeployer {
         uint256 y0 = yF;
         uint256 minY = yF;
         for (uint256 i = 0; i < steps; i++) {
-            uint256 rnd = uint256(keccak256(abi.encode(seed, i)));
-            if (rnd & 1 == 0) {
-                (uint256 r, uint256 f) =
-                    vpAMMMath.depositSlice(xR, yF, (rnd >> 8) % (2 * xR + 1), (rnd >> 136) % (2 * yF + 1));
-                xR += r;
-                yF += f;
-            } else {
-                (uint256 r, uint256 f) = vpAMMMath.withdrawSlice(xR, yF, (rnd >> 8) % (xR / 2 + 1));
-                xR -= r;
-                yF -= f;
-            }
+            // The step is split out so the coverage build, which compiles without via_ir, stays within the stack.
+            (xR, yF) = _driftStep(xR, yF, uint256(keccak256(abi.encode(seed, i))));
             if (yF < minY) minY = yF;
             uint256 l = yF * x0;
             uint256 rr = y0 * xR;
@@ -358,19 +349,54 @@ contract vpAMMMathTest is V4ReferenceDeployer {
         }
     }
 
+    /// @dev One deposit or withdrawal chosen by rnd from (xR, yF), and the reserves after it
+    function _driftStep(uint256 xR, uint256 yF, uint256 rnd) internal pure returns (uint256, uint256) {
+        if (rnd & 1 == 0) {
+            (uint256 r, uint256 f) =
+                vpAMMMath.depositSlice(xR, yF, (rnd >> 8) % (2 * xR + 1), (rnd >> 136) % (2 * yF + 1));
+            return (xR + r, yF + f);
+        }
+        (uint256 rOut, uint256 fOut) = vpAMMMath.withdrawSlice(xR, yF, (rnd >> 8) % (xR / 2 + 1));
+        return (xR - rOut, yF - fOut);
+    }
+
     /// @dev One differential case: a v4 pool at a bounded price and liquidity, a bounded trade, and the gap
     /// between v4's quote and the closed form on v4's own virtual reserves, with its tolerance
     function _differentialCase(uint256 sqrtSeed, uint256 liqSeed, uint256 amountSeed, bool zeroForOne, bool exactIn)
         internal
         returns (uint256 diff, uint256 tol)
     {
-        uint160 sqrtP = uint160(bound(sqrtSeed, Q96 / 32, 32 * Q96));
-        uint256 target = bound(liqSeed, 1e18, 1e30);
-        (IFullRangeV4Reference ref, uint128 liq) =
-            _deployReferenceOn(pm, sqrtP, Math.mulDiv(target, Q96, sqrtP), Math.mulDiv(target, sqrtP, Q96));
+        IFullRangeV4Reference ref;
+        uint128 liq;
+        // Scoped, with the quotes split out, so the coverage build, which compiles without via_ir, stays within
+        // the stack.
+        {
+            uint160 sqrtP = uint160(bound(sqrtSeed, Q96 / 32, 32 * Q96));
+            uint256 target = bound(liqSeed, 1e18, 1e30);
+            (ref, liq) = _deployReferenceOn(pm, sqrtP, Math.mulDiv(target, Q96, sqrtP), Math.mulDiv(target, sqrtP, Q96));
+        }
         (uint256 x0, uint256 y1) = ref.virtualReserves();
-        (uint256 rIn, uint256 rOut) = zeroForOne ? (x0, y1) : (y1, x0);
+        diff = _quoteGap(ref, zeroForOne, exactIn, amountSeed, x0, y1);
+        // v4's own step: its sqrt price rounds by one unit, which moves one leg by L / 2^96 and the other by
+        // L / (p * 2^96), p = y1 / x0. A trade that halves a reserve moves the price by a factor of four, which
+        // quadruples the second figure at the far end. A wei of a reserve is worth up to the larger price ratio
+        // in the other token: the closed form floors each reserve, and v4 floors the output of each of the up to
+        // three tick-word steps a trade crosses, the cost of which an exact-out quote carries into its input.
+        uint256 ratio = Math.max(Math.ceilDiv(x0, y1), Math.ceilDiv(y1, x0));
+        tol = 2 + Math.ceilDiv(uint256(liq), Q96) + PRICE_MOVE_FACTOR
+            * Math.mulDiv(uint256(liq), x0, y1 * Q96, Math.Rounding.Ceil) + WEI_COST_FACTOR * ratio;
+    }
 
+    /// @dev The gap between v4's quote and the closed form for one bounded trade on the virtual reserves x0 and y1
+    function _quoteGap(
+        IFullRangeV4Reference ref,
+        bool zeroForOne,
+        bool exactIn,
+        uint256 amountSeed,
+        uint256 x0,
+        uint256 y1
+    ) internal returns (uint256) {
+        (uint256 rIn, uint256 rOut) = zeroForOne ? (x0, y1) : (y1, x0);
         uint256 v4;
         uint256 closed;
         if (exactIn) {
@@ -382,15 +408,7 @@ contract vpAMMMathTest is V4ReferenceDeployer {
             v4 = ref.quoteExactOut(zeroForOne, amount);
             closed = vpAMMMath.amountIn(rIn, rOut, amount);
         }
-        diff = v4 > closed ? v4 - closed : closed - v4;
-        // v4's own step: its sqrt price rounds by one unit, which moves one leg by L / 2^96 and the other by
-        // L / (p * 2^96), p = y1 / x0. A trade that halves a reserve moves the price by a factor of four, which
-        // quadruples the second figure at the far end. A wei of a reserve is worth up to the larger price ratio
-        // in the other token: the closed form floors each reserve, and v4 floors the output of each of the up to
-        // three tick-word steps a trade crosses, the cost of which an exact-out quote carries into its input.
-        uint256 ratio = Math.max(Math.ceilDiv(x0, y1), Math.ceilDiv(y1, x0));
-        tol = 2 + Math.ceilDiv(uint256(liq), Q96) + PRICE_MOVE_FACTOR
-            * Math.mulDiv(uint256(liq), x0, y1 * Q96, Math.Rounding.Ceil) + WEI_COST_FACTOR * ratio;
+        return v4 > closed ? v4 - closed : closed - v4;
     }
 
     /// @dev External wrappers, so a revert from an internal call is observed by expectRevert at call depth

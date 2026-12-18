@@ -586,24 +586,27 @@ contract vpAMMHookLedgerTest is V4ReferenceDeployer {
         y = bound(y, 1e18, 1e30);
         _openPool();
         _deposit(x, y);
-        (uint256 reserveIn, uint256 reserveOut) = zeroForOne ? (x, y) : (y, x);
-
         uint256 paid;
         uint256 received;
-        if (exactIn) {
-            amount = bound(amount, 1, 2 * reserveIn);
-            paid = amount;
-            received = vpAMMMath.amountOut(reserveIn, reserveOut, amount);
-        } else {
-            amount = bound(amount, 1, reserveOut * 9 / 10);
-            received = amount;
-            paid = vpAMMMath.amountIn(reserveIn, reserveOut, amount);
+        // The scopes below keep the coverage build, which compiles without via_ir, within the stack.
+        {
+            (uint256 reserveIn, uint256 reserveOut) = zeroForOne ? (x, y) : (y, x);
+            if (exactIn) {
+                amount = bound(amount, 1, 2 * reserveIn);
+                paid = amount;
+                received = vpAMMMath.amountOut(reserveIn, reserveOut, amount);
+            } else {
+                amount = bound(amount, 1, reserveOut * 9 / 10);
+                received = amount;
+                paid = vpAMMMath.amountIn(reserveIn, reserveOut, amount);
+            }
         }
-        (int256 d0, int256 d1) = _swap(zeroForOne, exactIn ? -int256(amount) : int256(amount));
-
-        (int256 deltaIn, int256 deltaOut) = zeroForOne ? (d0, d1) : (d1, d0);
-        assertEq(deltaIn, -int256(paid), "the core paid exactly the maths' input");
-        assertEq(deltaOut, int256(received), "and received exactly the maths' output");
+        {
+            (int256 d0, int256 d1) = _swap(zeroForOne, exactIn ? -int256(amount) : int256(amount));
+            (int256 deltaIn, int256 deltaOut) = zeroForOne ? (d0, d1) : (d1, d0);
+            assertEq(deltaIn, -int256(paid), "the core paid exactly the maths' input");
+            assertEq(deltaOut, int256(received), "and received exactly the maths' output");
+        }
 
         (uint256 n0, uint256 n1) = hook.reserves(id);
         (uint256 expect0, uint256 expect1) = zeroForOne ? (x + paid, y - received) : (x - received, y + paid);

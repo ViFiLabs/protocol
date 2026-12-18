@@ -140,9 +140,13 @@ contract vpAMMCoreTest is VpammCoreFixture {
         bytes32 id = _genesis();
         DataTypes.Currency memory c = meta.currency(id);
         ClaimDonor donor = new ClaimDonor(IPoolManager(Addresses.POOL_MANAGER));
-        TestSwapper swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
-        fundUSDC(address(swapper), 100e6);
-        uint256 donated = swapper.expansion(id, 100e6, address(donor));
+        uint256 donated;
+        // The scopes below keep the coverage build, which compiles without via_ir, within the stack.
+        {
+            TestSwapper swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+            fundUSDC(address(swapper), 100e6);
+            donated = swapper.expansion(id, 100e6, address(donor));
+        }
         assertGt(donated, 0, "the donor holds fiat tokens");
 
         (uint256 xR, uint256 yF) = _legs(id);
@@ -154,12 +158,16 @@ contract vpAMMCoreTest is VpammCoreFixture {
         donor.donate(address(c.ft), address(c.vpammKey.hooks), donated);
 
         assertEq(_claims(id, address(c.ft)), claims + donated, "the hook's claims rose");
-        (uint256 xR2, uint256 yF2) = _legs(id);
-        assertEq(xR2, xR, "the redemption reserve did not move");
-        assertEq(yF2, yF, "nor the fiat reserve");
-        (uint256 px2, uint256 py2) = _priceLegs(id);
-        assertEq(px2, px, "nor the price pair");
-        assertEq(py2, py, "on either leg");
+        {
+            (uint256 xR2, uint256 yF2) = _legs(id);
+            assertEq(xR2, xR, "the redemption reserve did not move");
+            assertEq(yF2, yF, "nor the fiat reserve");
+        }
+        {
+            (uint256 px2, uint256 py2) = _priceLegs(id);
+            assertEq(px2, px, "nor the price pair");
+            assertEq(py2, py, "on either leg");
+        }
         assertEq(lens.rho(id), rho, "nor rho");
         assertEq(meta.navL(), navL, "nor navL");
 
