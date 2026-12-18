@@ -435,24 +435,36 @@ library TerminationLib {
         bool refuseFrozen
     ) private view returns (uint256 past, uint256 rent, uint256 fiat, bool live) {
         AycLib.requireResidualGas(ayc);
-        (uint256 aycTotal,, uint256 frozenHeld) = AycLib.status(ayc, aycMarked);
-        if (refuseFrozen && frozenHeld != 0) revert Errors.Core__ClaimWaitsForFrozenVenue(frozenHeld);
-        // The backing is the one WaterfallLib.impairmentResidual forms: idle USDC plus the venues' total.
-        (uint256 residual, uint256 vaultClaim) = WaterfallLib.residualAgainst(
-            currencies,
-            currencyIds,
-            ctx.aU - ctx.aResU,
-            ctx.tU + ctx.aResU,
-            ctx.usdc.balanceOf(address(this)) + aycTotal
-        );
-        if (residual <= vaultClaim) return (0, 0, 0, false);
-        past = residual - vaultClaim;
+        uint256 backing;
+        // Scoped, and the residual read split out, so the coverage build, which compiles without via_ir, keeps
+        // ctx in reach.
+        {
+            (uint256 aycTotal,, uint256 frozenHeld) = AycLib.status(ayc, aycMarked);
+            if (refuseFrozen && frozenHeld != 0) revert Errors.Core__ClaimWaitsForFrozenVenue(frozenHeld);
+            // The backing is the one WaterfallLib.impairmentResidual forms: idle USDC plus the venues' total.
+            backing = ctx.usdc.balanceOf(address(this)) + aycTotal;
+        }
+        past = _lossPastClaim(currencies, currencyIds, ctx, backing);
+        if (past == 0) return (0, 0, 0, false);
         for (uint256 i = 0; i < currencyIds.length; i++) {
             DataTypes.Currency storage c = currencies[currencyIds[i]];
             rent += c.bU;
             if (c.terminated) fiat += c.sU;
             else live = true;
         }
+    }
+
+    /// @dev The residual past the vault claim against backing, USDC 6 dp, or zero when the claim covers it
+    function _lossPastClaim(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.CoreContext memory ctx,
+        uint256 backing
+    ) private view returns (uint256) {
+        (uint256 residual, uint256 vaultClaim) = WaterfallLib.residualAgainst(
+            currencies, currencyIds, ctx.aU - ctx.aResU, ctx.tU + ctx.aResU, backing
+        );
+        return residual > vaultClaim ? residual - vaultClaim : 0;
     }
 
     /// @dev The loss, in raw USDC units, that a claim gate lets through for rounding. Without it, the dust the
