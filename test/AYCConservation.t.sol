@@ -224,6 +224,8 @@ contract AYCConservationHandler is Test {
 /// forge-config: pr.invariant.depth = 120
 /// forge-config: ci.invariant.runs = 300
 /// forge-config: ci.invariant.depth = 120
+/// forge-config: nightly.invariant.runs = 300
+/// forge-config: nightly.invariant.depth = 120
 contract AYCConservationTest is Test {
     uint256 internal constant LP_SEED = 3_000e6;
 
