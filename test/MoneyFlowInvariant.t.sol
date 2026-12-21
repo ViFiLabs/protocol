@@ -2097,6 +2097,16 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /*                           Mutants                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev The revert data of a failed forge-std comparison: the check's label, the two sides and the relation that
+    /// failed, so a mutant is pinned to the check it must trip
+    function _failedCheck(string memory label, uint256 left, string memory relation, uint256 right)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return bytes(string.concat(label, ": ", vm.toString(left), relation, vm.toString(right)));
+    }
+
     // Each mutant writes one fault into the core's ledgers and expects the invariant to fail on it, after the
     // invariant has passed on the clean state. They test the suite's own checks, so a fault no `src/` guard rejects
     // is written by hand.
@@ -2136,7 +2146,14 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         _write(bytes32(_layoutSlot("aU")), meta.aU() + slack + AYC_ROUNDING_DUST + 1);
 
         assertGt(handler.booked(), handler.held() + AYC_ROUNDING_DUST, "the fault books past the backing");
-        vm.expectRevert();
+        vm.expectRevert(
+            _failedCheck(
+                "booked dollars exceed what the core holds and the venue lost",
+                handler.booked(),
+                " > ",
+                handler.held() + handler.pendingLoss() + AYC_ROUNDING_DUST
+            )
+        );
         this.invariant_custody();
     }
 
@@ -2338,7 +2355,14 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         _write(bytes32(_layoutSlot("aU")), meta.aU() + over - handler.booked());
 
         assertGt(handler.booked(), handler.held() + handler.pendingLoss() + AYC_ROUNDING_DUST, "past the loss");
-        vm.expectRevert();
+        vm.expectRevert(
+            _failedCheck(
+                "booked dollars exceed what the core holds and the venue lost",
+                handler.booked(),
+                " > ",
+                handler.held() + handler.pendingLoss() + AYC_ROUNDING_DUST
+            )
+        );
         this.invariant_custody();
     }
 
@@ -2430,7 +2454,14 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         _write(_currencySlot(ids[0], SU_OFFSET), c.rt.totalSupply() / USDC_TO_WAD - 1);
 
         assertLt(meta.currency(ids[0]).sU, c.rt.totalSupply() / USDC_TO_WAD, "the fault leaves the escrow short");
-        vm.expectRevert();
+        vm.expectRevert(
+            _failedCheck(
+                "the escrow is below the redemption supply",
+                meta.currency(ids[0]).sU,
+                " < ",
+                c.rt.totalSupply() / USDC_TO_WAD
+            )
+        );
         this.invariant_solvency();
     }
 
@@ -2544,7 +2575,14 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(handler.handlerReverts(), 1, "the deposit counts as a revert");
         assertEq(handler.firstRevertAction(), MoneyFlowHandler.deposit.selector, "and it is the deposit");
         assertEq(bytes4(handler.firstRevertData()), Errors.Vault__ZeroShares.selector, "refused for no shares");
-        vm.expectRevert();
+        vm.expectRevert(
+            _failedCheck(
+                string.concat("a handler call reverted: deposit with ", vm.toString(Errors.Vault__ZeroShares.selector)),
+                1,
+                " != ",
+                0
+            )
+        );
         this.invariant_noHandlerCallReverts();
     }
 

@@ -235,7 +235,7 @@ contract OracleZkTest is OracleFixture {
     function test_publishRate_rejectsBadSignatureAndRollsBack() public {
         Reclaim.Proof memory proof = proofFor("129", uint32(vm.getBlockTimestamp()));
         proof.signedClaim.signatures[0] = new bytes(65);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("ECDSAInvalidSignature()")));
         oracle.publishRate(CCY, abi.encode(proof));
         (uint256 rate, uint64 timestamp) = oracle.latestPrint(CCY);
         assertEq(rate, 0);
@@ -253,7 +253,8 @@ contract OracleZkTest is OracleFixture {
         proof.signedClaim.signatures = new bytes[](2);
         proof.signedClaim.signatures[0] = signature;
         proof.signedClaim.signatures[1] = signature;
-        vm.expectRevert();
+        // One witness is expected, so a second signature fails the count check before the duplicate check runs
+        vm.expectRevert(bytes("Number of signatures not equal to number of witnesses"));
         oracle.publishRate(CCY, abi.encode(proof));
     }
 
