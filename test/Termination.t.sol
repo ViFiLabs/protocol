@@ -2584,6 +2584,129 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.currency(id).bU, 0, "and so is the rent");
     }
 
+    /*  a write-down shared over several currencies  */
+
+    /// @dev The holders' cut the claims stage takes in the test below, in raw USDC units: an amount that no
+    /// currency's share of the escrow divides
+    uint256 internal constant UNEVEN_HOLDERS_CUT = 1_234_567_891;
+
+    /// @dev Three live currencies whose rent and escrow books differ, each carrying rent built by round trips, and
+    /// every idle dollar in the venue, so that a venue loss is the residual
+    function _threeUnevenCurrencies() internal returns (bytes32[] memory ids) {
+        ids = _ids(
+            _fundedCurrency(ZETA_HALF, "NGN", MINT_IN),
+            _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2),
+            _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3)
+        );
+        address trader = makeAddr("roundTripTrader");
+        for (uint256 i = 0; i < ids.length; i++) {
+            for (uint256 k = 0; k < RENT_ACCRUALS; k++) {
+                _contraction(ids[i], trader, _expansion(ids[i], MINT_IN, trader), trader);
+            }
+        }
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+    }
+
+    /// @dev What each currency's `topic` event announced in `logs`, in the order of `ids`
+    function _announced(Vm.Log[] memory logs, bytes32 topic, bytes32[] memory ids)
+        internal
+        view
+        returns (uint256[] memory takes)
+    {
+        takes = new uint256[](ids.length);
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(meta) || logs[i].topics[0] != topic) continue;
+            for (uint256 k = 0; k < ids.length; k++) {
+                if (logs[i].topics[1] == ids[k]) takes[k] += abi.decode(logs[i].data, (uint256));
+            }
+        }
+    }
+
+    function _sum(uint256[] memory values) internal pure returns (uint256 total) {
+        for (uint256 i = 0; i < values.length; i++) {
+            total += values[i];
+        }
+    }
+
+    /// @dev Each currency's take is its pro-rata share of the cut rounded up, or the whole of what is left of it,
+    /// and the takes sum to the cut. `books` are the shares before the cut, in the order of `ids`
+    function _assertSharedToTheUnit(uint256[] memory takes, uint256[] memory books, uint256 cut) internal pure {
+        uint256 total = _sum(books);
+        assertEq(_sum(takes), cut, "the takes sum to the cut");
+        uint256 left = cut;
+        bool uneven;
+        for (uint256 i = 0; i < takes.length; i++) {
+            uint256 floored = Math.mulDiv(cut, books[i], total);
+            if (floored * total != cut * books[i]) uneven = true;
+            assertLe(takes[i], Math.min(floored + 1, left), "a take is never past its share rounded up");
+            assertGe(takes[i], Math.min(floored, left), "and never under its share rounded down");
+            left -= takes[i];
+        }
+        assertTrue(uneven, "not vacuous: some share of the cut does not divide");
+    }
+
+    /// @dev A loss that reaches into the rent but not the holders: the rent books of three currencies of unequal size
+    /// are written down by exactly the cut, each by its share rounded up, and the books stay backed to the unit
+    /// @dev Killed by: rounding the rent shares down in `_cutRent`, which books less than the cut and leaves the
+    /// difference unbooked next to the float
+    function test_markYield_aRentCutIsSharedOverThreeCurrenciesAndBooksTheWholeCut() public {
+        bytes32[] memory ids = _threeUnevenCurrencies();
+        uint256 rent = _rent(ids);
+        uint256 front = _frontOfTheRent(ids);
+        uint256 smallestCut = _closeCeiling() + 1 - front;
+        assertLt(smallestCut, rent, "not vacuous: the rent outlasts the smallest cut a close makes");
+        uint256 cut = smallestCut + (rent - smallestCut) / 2;
+        _loseVenueShares(front + cut, ids);
+
+        vm.recordLogs();
+        keeper.markYield();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256[] memory takes = _announced(logs, RENT_WRITTEN_DOWN_TOPIC, ids);
+        assertEq(_sLoss(ids), 0, "the holders are not reached");
+        assertEq(rent - _rent(ids), _sum(takes), "the rent falls by what was announced");
+        assertEq(_sum(takes), cut, "and that is the whole cut");
+        // The rent book each currency held when the cut ran: what stands plus what the cut took
+        uint256[] memory books = new uint256[](ids.length);
+        for (uint256 i = 0; i < ids.length; i++) {
+            DataTypes.Currency memory c = meta.currency(ids[i]);
+            assertEq(c.bLossU, takes[i], "each currency's lost side holds its take");
+            books[i] = c.bU + c.bLossU;
+        }
+        _assertSharedToTheUnit(takes, books, _sum(takes));
+        assertEq(_mU(ids) - _valueAum(), meta.aU(), "what stands unbooked is the Vault's take in the float, no more");
+    }
+
+    /// @dev A loss that reaches the holders: with every currency closed and the rent gone, the claims of three
+    /// currencies of unequal escrow are cut by exactly the cut, each by its share rounded up
+    /// @dev Killed by: rounding the claims shares down in `_cutClaims`
+    function test_markYield_aClaimsCutIsSharedOverThreeCurrenciesAndBooksTheWholeCut() public {
+        bytes32[] memory ids = _threeUnevenCurrencies();
+        uint256 rent = _rent(ids);
+        uint256 front = _frontOfTheRent(ids);
+        _loseVenueShares(front + rent + UNEVEN_HOLDERS_CUT, ids);
+
+        vm.recordLogs();
+        keeper.markYield();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256[] memory books = new uint256[](ids.length);
+        for (uint256 i = 0; i < ids.length; i++) {
+            DataTypes.Currency memory c = meta.currency(ids[i]);
+            assertTrue(c.terminated, "every currency is closed");
+            books[i] = c.sU + c.sLossU;
+        }
+        assertEq(_rent(ids), 0, "the rent is gone");
+        uint256[] memory takes = _announced(logs, CLAIMS_WRITTEN_DOWN_TOPIC, ids);
+        assertEq(_sLoss(ids), _sum(takes), "the holders' cut is what was announced");
+        assertEq(_sum(takes), UNEVEN_HOLDERS_CUT, "and it is the whole cut");
+        for (uint256 i = 0; i < ids.length; i++) {
+            assertEq(meta.currency(ids[i]).sLossU, takes[i], "each currency's lost side holds its take");
+        }
+        assertEq(_mU(ids) - _valueAum(), meta.aU(), "what stands unbooked is the Vault's take in the float, no more");
+        _assertSharedToTheUnit(takes, books, _sum(takes));
+    }
+
     function _realizedUnmet() internal returns (uint256 unmet) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 topic = keccak256("Realized(uint256,uint256,uint256)");
