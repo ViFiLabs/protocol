@@ -8,6 +8,8 @@ import {Errors} from "src/utils/Errors.sol";
 /// @notice Canon Definition 7's optimal-redemption root. Pure, so no fork and no RPC.
 contract ExitMathTest is Test {
     uint256 internal constant WAD = 1e18;
+    /// @dev One draw in this many is a dust reserve below one whole token, down to one wei
+    uint256 internal constant DUST_ONE_IN = 4;
 
     // A pool and rate in the shape genesis produces: reserves an order apart, P_R near O_R.
     uint256 internal constant X_R = 50_000e18;
@@ -173,8 +175,8 @@ contract ExitMathTest is Test {
         uint256 pR
     ) public pure {
         pR = bound(pR, 1e18 + 1, 100_000e18 - 1);
-        xR = bound(xR, 1e18, 1e26);
-        yF = bound(yF, 1e18, 1e27);
+        xR = xR % DUST_ONE_IN == 0 ? bound(xR >> 8, 1, 1e18 - 1) : bound(xR, 1e18, 1e26);
+        yF = yF % DUST_ONE_IN == 0 ? bound(yF >> 8, 1, 1e18 - 1) : bound(yF, 1e18, 1e27);
         exitF = bound(exitF, 1, 2e27);
         uint256 want = _bisect(exitF, xR, yF, pR);
         uint256 got = ExitMath.optimalR(exitF, xR, yF, pR);
@@ -191,7 +193,7 @@ contract ExitMathTest is Test {
         uint256 exitSeed
     ) public pure {
         uint256 pR = bound(rateSeed, 1e18 + 1, 100_000e18 - 1);
-        uint256 xR = bound(supplySeed, 1e18, 1e26);
+        uint256 xR = supplySeed % DUST_ONE_IN == 0 ? bound(supplySeed >> 8, 1, 1e18 - 1) : bound(supplySeed, 1e18, 1e26);
         uint256 yF = Math_mulDiv(xR, pR, WAD) * bound(premiumSeed, 4_000, 10_000) / 10_000;
         uint256 exitF = bound(exitSeed, 1, Math_mulDiv(xR, pR, WAD) * 2);
         uint256 want = _bisect(exitF, xR, yF, pR);

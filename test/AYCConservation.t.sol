@@ -26,6 +26,10 @@ contract AYCConservationHandler is Test {
     uint256 internal constant SHARES_PER_UNIT = 1e12;
     // The most USDC one gain call sends a venue, 6 dp
     uint256 internal constant MAX_GAIN = 5e6;
+    /// @dev One deposit in this many is below one USDC, down to a single raw unit
+    uint256 internal constant DUST_ONE_IN = 4;
+    uint256 internal constant DUST_USDC = 1e6 - 1;
+    uint256 internal constant DUST_SHIFT = 128;
 
     MetaVifi internal metaVifi;
     VifiUSDC internal vault;
@@ -77,7 +81,7 @@ contract AYCConservationHandler is Test {
     }
 
     function deposit(uint256 seed) external {
-        uint256 amount = bound(seed, 1e6, 300e6);
+        uint256 amount = (seed >> DUST_SHIFT) % DUST_ONE_IN == 1 ? bound(seed, 1, DUST_USDC) : bound(seed, 1e6, 300e6);
         usdc.mint(lp, amount);
         vm.prank(lp);
         try vault.deposit(amount, lp) {
@@ -88,6 +92,12 @@ contract AYCConservationHandler is Test {
                 lossNotMarkedReverts++;
             } else if (_selector(reason) == Errors.Vault__PriceUndefined.selector) {
                 // The LP has claimed every share, so no share price stands until a deposit opens one
+                refused[this.deposit.selector]++;
+            } else if (
+                _selector(reason) == Errors.Vault__FirstDepositTooSmall.selector && vault.totalSupply() == 0
+                    && amount <= DUST_USDC
+            ) {
+                // A dust draw into an empty vault is below the first deposit's floor
                 refused[this.deposit.selector]++;
             } else {
                 _unclassified(this.deposit.selector, reason);
