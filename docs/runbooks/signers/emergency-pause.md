@@ -132,6 +132,10 @@ Then sign. The last signer executes.
 - **To let it run out:** do nothing. Everything resumes at `until`. Check that the cause is fixed before then.
 - **After it ends:** if a queued vault redemption epoch became eligible during a global pause, the Allocator's `addDepth` and `removeDepth` stay shut until someone calls `fulfillEpoch` on `VifiUSDC` for it. Anyone can call it, once for each such epoch.
 
+## Closing at a chosen rate (terminateAt)
+
+A Curator close at a chosen rate needs this pause and a Guardian co-sign: see [Close a currency at a chosen rate](../operators/close-a-currency-at-a-chosen-rate.md).
+
 ## If Safe{Wallet} is down, or you cannot reach enough signers
 
 - **Safe{Wallet} is down:** use the backup interface that the team has agreed (TBD). The calldata above works in any interface.

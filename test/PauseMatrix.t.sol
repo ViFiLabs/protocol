@@ -11,6 +11,7 @@ import {TestSwapper} from "test/TestSwapper.sol";
 import {SsammOnlySwapper} from "test/StaleExit.t.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
@@ -73,7 +74,8 @@ contract PauseMatrixHandler is Test {
         SyncTheta,
         WriteDown,
         ForceDelistAdapter,
-        RecoverRetiredVenue
+        RecoverRetiredVenue,
+        TerminateAt
     }
 
     enum Class {
@@ -81,6 +83,11 @@ contract PauseMatrixHandler is Test {
         GlobalOnly,
         Open
     }
+
+    /// @dev TerminateAt is the one door the pause opens instead of closing: it reverts unless the protocol or the
+    /// currency is paused. It sits past the doors the random draw and the walks cover, and runs through
+    /// `attemptTerminateAt` with its own expectation and counters.
+    uint256 internal constant COSIGN_LAPSE = 7 days;
 
     /// @dev One door call: who makes it, what it calls, and whether to leave it unmade because a precondition the
     /// door checks before its pause gate is missing.
@@ -91,7 +98,7 @@ contract PauseMatrixHandler is Test {
         bool skip;
     }
 
-    uint256 internal constant DOOR_COUNT = uint256(type(Door).max) + 1;
+    uint256 internal constant DOOR_COUNT = uint256(Door.TerminateAt);
     /// @dev A venue the core never listed: the silent-venue doors refuse it by their own check, which is how the
     /// matrix sees that no pause gate stands in front of them
     address internal constant UNLISTED_VENUE = address(0xBEEF);
@@ -128,6 +135,8 @@ contract PauseMatrixHandler is Test {
     /// @dev What a run did, for the deterministic tests and the log. No campaign asserts a count.
     uint256[42] public ran;
     uint256[42] public refused;
+    uint256 public terminateAtRan;
+    uint256 public terminateAtRefused;
     uint256 public warped;
     uint256 public violations;
     Door public firstViolationDoor;
@@ -185,6 +194,11 @@ contract PauseMatrixHandler is Test {
         attempt(Door(doorSeed % DOOR_COUNT), currencySeed % 2);
     }
 
+    /// @dev A Curator tries the paused close on one currency, at the protocol rate
+    function terminateAtDoor(uint256 currencySeed) external {
+        attemptTerminateAt(currencySeed % 2);
+    }
+
     /// @dev Now and then the second currency closes, so its termination doors and claims are live
     function closeB(uint256 seed) external {
         if (seed % CLOSE_ONE_IN != 0) return;
@@ -233,6 +247,36 @@ contract PauseMatrixHandler is Test {
             _violate(d, "refused by a pause that does not cover it");
         } else if (ok) {
             ran[uint256(d)]++;
+        }
+    }
+
+    /// @dev Tries the paused close on currency `index` at the protocol rate, which is in the band. Judged where the
+    /// checks ahead of the pause check pass (live, co-signed and the co-sign unlapsed): it must be refused with
+    /// `Core__NotPaused` exactly while nothing is paused, and a pause refusal must never come out of it
+    function attemptTerminateAt(uint256 index) public {
+        bytes32 id = ids[index];
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 supply = c.rt.totalSupply();
+        if (supply == 0) return;
+        uint256 cosignedAt = meta.cosignedAtOf(id);
+        bool judged = !c.terminated && cosignedAt != 0 && block.timestamp - cosignedAt < COSIGN_LAPSE;
+        bool paused = block.timestamp < meta.pausedUntil() || block.timestamp < meta.pausedUntilOf(id);
+
+        (bool ok, bytes memory reason) = address(keeper)
+            .call(abi.encodeCall(VifiKeeper.terminateAt, (id, Math.mulDiv(c.ft.totalSupply(), 1e18, supply))));
+        if (!judged) return;
+        if (!paused) {
+            if (ok) {
+                _violate(Door.TerminateAt, "ran while nothing is paused");
+            } else if (keccak256(reason) != keccak256(abi.encodeWithSelector(Errors.Core__NotPaused.selector, id))) {
+                _violate(Door.TerminateAt, "refused with another error");
+            } else {
+                terminateAtRefused++;
+            }
+        } else if (!ok && _isPauseRevert(reason)) {
+            _violate(Door.TerminateAt, "refused by a pause that opens it");
+        } else if (ok) {
+            terminateAtRan++;
         }
     }
 
@@ -580,11 +624,12 @@ contract PauseMatrixTest is PauseMatrixBase {
 
         targetContract(address(handler));
         targetSender(makeAddr("pauseMatrixSender"));
-        bytes4[] memory selectors = new bytes4[](4);
+        bytes4[] memory selectors = new bytes4[](5);
         selectors[0] = PauseMatrixHandler.pause.selector;
         selectors[1] = PauseMatrixHandler.warp.selector;
         selectors[2] = PauseMatrixHandler.door.selector;
         selectors[3] = PauseMatrixHandler.closeB.selector;
+        selectors[4] = PauseMatrixHandler.terminateAtDoor.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
@@ -609,9 +654,47 @@ contract PauseMatrixTest is PauseMatrixBase {
     /*                   Deterministic scripts                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The handler's door table has as many doors as this suite walks
+    /// @dev The handler's door table has as many doors as this suite walks, and TerminateAt, which the pause opens
+    /// instead of closing, is the one door past them
     function test_doorTable_hasAsManyDoorsAsTheSuiteWalks() public pure {
-        assertEq(uint256(type(PauseMatrixHandler.Door).max) + 1, DOORS);
+        assertEq(uint256(type(PauseMatrixHandler.Door).max), DOORS);
+        assertEq(uint256(PauseMatrixHandler.Door.TerminateAt), DOORS);
+    }
+
+    /// @dev terminateAt is the inverse door. Co-signed with nothing paused it is refused with `Core__NotPaused`, at
+    /// the deadline second too; inside a currency pause it runs and closes the currency. A sibling's pause does not
+    /// open it. A protocol-wide pause opens it for every co-signed currency
+    function test_terminateAt_isRefusedUnpausedAndRunsInsideAPause() public {
+        handler.attempt(PauseMatrixHandler.Door.CosignTermination, 0);
+        handler.attempt(PauseMatrixHandler.Door.CosignTermination, 1);
+
+        handler.attemptTerminateAt(0);
+        assertEq(handler.terminateAtRefused(), 1, "refused with nothing paused");
+
+        handler.pause(2, 2);
+        assertTrue(_isPaused(meta, idB) && !_isPaused(meta, idA), "not vacuous: only the second currency is stopped");
+        handler.attemptTerminateAt(0);
+        assertEq(handler.terminateAtRefused(), 2, "a sibling's pause does not open it");
+        assertFalse(meta.currency(idA).terminated, "and the first currency is live");
+
+        handler.pause(1, 2);
+        uint256 until = meta.pausedUntilOf(idA);
+        vm.warp(until);
+        handler.attemptTerminateAt(0);
+        assertEq(handler.terminateAtRefused(), 3, "refused on the deadline second");
+
+        handler.pause(0, 2);
+        assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol is stopped");
+        handler.attemptTerminateAt(0);
+        assertEq(handler.terminateAtRan(), 1, "the protocol pause opens it");
+        assertTrue(meta.currency(idA).terminated, "and it closed the first currency");
+
+        handler.pause(0, 0);
+        handler.pause(2, 2);
+        handler.attemptTerminateAt(1);
+        assertEq(handler.terminateAtRan(), 2, "a currency pause opens it for that currency");
+        assertTrue(meta.currency(idB).terminated, "and it closed the second");
+        assertEq(handler.violations(), 0, handler.firstViolation());
     }
 
     /// @dev Positive control: with no pause on, every door the rule leaves open for a caller runs and none is refused
@@ -857,11 +940,12 @@ contract PauseMatrixTest is PauseMatrixBase {
     function test_fuzz_anyScriptKeepsEveryDoorInItsClass(uint256 seed) public {
         for (uint256 i = 0; i < FUZZ_STEPS; i++) {
             uint256 draw = uint256(keccak256(abi.encode(seed, i)));
-            uint256 op = draw % 4;
+            uint256 op = draw % 5;
             if (op == 0) handler.pause(draw >> 8, draw >> 40);
             else if (op == 1) handler.warp(draw >> 8);
             else if (op == 2) handler.door(draw >> 8, draw >> 40);
-            else handler.closeB(draw >> 8);
+            else if (op == 3) handler.closeB(draw >> 8);
+            else handler.terminateAtDoor(draw >> 8);
         }
         assertEq(handler.violations(), 0, handler.firstViolation());
     }
