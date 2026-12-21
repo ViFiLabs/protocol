@@ -27,8 +27,11 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {Currency as V4Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {VARQExactIOBase} from "./VARQExactIO.t.sol";
+import {PrepaySwapper} from "test/utils/PrepaySwapper.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The VARQ pool (D107): one `VARQHook` per currency, opened fee 0 and liquidity-free at
@@ -591,5 +594,417 @@ contract VARQHookTest is ForkFixture {
             abi.encodeWithSelector(Errors.Factory__VARQHookUsdcMismatch.selector, foreign, otherUsdc, Addresses.USDC)
         );
         _admit(p);
+    }
+}
+
+/// @notice The VARQ hook's swap paths under bounded fuzz, in both directions, exact-in and exact-out. Each swap runs
+/// twice from the same state: once straight against the core's own doors and once through the VARQ pool. The pool
+/// must serve exactly what the core serves, and refuse with the core's own error exactly when the core refuses.
+/// Whatever is served leaves the hook with no balance, no claim and no open delta, the PoolManager's USDC where it
+/// was, and the core's books identical to the direct call's.
+contract VARQHookFuzzTest is VARQExactIOBase {
+    using CurrencyLibrary for V4Currency;
+    using PoolIdLibrary for PoolKey;
+
+    /// @dev The largest exact-in USDC the fuzz draws, USDC 6 dp: one billion dollars. A swap of this size is served
+    uint256 internal constant MAX_USDC_IN = 1e15;
+    /// @dev The largest exact-out FT the fuzz draws, WAD. A swap of this size is served and costs under the USDC both
+    /// routers hold
+    uint256 internal constant MAX_FT_OUT = 1e30;
+    /// @dev The largest exact-out USDC the fuzz draws, USDC 6 dp
+    uint256 internal constant MAX_USDC_OUT = 50_000e6;
+    /// @dev The USDC each router holds: past the dearest swap the fuzz draws plus the refund slack
+    uint256 internal constant ROUTER_USDC = 4e15;
+    /// @dev The USDC spent on the FT a contraction sells
+    uint256 internal constant STOCK_USDC = 100_000e6;
+    bytes32 internal constant HOOK_SWAP_TOPIC = keccak256("HookSwap(bytes32,address,int128,int128,uint128,uint128)");
+
+    PrepaySwapper internal router;
+    address internal sink = makeAddr("sink");
+    /// @dev The currency the swap under comparison trades
+    bytes32 internal currentId;
+
+    /// @dev What the core did with one swap run directly against it
+    struct Direct {
+        bool served;
+        bytes reason;
+        uint256 amountIn;
+        uint256 amountOut;
+        bytes32 books;
+    }
+
+    function setUp() public override {
+        super.setUp();
+        router = new PrepaySwapper(IPoolManager(Addresses.POOL_MANAGER));
+        fundUSDC(address(router), ROUTER_USDC);
+        fundUSDC(address(caller), ROUTER_USDC);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                           Fuzz                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice USDC in, exact-in: any input up to the largest the fuzz draws is served at the core's quote
+    function test_fuzz_swap_usdcInExactIn(uint256 usdcIn, bool fee) public {
+        bool served = _swapAndCompare(_pick(fee), true, -int256(bound(usdcIn, 1, MAX_USDC_IN)), 0);
+        assertTrue(served, "not vacuous: every exact-in USDC buy in range is served");
+    }
+
+    /// @notice USDC in, exact-out: any FT target up to the largest the fuzz draws is delivered exactly, with the
+    /// unused part of the router's maximum input refunded
+    function test_fuzz_swap_usdcInExactOut(uint256 want, uint256 slack, bool fee) public {
+        bool served = _swapAndCompare(_pick(fee), true, int256(bound(want, 1, MAX_FT_OUT)), slack);
+        assertTrue(served, "not vacuous: every exact-out FT buy in range is served");
+    }
+
+    /// @notice FT in, exact-in: any input up to what the router holds is served at the core's quote or refused with
+    /// the core's own error
+    function test_fuzz_swap_ftInExactIn(uint256 ftIn, bool fee) public {
+        bytes32 cid = _pick(fee);
+        uint256 held = _stockFt(cid);
+        _swapAndCompare(cid, false, -int256(bound(ftIn, 1, held)), 0);
+    }
+
+    /// @notice FT in, exact-out: any USDC target up to the largest the fuzz draws is delivered exactly at the core's
+    /// price or refused with the core's own error
+    function test_fuzz_swap_ftInExactOut(uint256 usdcOut, uint256 slack, bool fee) public {
+        bytes32 cid = _pick(fee);
+        _stockFt(cid);
+        _swapAndCompare(cid, false, int256(bound(usdcOut, 1, MAX_USDC_OUT)), slack);
+    }
+
+    /// @notice A swap's price limit and hook data change nothing, whatever they hold: the hook zeroes the swap amount,
+    /// so v4 never checks the limit, and the hook reads no data
+    function test_fuzz_swap_ignoresThePriceLimitAndTheHookData(
+        uint160 limit,
+        bytes calldata hookData,
+        uint256 size,
+        bool expanding
+    ) public {
+        uint256 held = _stockFt(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        uint256 input = expanding ? bound(size, 1, 100_000e6) : bound(size, 1, held);
+        PrepaySwapper.Swap memory plain = _params(c, expanding, -int256(input), input);
+        PrepaySwapper.Swap memory custom = _params(c, expanding, -int256(input), input);
+        custom.sqrtPriceLimitX96 = limit;
+        custom.hookData = hookData;
+
+        uint256 snap = vm.snapshotState();
+        (uint256 paid, uint256 received) = router.swap(plain);
+        bytes32 books = _books(id);
+        vm.revertToState(snap);
+
+        (uint256 paidCustom, uint256 receivedCustom) = router.swap(custom);
+        assertEq(paidCustom, paid, "the limit and the data change the input");
+        assertEq(receivedCustom, received, "the limit and the data change the output");
+        assertEq(_books(id), books, "the limit and the data change the books");
+        assertGt(paid, 0, "not vacuous: the swap was served");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Edges: 0, 1, dust, max                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice A swap of nothing is refused by the PoolManager before the hook runs, in both directions
+    function test_swap_zeroAmountIsRefusedByThePoolManager() public {
+        _stockFt(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        vm.expectRevert(IPoolManager.SwapAmountCannotBeZero.selector);
+        router.swap(_params(c, true, 0, 0));
+        vm.expectRevert(IPoolManager.SwapAmountCannotBeZero.selector);
+        router.swap(_params(c, false, 0, 0));
+    }
+
+    /// @notice The one amount the core cannot represent is refused with the core's own error, wrapped as v4 wraps a
+    /// reverting hook, in both directions
+    function test_swap_int256MinIsRefusedWithTheCoresError() public {
+        _stockFt(id);
+        DataTypes.Currency memory c = metaVifi.currency(id);
+        bytes memory wrapped = _wrapped(c, abi.encodeWithSelector(Errors.Core__AmountSpecifiedOutOfRange.selector));
+        vm.expectRevert(wrapped);
+        router.swap(_params(c, true, type(int256).min, 1e6));
+        vm.expectRevert(wrapped);
+        router.swap(_params(c, false, type(int256).min, 1e6));
+    }
+
+    /// @notice One raw unit of USDC in is served, with and without a fee: it pays the whole unit, and at a fee it
+    /// delivers no FT
+    function test_swap_oneRawUnitOfUsdcIn() public {
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 cid = _pick(i == 1);
+            assertTrue(_swapAndCompare(cid, true, -1, 0), "served");
+        }
+        uint256 snap = vm.snapshotState();
+        (, uint256 out) = caller.expandIO(idFee, -1, alice);
+        vm.revertToState(snap);
+        assertEq(out, 0, "at a fee one raw unit buys no FT");
+    }
+
+    /// @notice One wei of FT out, exact-out, is delivered exactly
+    function test_swap_oneWeiOfFtOut() public {
+        for (uint256 i = 0; i < 2; i++) {
+            assertTrue(_swapAndCompare(_pick(i == 1), true, 1, 0), "served");
+        }
+    }
+
+    /// @notice FT dust in, exact-in, is served and pays the whole input for no USDC: the unused FT stays in the core
+    function test_swap_ftDustInPaysTheWholeInput() public {
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 cid = _pick(i == 1);
+            _stockFt(cid);
+            assertTrue(_swapAndCompare(cid, false, -1, 0), "one wei served");
+            assertTrue(_swapAndCompare(cid, false, -1e12, 0), "a microtoken served");
+            uint256 snap = vm.snapshotState();
+            (uint256 ftIn, uint256 usdcOut) = caller.contractIO(cid, -1e12, alice);
+            vm.revertToState(snap);
+            assertEq(ftIn, 1e12, "the whole input is charged");
+            assertEq(usdcOut, 0, "and buys nothing");
+        }
+    }
+
+    /// @notice One raw unit of USDC out, exact-out, is delivered exactly
+    function test_swap_oneRawUnitOfUsdcOut() public {
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 cid = _pick(i == 1);
+            _stockFt(cid);
+            assertTrue(_swapAndCompare(cid, false, 1, 0), "served");
+        }
+    }
+
+    /// @notice The largest amounts the fuzz draws are served: a billion dollars in, and a trillion-trillion FT out
+    function test_swap_atTheLargestAmounts() public {
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 cid = _pick(i == 1);
+            assertTrue(_swapAndCompare(cid, true, -int256(MAX_USDC_IN), 0), "the largest exact-in");
+            assertTrue(_swapAndCompare(cid, true, int256(MAX_FT_OUT), 0), "the largest exact-out");
+        }
+    }
+
+    /// @notice A router that settles an exact-out USDC input after the swap draws only on the USDC the PoolManager
+    /// already holds, so a buy dearer than that is refused by the hook's take, while the same buy with its maximum
+    /// settled first is served
+    function test_swap_inputSettledAfterTheSwapNeedsThePoolManagerToHoldIt() public {
+        uint256 want = MAX_FT_OUT;
+        assertGt(
+            _usdcCost(id, want),
+            _usdc(Addresses.POOL_MANAGER),
+            "not vacuous: the buy costs more than the PoolManager holds"
+        );
+
+        try swapper.expand(id, int256(want), address(swapper)) {
+            fail("the buy settled after the swap should be refused");
+        } catch (bytes memory reason) {
+            assertEq(bytes4(reason), CustomRevert.WrappedError.selector, "refused as a hook failure");
+            (address target, bytes4 selector,,) = abi.decode(_arguments(reason), (address, bytes4, bytes, bytes));
+            assertEq(target, address(metaVifi.currency(id).varqKey.hooks), "by the VARQ hook");
+            assertEq(selector, IHooks.beforeSwap.selector, "in its beforeSwap");
+        }
+        assertTrue(_swapAndCompare(id, true, int256(want), 0), "settled first, the same buy is served");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          Helpers                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Buys FT into the direct caller, then splits it evenly with the router, so both can sell the same
+    /// amounts. Returns what each holds
+    function _stockFt(bytes32 cid) internal returns (uint256 held) {
+        caller.expand(cid, -int256(STOCK_USDC), address(caller));
+        IERC20 ft = _ft(cid);
+        uint256 total = ft.balanceOf(address(caller));
+        vm.startPrank(address(caller));
+        ft.transfer(address(router), total / 2);
+        ft.transfer(sink, total - 2 * (total / 2));
+        vm.stopPrank();
+        held = total / 2;
+    }
+
+    /// @dev The USDC a direct exact-out expansion of `want` FT charges, state restored
+    function _usdcCost(bytes32 cid, uint256 want) internal returns (uint256 cost) {
+        uint256 snap = vm.snapshotState();
+        (cost,) = caller.expandIO(cid, int256(want), alice);
+        vm.revertToState(snap);
+    }
+
+    function directSwap(bytes32 cid, bool expanding, int256 amountSpecified) external returns (uint256, uint256) {
+        return expanding ? caller.expandIO(cid, amountSpecified, alice) : caller.contractIO(cid, amountSpecified, alice);
+    }
+
+    function poolSwap(PrepaySwapper.Swap calldata s) external returns (uint256, uint256) {
+        return router.swap(s);
+    }
+
+    function _params(DataTypes.Currency memory c, bool expanding, int256 amountSpecified, uint256 maxIn)
+        internal
+        view
+        returns (PrepaySwapper.Swap memory)
+    {
+        return PrepaySwapper.Swap({
+            key: c.varqKey,
+            tokenIn: expanding ? Addresses.USDC : address(c.ft),
+            tokenOut: expanding ? address(c.ft) : Addresses.USDC,
+            amountSpecified: amountSpecified,
+            maxIn: maxIn,
+            recipient: alice,
+            sqrtPriceLimitX96: 0,
+            hookData: ""
+        });
+    }
+
+    /// @dev v4's wrapping of a hook that reverts in beforeSwap, around the core's own revert data
+    function _wrapped(DataTypes.Currency memory c, bytes memory inner) internal pure returns (bytes memory) {
+        return abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(c.varqKey.hooks),
+            IHooks.beforeSwap.selector,
+            inner,
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
+    }
+
+    /// @dev Everything the swap may have moved that is not the swapper's: the currency's entry, both token supplies,
+    /// the core's and the PoolManager's balances of USDC, FT and RT
+    function _books(bytes32 cid) internal view returns (bytes32) {
+        DataTypes.Currency memory c = metaVifi.currency(cid);
+        address core = address(metaVifi);
+        address pm = Addresses.POOL_MANAGER;
+        return keccak256(
+            abi.encode(
+                c,
+                c.ft.totalSupply(),
+                c.rt.totalSupply(),
+                _usdc(core),
+                c.ft.balanceOf(core),
+                c.rt.balanceOf(core),
+                _usdc(pm),
+                c.ft.balanceOf(pm),
+                c.rt.balanceOf(pm)
+            )
+        );
+    }
+
+    /// @dev Runs one swap directly against the core, state restored, and one through the VARQ pool, and compares
+    /// them. Returns whether the swap was served; a swap both refuse is compared by the core's error alone
+    function _swapAndCompare(bytes32 cid, bool expanding, int256 amountSpecified, uint256 slackSeed)
+        internal
+        returns (bool served)
+    {
+        currentId = cid;
+        DataTypes.Currency memory c = metaVifi.currency(cid);
+        uint256 snap = vm.snapshotState();
+
+        Direct memory d;
+        try this.directSwap(cid, expanding, amountSpecified) returns (uint256 amountIn, uint256 amountOut) {
+            (d.served, d.amountIn, d.amountOut, d.books) = (true, amountIn, amountOut, _books(cid));
+        } catch (bytes memory reason) {
+            d.reason = reason;
+        }
+        vm.revertToState(snap);
+
+        address tokenIn = expanding ? Addresses.USDC : address(c.ft);
+        uint256 maxIn = IERC20(tokenIn).balanceOf(address(router));
+        if (amountSpecified < 0) {
+            maxIn = uint256(-amountSpecified);
+        } else if (d.served) {
+            maxIn = Math.min(maxIn, d.amountIn + (slackSeed % (d.amountIn + 1)));
+        }
+
+        vm.recordLogs();
+        if (d.served) _comparePool(c, expanding, amountSpecified, maxIn, d);
+        else _compareRefusal(c, expanding, amountSpecified, maxIn, d.reason);
+        return d.served;
+    }
+
+    function _comparePool(
+        DataTypes.Currency memory c,
+        bool expanding,
+        int256 amountSpecified,
+        uint256 maxIn,
+        Direct memory d
+    ) internal {
+        IERC20 tokenIn = IERC20(expanding ? Addresses.USDC : address(c.ft));
+        IERC20 tokenOut = IERC20(expanding ? address(c.ft) : Addresses.USDC);
+        uint256 routerBefore = tokenIn.balanceOf(address(router));
+        uint256 outBefore = tokenOut.balanceOf(alice);
+
+        (uint256 paid, uint256 received) = this.poolSwap(_params(c, expanding, amountSpecified, maxIn));
+
+        // The pool serves exactly what the core serves, and the documented exactness holds on the core's side
+        assertEq(paid, d.amountIn, "the swapper pays what the core charges");
+        assertEq(received, d.amountOut, "the swapper receives what the core pays");
+        if (amountSpecified < 0) assertEq(paid, uint256(-amountSpecified), "exact-in spends the whole input");
+        else assertEq(received, uint256(amountSpecified), "exact-out delivers exactly the target");
+        assertEq(tokenOut.balanceOf(alice) - outBefore, received, "the recipient got the output");
+        assertEq(routerBefore - tokenIn.balanceOf(address(router)), paid, "the unused part of the maximum came back");
+
+        // The core's books, the PoolManager's USDC included, are what the direct call left
+        assertEq(_books(currentId), d.books, "the core's books are the direct call's");
+        _assertHookHoldsNothing(c);
+        _assertHookSwap(c, expanding, d);
+    }
+
+    function _compareRefusal(
+        DataTypes.Currency memory c,
+        bool expanding,
+        int256 amountSpecified,
+        uint256 maxIn,
+        bytes memory coreReason
+    ) internal {
+        bytes32 before_ = _books(currentId);
+        try this.poolSwap(_params(c, expanding, amountSpecified, maxIn)) {
+            fail("the pool served a swap the core refuses");
+        } catch (bytes memory reason) {
+            assertEq(reason, _wrapped(c, coreReason), "the pool refuses with the core's own error, wrapped by v4");
+        }
+        assertEq(_books(currentId), before_, "a refused swap moves nothing");
+    }
+
+    /// @dev The hook held nothing in the middle of the swap, and holds no token and no claim after it
+    function _assertHookHoldsNothing(DataTypes.Currency memory c) internal view {
+        PrepaySwapper.Reading memory r = router.reading();
+        assertEq(r.hookDeltaIn, 0, "no open input delta on the hook");
+        assertEq(r.hookDeltaOut, 0, "no open output delta on the hook");
+        assertEq(r.hookBalanceIn, 0, "the hook holds no input token mid-swap");
+        assertEq(r.hookBalanceOut, 0, "the hook holds no output token mid-swap");
+        assertEq(r.synced, address(0), "nothing is left synced");
+
+        address hook = address(c.varqKey.hooks);
+        assertEq(_usdc(hook), 0, "the hook ends with no USDC");
+        assertEq(c.ft.balanceOf(hook), 0, "the hook ends with no FT");
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        assertEq(pm.balanceOf(hook, V4Currency.wrap(Addresses.USDC).toId()), 0, "the hook holds no USDC claim");
+        assertEq(pm.balanceOf(hook, V4Currency.wrap(address(c.ft)).toId()), 0, "the hook holds no FT claim");
+    }
+
+    /// @dev The one `HookSwap` the pool's swap emitted names the router and reports the swap's real amounts, signed by
+    /// leg: positive for the input and negative for the output, ordered by the pool's currencies
+    function _assertHookSwap(DataTypes.Currency memory c, bool expanding, Direct memory d) internal {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        address hook = address(c.varqKey.hooks);
+        uint256 found;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != hook || logs[i].topics.length == 0 || logs[i].topics[0] != HOOK_SWAP_TOPIC) {
+                continue;
+            }
+            found++;
+            assertEq(logs[i].topics[1], PoolId.unwrap(c.varqKey.toId()), "the VARQ pool is named");
+            assertEq(address(uint160(uint256(logs[i].topics[2]))), address(router), "the router is named");
+            (int128 a0, int128 a1, uint128 fee0, uint128 fee1) =
+                abi.decode(logs[i].data, (int128, int128, uint128, uint128));
+            assertEq(fee0 | fee1, 0, "no hook fee");
+            bool inputIs0 = V4Currency.unwrap(c.varqKey.currency0) == (expanding ? Addresses.USDC : address(c.ft));
+            (int128 inLeg, int128 outLeg) = inputIs0 ? (a0, a1) : (a1, a0);
+            assertEq(inLeg, int128(int256(d.amountIn)), "the input leg is the real input, positive");
+            assertEq(outLeg, -int128(int256(d.amountOut)), "the output leg is the real output, negative");
+        }
+        assertEq(found, 1, "exactly one HookSwap from the VARQ hook");
+    }
+
+    /// @dev The revert data's arguments, without its four-byte selector
+    function _arguments(bytes memory revertData) internal pure returns (bytes memory args) {
+        args = new bytes(revertData.length - 4);
+        for (uint256 i = 0; i < args.length; i++) {
+            args[i] = revertData[i + 4];
+        }
     }
 }
