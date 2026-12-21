@@ -14,7 +14,7 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {AycLib, AYC_GAIN_BPS, AYC_GAIN_ELAPSED_CAP, AYC_GAIN_YEAR} from "src/lib/AycLib.sol";
-import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -33,6 +33,8 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
+import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 
 /// @notice Two currencies, up to two more created at run time, three vault holders and a router against the real
 /// core, keeper, vault and Morpho venue. Every action is bounded to what the core accepts. A refusal the design makes
@@ -42,6 +44,11 @@ import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISigna
 contract MoneyFlowHandler is Test {
     using PoolIdLibrary for PoolKey;
     uint256 internal constant MAX_BUY = 30_000e6; // USDC 6 dp
+    /// @dev One expansion in this many buys less than one USDC, down to one raw unit. The seed's high bits pick it, so
+    /// the small seeds the tests and the opening script pass never do
+    uint256 internal constant EXPANSION_DUST_ONE_IN = 4;
+    uint256 internal constant DUST_SHIFT = 128;
+    uint256 internal constant DUST_SEED = (1 << DUST_SHIFT) | 123_456;
     uint256 internal constant MAX_EXACT_OUT = 4_000e6;
     uint256 internal constant MAX_DEPOSIT = 60_000e6;
     uint256 internal constant MAX_HUB_MOVE = 20_000e6;
@@ -66,7 +73,18 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant MAX_LOSS_BPS = 500;
     /// @dev Raw USDC units a call may move the vault's value by through floors and venue rounding, for each live
     /// currency the call can touch
-    uint256 internal constant ROUNDING_UNITS_PER_CURRENCY = 2;
+    uint256 public constant ROUNDING_UNITS_PER_CURRENCY = 2;
+    /// @dev A voluntary close leaves at least this many currencies live, so the run keeps trading
+    uint256 internal constant MIN_LIVE_AFTER_CLOSE = 1;
+    /// @dev One in this many draws of the large-loss action takes the loss
+    uint256 internal constant BIG_LOSS_ONE_IN = 8;
+    /// @dev The seed bit an action reads to draw the second venue
+    uint256 internal constant VENUE_SHIFT = 200;
+    uint256 public constant SECOND_VENUE = 1 << VENUE_SHIFT;
+    /// @dev One in this many large losses first concentrates the float in the venue
+    uint256 internal constant CONCENTRATE_ONE_IN = 2;
+    /// @dev Deployments of a concentration: enough to move the float of a run into the venue at the per-call cap
+    uint256 internal constant CONCENTRATE_STEPS = 30;
     /// @dev The most currencies a run holds: the fixture's and the ones it creates
     uint256 internal constant MAX_CURRENCIES = CURRENCY_COUNT + GENESIS_CAP;
     /// @dev A run-time genesis draws its provision from this range, USDC 6 dp, and from no more than the float
@@ -106,6 +124,9 @@ contract MoneyFlowHandler is Test {
     VifiUSDC internal immutable i_vault;
     VifiKeeper internal immutable i_keeper;
     ERC4626Adapter internal immutable i_adapter;
+    /// @dev The second listed venue: a distinct adapter over the same Morpho vault, so each venue keeps its own
+    /// position, watermark and clock. Zero until the test sets it
+    ERC4626Adapter public second;
     TestSwapper internal immutable i_router;
     ViFiLens internal immutable i_lens;
     address internal immutable i_gate;
@@ -127,6 +148,14 @@ contract MoneyFlowHandler is Test {
     bytes public firstRevertData;
     /// @dev The most the booked dollars exceeded the held ones right after a mark
     uint256 public maxUnbackedAfterMark;
+    /// @dev The loss the core reported standing past the vault's books at the last mark, USDC 6 dp: the larger of what
+    /// its raise could not place and the shortfall it reported. A level, not a flow, so it is replaced at every mark
+    /// and not added up
+    uint256 public shortfallLevel;
+    /// @dev The part of a loss the last mark left unbooked, USDC 6 dp, which the next mark may book
+    uint256 public carriedLoss;
+    /// @dev What the last mark's raise reported it could not place, USDC 6 dp
+    uint256 public lastUnmet;
     /// @dev The most venue gain a mark left unrecognized although the venue's rate allowance covered it, USDC 6 dp: the
     /// smaller of the venue's value above its watermark and its allowance, less what the mark booked. A leak from the
     /// float lowers the room a mark has to credit a gain, so it shows here and not in the books
@@ -147,6 +176,17 @@ contract MoneyFlowHandler is Test {
     uint256 public firstBreachFall; // WAD of USDC
     uint256 public firstBreachAllowed; // WAD of USDC
     uint256 public maxFallUnits; // the largest fall past fees and losses, raw USDC units
+    /// @dev Pauses and lifts that moved a book or the vault's price, and claims on a closed currency that paid out
+    /// other than the claim at the locked rate
+    uint256 public pauseBreaches;
+    uint256 public claimBreaches;
+    /// @dev Voluntary closes across which the spot NAV fell by more than rounding
+    uint256 public closeBreaches;
+    /// @dev The most the spot NAV rose across a voluntary close, USDC 6 dp
+    uint256 public maxCloseGain;
+    /// @dev The least escrow left over the holders' claim at the supply ratio, over every live currency after every
+    /// call, USDC 6 dp. Starts at the maximum, which no state reaches
+    int256 public minEscrowSlack = type(int256).max;
     /// @dev Expansions the price rule leaves out because the oracle rate stood above the protocol rate
     uint256 public repricedExpansions;
     /// @dev Expansions whose fee books did not rise by the fee, and whose headroom fell by more than the subsidy bound
@@ -190,6 +230,11 @@ contract MoneyFlowHandler is Test {
         deal(Addresses.USDC, address(router), ROUTER_USDC, true);
     }
 
+    /// @dev Lists the second venue the actions may draw. Set once, before the opening script
+    function setSecond(ERC4626Adapter venue) external {
+        second = venue;
+    }
+
     /// @dev Hands the handler what a genesis needs. Set once, before the opening script
     function setGenesisKit(GenesisKit memory genesisKit) external {
         kit = genesisKit;
@@ -222,8 +267,50 @@ contract MoneyFlowHandler is Test {
         return ids.length;
     }
 
+    /// @dev The first live currency from the drawn position on, in creation order, or zero when every one is closed.
+    /// A closed currency takes no further action but a claim
     function _id(uint256 which) internal view returns (bytes32) {
-        return ids[which % ids.length];
+        uint256 n = ids.length;
+        for (uint256 k = 0; k < n; k++) {
+            bytes32 id = ids[(which % n + k) % n];
+            if (!i_metaVifi.currency(id).terminated) return id;
+        }
+        return bytes32(0);
+    }
+
+    /// @dev The first closed currency from the drawn position on, or zero when none is closed
+    function _closedId(uint256 which) internal view returns (bytes32) {
+        uint256 n = ids.length;
+        for (uint256 k = 0; k < n; k++) {
+            bytes32 id = ids[(which % n + k) % n];
+            if (i_metaVifi.currency(id).terminated) return id;
+        }
+        return bytes32(0);
+    }
+
+    /// @dev How many currencies are still live
+    function liveCount() public view returns (uint256 n) {
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (!i_metaVifi.currency(ids[i]).terminated) n++;
+        }
+    }
+
+    /// @dev The currencies still live
+    function liveList() public view returns (bytes32[] memory live) {
+        live = new bytes32[](liveCount());
+        uint256 n;
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (!i_metaVifi.currency(ids[i]).terminated) live[n++] = ids[i];
+        }
+    }
+
+    /// @dev The currencies closed so far
+    function closedList() public view returns (bytes32[] memory closed) {
+        closed = new bytes32[](ids.length - liveCount());
+        uint256 n;
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (i_metaVifi.currency(ids[i]).terminated) closed[n++] = ids[i];
+        }
     }
 
     /// @dev The fiat tokens of a currency that the holders outside the core and its vpAMM position hold, WAD: the
@@ -232,6 +319,18 @@ contract MoneyFlowHandler is Test {
     /// @dev The hook's claim also holds any fiat leg an exit could not pay because the token refused it. That fiat is
     /// still circulating, held for its owner until a claim pays it, so it is counted once, through the claim, and is
     /// not subtracted
+    /// @dev The escrow of a live currency less what a close at its supply ratio would owe the holders: the fiat outside
+    /// the pool and the parked book, at the ratio of fiat supply to redemption supply, rounded up. Signed, USDC 6 dp
+    function escrowSlack(bytes32 id) public view returns (int256) {
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
+        (, uint256 poolFiat) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        uint256 fiatSupply = c.ft.totalSupply();
+        uint256 holdersFiat = fiatSupply - poolFiat - c.zF;
+        uint256 ratio = Math.mulDiv(fiatSupply, 1e18, c.rt.totalSupply());
+        uint256 claim = Math.mulDiv(holdersFiat, 1e6, ratio, Math.Rounding.Ceil);
+        return int256(c.sU) - int256(claim);
+    }
+
     function census(bytes32 id) external view returns (uint256 total) {
         DataTypes.Currency memory c = i_metaVifi.currency(id);
         address hook = address(c.ssammKey.hooks);
@@ -254,10 +353,20 @@ contract MoneyFlowHandler is Test {
     /// vault prices a claim that large to at least one raw unit, so a refusal for no assets means the core paid
     /// nothing on a priced claim
     function _isDesigned(bytes4 action, bytes4 s, uint256 size) internal view returns (bool) {
+        if (_isPauseRefusal(s) && _pauseActive()) return true;
+        if (action == this.claimFiat.selector) {
+            return (dirty || shortfallLevel != 0) && s == Errors.Core__ForcedRealizationRequired.selector;
+        }
         if (action == this.deployHubToHeadroom.selector) return s == Errors.Core__DefendCapExceeded.selector;
         if (action == this.convertExcessHeadroom.selector) return s == Errors.Core__HeadroomWithinCap.selector;
-        if (action == this.deployIdle.selector) return s == Errors.Core__FrictionExceedsFloat.selector;
-        if (action == this.deposit.selector) return dirty && s == Errors.Vault__LossNotMarked.selector;
+        if (action == this.deployIdle.selector) {
+            return s == Errors.Core__FrictionExceedsFloat.selector || s == Errors.AYC__ExposureCapExceeded.selector;
+        }
+        if (action == this.deposit.selector) {
+            // A vault whose holders' equity a loss has taken to zero has no price to deposit at
+            return (dirty && s == Errors.Vault__LossNotMarked.selector)
+                || (s == Errors.Vault__PriceUndefined.selector && i_vault.liveNav() == 0);
+        }
         if (action == this.fulfillEpoch.selector) {
             return s == Errors.Vault__AlreadyFulfilled.selector || (dirty && s == Errors.Vault__LossNotMarked.selector);
         }
@@ -283,7 +392,35 @@ contract MoneyFlowHandler is Test {
         _refusal(action, reason, 0);
     }
 
+    /// @dev A refusal the pause makes: the core's, the vault's and the ssAMM's own
+    function _isPauseRefusal(bytes4 s) internal pure returns (bool) {
+        return s == Errors.Core__ProtocolPaused.selector || s == Errors.Core__CurrencyPaused.selector
+            || s == Errors.Vault__ProtocolPaused.selector || s == Errors.ssAMM__ProtocolPaused.selector
+            || s == Errors.ssAMM__CurrencyPaused.selector;
+    }
+
+    /// @dev Whether the Guardian's pause stands on the protocol or on any currency now
+    function _pauseActive() internal view returns (bool) {
+        uint256 now_ = vm.getBlockTimestamp();
+        if (now_ < i_metaVifi.pausedUntil()) return true;
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (now_ < i_metaVifi.pausedUntilOf(ids[i])) return true;
+        }
+        return false;
+    }
+
+    /// @dev The error a hook raised, out of the PoolManager's wrapper around it
+    function _unwrapped(bytes memory reason) internal pure returns (bytes memory inner) {
+        if (reason.length < 4 || bytes4(reason) != CustomRevert.WrappedError.selector) return reason;
+        bytes memory body = new bytes(reason.length - 4);
+        for (uint256 i = 0; i < body.length; i++) {
+            body[i] = reason[i + 4];
+        }
+        (,, inner,) = abi.decode(body, (address, bytes4, bytes, bytes));
+    }
+
     function _refusal(bytes4 action, bytes memory reason, uint256 size) internal {
+        reason = _unwrapped(reason);
         bytes4 s = reason.length >= 4 ? bytes4(reason) : bytes4(0);
         if (_isDesigned(action, s, size)) {
             refused[action]++;
@@ -300,6 +437,10 @@ contract MoneyFlowHandler is Test {
     function _observe() internal {
         for (uint256 i = 0; i < ids.length; i++) {
             DataTypes.Currency memory c = i_metaVifi.currency(ids[i]);
+            if (!c.terminated) {
+                int256 slack = escrowSlack(ids[i]);
+                if (slack < minEscrowSlack) minEscrowSlack = slack;
+            }
             uint256 supply = c.rt.totalSupply();
             uint256 escrow = c.sU * USDC_TO_WAD;
             if (supply > escrow && supply - escrow > maxCanonGap) maxCanonGap = supply - escrow;
@@ -324,6 +465,7 @@ contract MoneyFlowHandler is Test {
 
     function _headroom(bytes32 id) internal view returns (uint256) {
         DataTypes.Currency memory c = i_metaVifi.currency(id);
+        if (c.terminated) return 0;
         return c.sU - c.rt.totalSupply() / USDC_TO_WAD;
     }
 
@@ -473,7 +615,9 @@ contract MoneyFlowHandler is Test {
     function expansion(uint256 seed, uint256 which, bool exactOut) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
-        uint256 usd = bound(seed, 1e6, MAX_BUY);
+        if (id == bytes32(0)) return;
+        uint256 usd =
+            (seed >> DUST_SHIFT) % EXPANSION_DUST_ONE_IN == 1 ? bound(seed, 1, 1e6 - 1) : bound(seed, 1e6, MAX_BUY);
         Trade memory t = beginTrade(id);
         if (exactOut) {
             // The fiat the dollars would buy at the street price, WAD
@@ -579,6 +723,7 @@ contract MoneyFlowHandler is Test {
     function contraction(uint256 seed, uint256 which, bool exactOut) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         DataTypes.Currency memory c0 = i_metaVifi.currency(id);
         uint256 fiat = Math.mulDiv(c0.ft.balanceOf(address(i_router)), bound(seed, 1, 100), 100);
         if (fiat == 0) return;
@@ -668,6 +813,7 @@ contract MoneyFlowHandler is Test {
     function pushToHub(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         uint256 room = i_metaVifi.deployableFloat();
         if (i_metaVifi.otc(id).pRev != 0) {
             uint256 hub = i_metaVifi.currency(id).hU;
@@ -687,6 +833,7 @@ contract MoneyFlowHandler is Test {
     function pullFromHub(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         uint256 hub = i_metaVifi.currency(id).hU;
         if (hub == 0) return;
         try i_metaVifi.pullFromHub(id, bound(seed, 1, hub)) {
@@ -701,6 +848,7 @@ contract MoneyFlowHandler is Test {
     function deployHubToHeadroom(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         uint256 hub = i_metaVifi.currency(id).hU;
         if (hub == 0) return;
         try i_metaVifi.deployHubToHeadroom(id, bound(seed, 1, hub)) {
@@ -714,7 +862,9 @@ contract MoneyFlowHandler is Test {
     /// @dev Moves the escrow above the reserve cap back to the hub. Anyone may call it
     function convertExcessHeadroom(uint256 which) external {
         Snap memory s = snapshot();
-        try i_metaVifi.convertExcessHeadroom(_id(which)) {
+        bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
+        try i_metaVifi.convertExcessHeadroom(id) {
             landed[this.convertExcessHeadroom.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.convertExcessHeadroom.selector, reason);
@@ -722,14 +872,40 @@ contract MoneyFlowHandler is Test {
         settle(this.convertExcessHeadroom.selector, s, 0, 0, 0);
     }
 
-    /// @dev Deploys idle USDC to the venue, leaving the buffer floor idle
+    /// @dev The venue a seed draws: the second one when the seed's venue bit is set and one is listed
+    function _venue(uint256 seed) internal view returns (ERC4626Adapter) {
+        return address(second) != address(0) && (seed >> VENUE_SHIFT) % 2 == 1 ? second : i_adapter;
+    }
+
+    /// @dev Sum of the dollars the core has marked across the listed venues
+    function _marked() internal view returns (uint256 total) {
+        total = i_metaVifi.aycMarked(address(i_adapter));
+        if (address(second) != address(0)) total += i_metaVifi.aycMarked(address(second));
+    }
+
+    /// @dev The gain one mark may book for one venue now: what it holds past its watermark, up to its allowance
+    function _bookable(ERC4626Adapter venue) internal view returns (uint256) {
+        uint256 live = venue.valuationInUSDC();
+        uint256 mark_ = i_metaVifi.aycMarked(address(venue));
+        return live > mark_ ? Math.min(live - mark_, _allowance(venue)) : 0;
+    }
+
+    /// @dev What a venue's watermark stands above its value: a loss an earlier mark set against unrecognized gain
+    /// and left unbooked. A gain on another venue cannot be credited past it
+    function _overhang(ERC4626Adapter venue) internal view returns (uint256) {
+        uint256 live = venue.valuationInUSDC();
+        uint256 mark_ = i_metaVifi.aycMarked(address(venue));
+        return mark_ > live ? mark_ - live : 0;
+    }
+
+    /// @dev Deploys idle USDC to a venue, leaving the buffer floor idle
     function deployIdle(uint256 seed) external {
         Snap memory s = snapshot();
         uint256 idle = IERC20(Addresses.USDC).balanceOf(address(i_metaVifi));
         uint256 floor_ = i_metaVifi.navL() / BUFFER_FLOOR_DIVISOR;
         if (idle <= floor_) return;
-        uint256 amount = bound(seed, 1, Math.min(idle - floor_, MAX_HUB_MOVE));
-        try i_metaVifi.deployIdle(address(i_adapter), amount) {
+        uint256 amount = bound(seed % SECOND_VENUE, 1, Math.min(idle - floor_, MAX_HUB_MOVE));
+        try i_metaVifi.deployIdle(address(_venue(seed)), amount) {
             landed[this.deployIdle.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.deployIdle.selector, reason);
@@ -745,10 +921,10 @@ contract MoneyFlowHandler is Test {
     /// @dev The venue gains and a mark books it
     function gainAndMark(uint256 seed) external {
         Snap memory s = snapshot();
-        uint256 amount = bound(seed, MIN_LOSS, MAX_GAIN);
+        uint256 amount = bound(seed % SECOND_VENUE, MIN_LOSS, MAX_GAIN);
         deal(Addresses.USDC, address(this), amount);
         IERC20(Addresses.USDC).approve(address(MORPHO), amount);
-        MORPHO.deposit(amount, address(i_adapter));
+        MORPHO.deposit(amount, address(_venue(seed)));
         _mark(this.gainAndMark.selector, s);
     }
 
@@ -770,13 +946,21 @@ contract MoneyFlowHandler is Test {
     /// @dev Moves a share of the venue's Morpho position to a dead address, so its value falls with no ledger write.
     /// Returns whether the venue lost anything
     function _venueLoss(uint256 seed) internal returns (bool) {
-        uint256 valuation = i_adapter.valuationInUSDC();
+        ERC4626Adapter venue = _venue(seed);
+        uint256 valuation = venue.valuationInUSDC();
         if (valuation < MIN_LOSS) return false;
-        uint256 loss = bound(seed, MIN_LOSS, Math.min(valuation, valuation * MAX_LOSS_BPS / BPS + MIN_LOSS));
-        uint256 shares = Math.min(MORPHO.convertToShares(loss), IERC20(address(MORPHO)).balanceOf(address(i_adapter)));
-        vm.prank(address(i_adapter));
+        uint256 loss =
+            bound(seed % SECOND_VENUE, MIN_LOSS, Math.min(valuation, valuation * MAX_LOSS_BPS / BPS + MIN_LOSS));
+        return _venueLossOf(venue, loss, valuation);
+    }
+
+    /// @dev Moves `loss` of the venue's value to a dead address, from a valuation read just before. Returns whether the
+    /// venue lost anything
+    function _venueLossOf(ERC4626Adapter venue, uint256 loss, uint256 valuation) internal returns (bool) {
+        uint256 shares = Math.min(MORPHO.convertToShares(loss), IERC20(address(MORPHO)).balanceOf(address(venue)));
+        vm.prank(address(venue));
         IERC20(address(MORPHO)).transfer(address(0xdead), shares);
-        uint256 lost = valuation - i_adapter.valuationInUSDC();
+        uint256 lost = valuation - venue.valuationInUSDC();
         if (lost == 0) return false;
         pendingLoss += lost;
         dirty = true;
@@ -786,30 +970,74 @@ contract MoneyFlowHandler is Test {
     /// @dev The gain one mark may book for the venue now: its base, the larger of the watermark and the adapter's
     /// principal, at the listed rate for the time since the venue's clock, counted up to the cap. The clock is read
     /// from the core's storage
-    function _allowance() internal view returns (uint256) {
-        bytes32 slot = keccak256(abi.encode(address(i_adapter), uint256(AycLib.AYC_STORAGE_LOCATION) + 1));
+    function _allowance(ERC4626Adapter venue) internal view returns (uint256) {
+        bytes32 slot = keccak256(abi.encode(address(venue), uint256(AycLib.AYC_STORAGE_LOCATION) + 1));
         uint256 elapsed =
             Math.min(vm.getBlockTimestamp() - uint256(vm.load(address(i_metaVifi), slot)), AYC_GAIN_ELAPSED_CAP);
-        uint256 base = Math.max(i_metaVifi.aycMarked(address(i_adapter)), i_adapter.principal());
+        uint256 base = Math.max(i_metaVifi.aycMarked(address(venue)), venue.principal());
         return Math.mulDiv(base, TEST_GAIN_RATE_BPS * elapsed, AYC_GAIN_BPS * AYC_GAIN_YEAR);
     }
 
+    /// @dev Right after a mark the booked dollars are held, but for the loss the core itself reports as standing past
+    /// the vault's books. Replaces the level with what this mark's logs report
+    function _checkBackedAfterMark() internal {
+        uint256 level;
+        uint256 unmetSeen;
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(i_metaVifi) || logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] == IRealizer.ShortfallUnbooked.selector) {
+                level = Math.max(level, abi.decode(logs[i].data, (uint256)));
+            } else if (logs[i].topics[0] == IRealizer.Realized.selector) {
+                (,, uint256 unmet) = abi.decode(logs[i].data, (uint256, uint256, uint256));
+                unmetSeen = unmet;
+                level = Math.max(level, unmet);
+            }
+        }
+        shortfallLevel = level;
+        lastUnmet = unmetSeen;
+        uint256 gap = unbacked();
+        // A loss inside the vault's claim that the mark left unbooked stays until a later mark books it, and the vault
+        // refuses to price until then
+        carriedLoss = gap;
+        (,, bool lossMarked) = i_metaVifi.vaultLiquidity();
+        dirty = !lossMarked;
+        uint256 excess = gap > level ? gap - level : 0;
+        // The vault's own float stands first in line for a loss, so the books of every other holder of the venue's
+        // dollars are held but for the part the raise reports it could not place
+        uint256 books = booked();
+        uint256 others = books > i_metaVifi.aU() ? books - i_metaVifi.aU() : 0;
+        uint256 othersGap = others > held() ? others - held() : 0;
+        uint256 othersExcess = othersGap > unmetSeen ? othersGap - unmetSeen : 0;
+        excess = Math.max(excess, othersExcess);
+        if (excess > maxUnbackedAfterMark) maxUnbackedAfterMark = excess;
+    }
+
     function _mark(bytes4 action, Snap memory s) internal {
-        uint256 loss = pendingLoss;
-        uint256 markedBefore = i_metaVifi.aycMarked(address(i_adapter));
-        uint256 liveBefore = i_adapter.valuationInUSDC();
-        uint256 bookable = liveBefore > markedBefore ? Math.min(liveBefore - markedBefore, _allowance()) : 0;
+        uint256 loss = pendingLoss + carriedLoss;
+        uint256 markedBefore = _marked();
+        uint256 bookable = _bookable(i_adapter);
+        uint256 overhang = _overhang(i_adapter);
+        if (address(second) != address(0)) {
+            bookable += _bookable(second);
+            overhang += _overhang(second);
+        }
+        vm.recordLogs();
         try i_keeper.markYield() returns (uint256 y) {
             landed[action]++;
             yieldMarked += y;
             dirty = false;
             pendingLoss = 0;
-            uint256 gap = unbacked();
-            if (gap > maxUnbackedAfterMark) maxUnbackedAfterMark = gap;
-            uint256 marked = i_metaVifi.aycMarked(address(i_adapter));
+            _checkBackedAfterMark();
+            uint256 marked = _marked();
             uint256 advanced = marked > markedBefore ? marked - markedBefore : 0;
-            if (bookable > advanced && bookable - advanced > maxUnrecognizedAfterMark) {
-                maxUnrecognizedAfterMark = bookable - advanced;
+            // A gain is credited to the live currencies, up to the room between what is held and what is booked, so a
+            // mark with a loss to place, a loss left over or no live currency leaves it unrecognized by design
+            bool gainCreditable = loss == 0 && shortfallLevel == 0 && liveCount() != 0;
+            // The gain the books can take is also held back by any venue still below its watermark
+            uint256 accounted = advanced + overhang;
+            if (gainCreditable && bookable > accounted && bookable - accounted > maxUnrecognizedAfterMark) {
+                maxUnrecognizedAfterMark = bookable - accounted;
             }
             settle(action, s, 0, loss, 0);
         } catch (bytes memory reason) {
@@ -860,7 +1088,11 @@ contract MoneyFlowHandler is Test {
     /// @dev Waits for the settlement epoch to become eligible and prices it
     function fulfillEpoch() external {
         Snap memory s = snapshot();
-        i_vault.rollOpenEpoch();
+        try i_vault.rollOpenEpoch() {}
+        catch (bytes memory reason) {
+            _refusal(this.fulfillEpoch.selector, reason);
+            return;
+        }
         uint64 epoch = i_vault.settlementEpochIndex();
         (, uint64 eligible,,,,) = i_vault.epochAt(epoch);
         if (vm.getBlockTimestamp() < eligible) vm.warp(eligible);
@@ -924,6 +1156,7 @@ contract MoneyFlowHandler is Test {
     /// @dev The Allocator pulls dollars from a hub into the vpAMM, with the price band at the live price
     function addDepth(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         DataTypes.Currency memory c = i_metaVifi.currency(id);
         uint256 top = c.hU;
         if (i_metaVifi.otc(id).pFwd != 0) top = Math.min(top, _depthRoom(c, id));
@@ -943,6 +1176,7 @@ contract MoneyFlowHandler is Test {
     /// posted the amount stays inside the hub's room under the desk's capacity
     function removeDepth(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         DataTypes.Currency memory c = i_metaVifi.currency(id);
         uint256 top = c.xR / 10;
         if (i_metaVifi.otc(id).pRev != 0) {
@@ -994,6 +1228,7 @@ contract MoneyFlowHandler is Test {
     /// the rate is stale or pending, is left out
     function post(uint256 seedF, uint256 seedR, uint256 which) external {
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         DataTypes.Currency memory c = i_metaVifi.currency(id);
         if (c.rateSource.isStale(id) || c.rateSource.isPending(id)) return;
         Snap memory s = snapshot();
@@ -1041,7 +1276,9 @@ contract MoneyFlowHandler is Test {
     /// not allow one. It counts as landed when the desk filled
     function reverseCycle(uint256 seed, uint256 which) external {
         uint256 fillsBefore = deskReverseFills;
-        DataTypes.Currency memory c = i_metaVifi.currency(_id(which));
+        bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
         uint256 cap = _maxCapacity(c);
         if (c.hU > cap) this.pullFromHub(c.hU - cap, which);
         this.print(MAX_PRINT_BPS, which, true);
@@ -1059,6 +1296,7 @@ contract MoneyFlowHandler is Test {
     /// when none does
     function setFloor(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         uint256 low = _minFloor(i_metaVifi.currency(id));
         if (low > MAX_OTC_FLOOR) return;
         Snap memory s = snapshot();
@@ -1085,6 +1323,7 @@ contract MoneyFlowHandler is Test {
     function guarantorAdd(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         DataTypes.Currency memory c = i_metaVifi.currency(id);
         (uint256 r0, uint256 r1) = _hook(id).reserves();
         bool ftIs0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
@@ -1119,6 +1358,7 @@ contract MoneyFlowHandler is Test {
     function guarantorRequest(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         address actor = guarantors[seed % GUARANTOR_COUNT];
         ssAMMHook h = _hook(id);
         uint256 active = h.shares(actor);
@@ -1136,6 +1376,7 @@ contract MoneyFlowHandler is Test {
     /// @dev A Guarantor waits out the cooldown and takes its pending shares' part of both reserves
     function guarantorRemove(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         address actor = guarantors[seed % GUARANTOR_COUNT];
         ssAMMHook h = _hook(id);
         uint256 pending = h.pendingShares(actor);
@@ -1157,6 +1398,7 @@ contract MoneyFlowHandler is Test {
     function donate(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         DataTypes.Currency memory c = i_metaVifi.currency(id);
         uint256 amount = Math.mulDiv(c.ft.balanceOf(address(i_router)), bound(seed, 1, 500), BPS);
         if (amount == 0) return;
@@ -1174,6 +1416,7 @@ contract MoneyFlowHandler is Test {
     function sweep(uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         uint256 zF0 = i_metaVifi.currency(id).zF;
         try i_keeper.sweepssAMM(id) returns (uint256 ftToZF, uint256) {
             landed[this.sweep.selector]++;
@@ -1189,6 +1432,7 @@ contract MoneyFlowHandler is Test {
     function claimRent(uint256 seed, uint256 which) external {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         address holder = seed % 3 == 0 ? i_metaVifi.currency(id).issuer : guarantors[seed % GUARANTOR_COUNT];
         try i_metaVifi.claimRent(id, holder) {
             landed[this.claimRent.selector]++;
@@ -1207,6 +1451,7 @@ contract MoneyFlowHandler is Test {
         Snap memory s = snapshot();
         uint256 b = bound(seed, 0, MAX_PRINT_BPS);
         bytes32 id = _id(which);
+        if (id == bytes32(0)) return;
         uint256 rate = Math.mulDiv(startRate[id], down ? BPS - b : BPS + b, BPS);
         vm.mockCall(i_gate, abi.encodeCall(IRateSource.rate, (id)), abi.encode(rate));
         landed[this.print.selector]++;
@@ -1221,10 +1466,139 @@ contract MoneyFlowHandler is Test {
         settle(this.warp.selector, s, 0, 0, 0);
     }
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Pause, termination, a large loss           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The Guardian pauses the protocol or one currency for a bounded time, or lifts the pause early. A pause
+    /// moves no book and no price
+    function guardianPause(uint256 seed, uint256 which) external {
+        Snap memory s = snapshot();
+        uint256 mU0 = booked();
+        bool isGlobal = seed % 3 == 0;
+        uint256 duration = seed % 4 == 0 ? 0 : bound(seed >> 8, 1, i_metaVifi.pauseMax());
+        bytes32 id = isGlobal ? bytes32(0) : ids[which % ids.length];
+        try i_metaVifi.pause(isGlobal, id, duration) {
+            landed[this.guardianPause.selector]++;
+        } catch (bytes memory reason) {
+            _refusal(this.guardianPause.selector, reason);
+        }
+        if (booked() != mU0 || i_vault.sharePrice() != s.price) pauseBreaches++;
+        settle(this.guardianPause.selector, s, 0, 0, 0);
+    }
+
+    /// @dev The Guardian co-signs and the Curator declares the closing of a live currency, while another stays live.
+    /// The handler marks the venue first, through its own mark path, so the venue's gain and any loss are booked
+    /// before the close and the close alone is measured: `navL` does not fall across it, and the vault's price may
+    /// fall by no more than the gap between `nav()` and `navL` before it, the equity at exit value that a closed
+    /// currency no longer adds. A loss a refused mark leaves unbooked is booked by the close and lowers `navL` by it
+    function terminateCurrency(uint256 which) external {
+        if (liveCount() < MIN_LIVE_AFTER_CLOSE + 1) return;
+        this.mark();
+        Snap memory s = snapshot();
+        bytes32 id = _id(which);
+        uint256 navL0 = i_metaVifi.navL();
+        uint256 navUsdc0 = s.nav / USDC_TO_WAD;
+        uint256 exitGap = navUsdc0 > navL0 ? navUsdc0 - navL0 : 0;
+        uint256 loss = pendingLoss + carriedLoss;
+        uint256 markedBefore = _marked();
+        i_metaVifi.cosignTermination(id);
+        vm.recordLogs();
+        try i_keeper.declareTermination(id) {
+            landed[this.terminateCurrency.selector]++;
+            if (_marked() < markedBefore) {
+                dirty = false;
+                pendingLoss = 0;
+                _checkBackedAfterMark();
+            } else {
+                loss = 0;
+            }
+            uint256 navL1 = i_metaVifi.navL();
+            if (navL1 > navL0 && navL1 - navL0 > maxCloseGain) maxCloseGain = navL1 - navL0;
+            if (navL1 + loss + ROUNDING_UNITS_PER_CURRENCY * ids.length < navL0) closeBreaches++;
+        } catch (bytes memory reason) {
+            loss = 0;
+            _refusal(this.terminateCurrency.selector, reason);
+        }
+        settle(this.terminateCurrency.selector, s, exitGap, loss, 0);
+    }
+
+    /// @dev The router burns fiat of a closed currency for USDC at the locked rate. The claim pays what the locked rate
+    /// owes, less the share of the escrow a loss has cut, and the escrow falls by the whole claim
+    function claimFiat(uint256 seed, uint256 which) external {
+        bytes32 id = _closedId(which);
+        if (id == bytes32(0)) return;
+        Snap memory s = snapshot();
+        DataTypes.Currency memory c0 = i_metaVifi.currency(id);
+        uint256 balance = c0.ft.balanceOf(address(i_router));
+        if (balance == 0) return;
+        uint256 fiat = seed % 3 == 0 ? balance : bound(seed >> 8, 1, balance);
+        uint256 usdc0 = IERC20(Addresses.USDC).balanceOf(address(i_router));
+        vm.prank(address(i_router));
+        try i_metaVifi.claimFiat(id, fiat) returns (uint256 usdcOut) {
+            landed[this.claimFiat.selector]++;
+            DataTypes.Currency memory c1 = i_metaVifi.currency(id);
+            uint256 owed = c0.sU + c0.sLossU;
+            uint256 claim = Math.mulDiv(fiat, 1e18, c0.lockedD) / USDC_TO_WAD;
+            bool paidRight = usdcOut == (owed == 0 ? 0 : Math.mulDiv(claim, c0.sU, owed));
+            bool receivedRight = IERC20(Addresses.USDC).balanceOf(address(i_router)) == usdc0 + usdcOut;
+            bool escrowRight = c1.sU + c1.sLossU + claim == owed && c0.sU - c1.sU == usdcOut;
+            if (!paidRight || !receivedRight || !escrowRight) claimBreaches++;
+        } catch (bytes memory reason) {
+            _refusal(this.claimFiat.selector, reason);
+        }
+        settle(this.claimFiat.selector, s, 0, 0, 0);
+    }
+
+    /// @dev A rare large venue loss that a mark books: past what the float and hubs absorb, so the raise reaches the
+    /// Guarantors and may close currencies. The check is that the books stay backed right after the mark
+    function bigLossAndMark(uint256 seed) external {
+        if (seed % BIG_LOSS_ONE_IN != 0) return;
+        if ((seed / BIG_LOSS_ONE_IN) % CONCENTRATE_ONE_IN == 0) _concentrate();
+        Snap memory s = snapshot();
+        uint256 valuation = i_adapter.valuationInUSDC();
+        if (valuation < MIN_LOSS) return;
+        uint256 floor_ = valuation * MAX_LOSS_BPS / BPS + MIN_LOSS;
+        uint256 loss = bound(seed / (BIG_LOSS_ONE_IN * CONCENTRATE_ONE_IN), floor_, Math.max(floor_, valuation));
+        if (!_venueLossOf(i_adapter, loss, valuation)) return;
+        _mark(this.bigLossAndMark.selector, s);
+    }
+
+    /// @dev The Allocator moves every live hub back to the float and deploys all idle USDC but the buffer floor to the
+    /// venue, so the venue holds the most the core lets it and a loss can pass the vault's books
+    function _concentrate() internal {
+        bytes32[] memory live = liveList();
+        for (uint256 i = 0; i < live.length; i++) {
+            uint256 hub = i_metaVifi.currency(live[i]).hU;
+            if (hub != 0) this.pullFromHub(hub, i);
+        }
+        for (uint256 k = 0; k < CONCENTRATE_STEPS; k++) {
+            this.deployIdle(MAX_HUB_MOVE);
+        }
+    }
+
+    /// @dev The venue loses `loss` of its value and a mark books it. Not a campaign selector
+    function loseAndMarkAmount(uint256 loss) external {
+        Snap memory s = snapshot();
+        if (!_venueLossOf(i_adapter, loss, i_adapter.valuationInUSDC())) return;
+        _mark(this.bigLossAndMark.selector, s);
+    }
+
+    /// @dev The venue loses `bps` of its value and a mark books it. Not a campaign selector: the tests drive it with the
+    /// size they need
+    function loseAndMarkBps(uint256 bps) external {
+        Snap memory s = snapshot();
+        uint256 valuation = i_adapter.valuationInUSDC();
+        if (!_venueLossOf(i_adapter, Math.mulDiv(valuation, bps, BPS), valuation)) return;
+        _mark(this.bigLossAndMark.selector, s);
+    }
+
     /// @dev A fixed opening script that drives every action once, so a run never lacks one whatever it draws
     function prelude() external {
         this.expansion(MAX_BUY, 0, false);
         this.expansion(10_000e6, 1, true);
+        this.expansion(DUST_SEED, 0, false);
+        this.expansion(DUST_SEED, 1, true);
         this.contraction(50, 0, false);
         this.contraction(30, 1, true);
         this.pushToHub(5_000e6, 0);
@@ -1232,6 +1606,7 @@ contract MoneyFlowHandler is Test {
         this.deployHubToHeadroom(2_000e6, 1);
         this.convertExcessHeadroom(0);
         this.deployIdle(5_000e6);
+        this.deployIdle(SECOND_VENUE | 1_000e6);
         this.print(100, 0, true);
         this.deposit(20_000e6, 1);
         this.requestRedeem(10, 0);
@@ -1239,8 +1614,11 @@ contract MoneyFlowHandler is Test {
         this.loseOnly(100e6);
         this.mark();
         this.warp(AYC_GAIN_ELAPSED_CAP);
+        this.gainAndMark(SECOND_VENUE | MIN_LOSS);
+        this.warp(AYC_GAIN_ELAPSED_CAP);
         this.gainAndMark(100e6);
         this.loseAndMark(100e6);
+        this.loseAndMark(SECOND_VENUE | 100e6);
         this.fulfillEpoch();
         this.redeem(0, 0);
         this.setFloor(1e17, 0);
@@ -1258,6 +1636,12 @@ contract MoneyFlowHandler is Test {
         this.addDepth(2_000e6, 1);
         this.removeDepth(1e18, 1);
         this.genesis(50_000e6);
+        this.guardianPause(1, 0);
+        this.guardianPause(4, 0);
+        this.expansion(10_000e6, 2, false);
+        this.bigLossAndMark(BIG_LOSS_ONE_IN);
+        this.terminateCurrency(2);
+        this.claimFiat(1, 2);
     }
 }
 
@@ -1283,6 +1667,14 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// that rounding a wide margin, and a misbooking any larger fails the check
     uint256 internal constant PARTITION_DUST = 1e6;
     uint256 internal constant FIAT_UNIT = 1e18; // one whole fiat token, 18 dp
+    /// @dev The venues the campaign lists: one mark credits each venue's gain on its own, so each rounds on its own
+    uint256 internal constant LISTED_VENUES = 2;
+    /// @dev The exposure cap the second venue lists at: a venue listed after the first may not exceed the initial
+    /// share of the float, so it is smaller than the first's
+    uint256 internal constant SECOND_VENUE_CAP = 10_000e6;
+    /// @dev The second venue's loss in the test is a twentieth of its value, the largest the action draws
+    uint256 internal constant SECOND_LOSS_DIVISOR = 20;
+    uint256 internal constant SECOND_LOSS_ROUNDS = 6;
 
     MoneyFlowHandler internal handler;
     bytes4[] internal actions;
@@ -1293,8 +1685,17 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         address[3] memory holders = [lp, makeAddr("moneyFlowHolderA"), makeAddr("moneyFlowHolderB")];
         handler = new MoneyFlowHandler(meta, vault, keeper, adapter, router, lens, gate, ids, holders);
         handler.setGenesisKit(_genesisKit());
+        ERC4626Adapter second = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(
+            address(second),
+            DataTypes.AdmissionParams(
+                SECOND_VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
+        );
+        handler.setSecond(second);
         governance.grantRole(governance.ALLOCATOR_ROLE(), address(handler), 0);
         governance.grantRole(governance.CURATOR_ROLE(), address(handler), 0);
+        governance.grantRole(governance.GUARDIAN_ROLE(), address(handler), 0);
         handler.prelude();
 
         _target(MoneyFlowHandler.expansion.selector, "expansion");
@@ -1326,6 +1727,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         _target(MoneyFlowHandler.donate.selector, "donate");
         _target(MoneyFlowHandler.reverseCycle.selector, "reverseCycle");
         _target(MoneyFlowHandler.genesis.selector, "genesis");
+        _target(MoneyFlowHandler.guardianPause.selector, "guardianPause");
+        _target(MoneyFlowHandler.terminateCurrency.selector, "terminateCurrency");
+        _target(MoneyFlowHandler.claimFiat.selector, "claimFiat");
+        _target(MoneyFlowHandler.bigLossAndMark.selector, "bigLossAndMark");
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: actions}));
         targetSender(makeAddr("moneyFlowSender"));
@@ -1345,11 +1750,16 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         }
         emit log_named_uint("largest fall past fees, losses and headroom spent, USDC raw units", handler.maxFallUnits());
         emit log_named_uint("venue gain the marks booked, USDC 6 dp", handler.yieldMarked());
+        emit log_named_uint("largest spot NAV gain across a close, USDC raw units", handler.maxCloseGain());
         emit log_named_uint("OTC desk fills", handler.deskFills());
         emit log_named_uint("OTC desk reverse fills", handler.deskReverseFills());
         emit log_named_uint("max redemption-supply gap over the escrow, wei", handler.maxCanonGap());
+        emit log_named_int(
+            "least escrow over the holders' claim at the supply ratio, USDC raw units", handler.minEscrowSlack()
+        );
         emit log_named_uint("currencies created", handler.genesisCount());
-        bytes32[] memory live = handler.idList();
+        emit log_named_uint("currencies closed", handler.closedList().length);
+        bytes32[] memory live = handler.liveList();
         for (uint256 i = 0; i < live.length; i++) {
             emit log_named_uint("circulating fiat the books count above the census, wei", _censusGap(live[i]));
         }
@@ -1369,7 +1779,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     function invariant_custody() public view {
         assertLe(
             handler.booked(),
-            handler.held() + handler.pendingLoss() + AYC_ROUNDING_DUST,
+            handler.held() + handler.pendingLoss() + handler.shortfallLevel() + AYC_ROUNDING_DUST,
             "booked dollars exceed what the core holds and the venue lost"
         );
         assertEq(handler.maxUnbackedAfterMark(), 0, "a mark left booked dollars with no backing");
@@ -1380,13 +1790,14 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         );
     }
 
-    /// @dev The venue gain a mark may leave unrecognized, USDC 6 dp. A mark credits its gain to each live currency by
+    /// @dev The venue gain a mark may leave unrecognized, USDC 6 dp, summed over the listed venues. A mark credits
+    /// each venue's gain to each live currency by
     /// flooring the currency's share, which loses at most one unit for all but one currency, and the booked dollars
     /// may sit one unit above idle USDC plus the venue's watermark. The listing's rounding reserve is zero for a
     /// venue that declares a rounding bound of one unit. Currencies are only ever added, so the bound read now
     /// covers every earlier mark
     function _unrecognizedBound() internal view returns (uint256) {
-        return handler.currencyCount() - 1 + AYC_ROUNDING_DUST;
+        return (handler.currencyCount() - 1 + AYC_ROUNDING_DUST) * LISTED_VENUES;
     }
 
     /// @dev Every expansion, a left-out one included, books the fee the currency charges to the vault's and the
@@ -1402,7 +1813,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev Every live currency's escrow covers its redemption supply, in the floored form the core checks. The lens's
     /// `cU` reads the same two fields with the same floor, so it adds no independent check and is not asserted
     function invariant_solvency() public view {
-        bytes32[] memory live = handler.idList();
+        bytes32[] memory live = handler.liveList();
         for (uint256 i = 0; i < live.length; i++) {
             DataTypes.Currency memory c = meta.currency(live[i]);
             assertGe(c.sU, c.rt.totalSupply() / USDC_TO_WAD, "the escrow is below the redemption supply");
@@ -1412,7 +1823,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev Every redemption token sits in the pool or the parked book, as the ledgers say, and the core holds the
     /// parked fiat it books
     function invariant_locations() public view {
-        bytes32[] memory live = handler.idList();
+        bytes32[] memory live = handler.liveList();
         for (uint256 i = 0; i < live.length; i++) {
             DataTypes.Currency memory c = meta.currency(live[i]);
             assertEq(c.xR, c.rt.balanceOf(Addresses.POOL_MANAGER), "X_R is not what the PoolManager holds");
@@ -1433,7 +1844,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// hold, and above it by the vpAMM's rounding at most. A parked book its ledger misstates, a position worth other
     /// than the fiat the pool holds for it, or fiat at a holder no action pays, breaks it
     function invariant_partition() public view {
-        bytes32[] memory live = handler.idList();
+        bytes32[] memory live = handler.liveList();
         for (uint256 i = 0; i < live.length; i++) {
             uint256 counted = _circulatingFt(live[i]);
             uint256 held = handler.census(live[i]);
@@ -1491,14 +1902,171 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         return "none";
     }
 
+    /// @dev Every live currency's escrow covers the fiat the holders hold, valued at the supply ratio. A close at that
+    /// rate releases the escrow above this claim, so a shortfall here would be a claim the close cannot pay. It holds
+    /// because the claim is at most the redemption supply and every writer of the escrow keeps it at or above that
+    /// supply
+    function invariant_escrowCoversClaimsAtPR() public view {
+        bytes32[] memory live = handler.liveList();
+        for (uint256 i = 0; i < live.length; i++) {
+            assertGe(handler.escrowSlack(live[i]), 0, "the escrow is below the holders' claim at the supply ratio");
+        }
+        assertGe(handler.minEscrowSlack(), 0, "a call left an escrow below the holders' claim at the supply ratio");
+    }
+
+    /// @dev At the tightest state, no fiat in the pool or the parked book and no headroom, the claim exceeds the
+    /// floored escrow by the rounding of the escrow's floor and the claim's ceiling: two units at most, for supplies up
+    /// to a billion dollars and a supply ratio from a tenth to a million
+    function test_fuzz_claimExceedsAnEmptyHeadroomEscrowByAtMostTwoUnits(uint256 supplyR, uint256 ratioSeed)
+        public
+        pure
+    {
+        supplyR = bound(supplyR, 1e18, 1e27);
+        uint256 ratio = bound(ratioSeed, 1e17, 1e24);
+        uint256 supplyF = Math.mulDiv(supplyR, ratio, 1e18);
+        uint256 escrow = supplyR / 1e12;
+        uint256 floored = Math.mulDiv(supplyF, 1e18, supplyR);
+        uint256 claim = Math.mulDiv(supplyF, 1e6, floored, Math.Rounding.Ceil);
+        assertLe(claim, escrow + 2, "the claim outruns the escrow by more than two units");
+    }
+
+    /// @dev A closed currency holds no position, parked book, fee book or hub, and its escrow with its cut covers the
+    /// fiat the holders still hold at the locked rate. Every claim pays the claim at that rate less the cut and takes
+    /// the same from the escrow
+    function invariant_closedCurrencies() public view {
+        bytes32[] memory closed = handler.closedList();
+        for (uint256 i = 0; i < closed.length; i++) {
+            DataTypes.Currency memory c = meta.currency(closed[i]);
+            assertEq(c.xR + c.zR + c.zF + c.qU + c.hU, 0, "a closed currency still holds a position or a book");
+            assertEq(c.rt.totalSupply(), 0, "a closed currency still has redemption tokens");
+            assertEq(c.ft.balanceOf(address(meta)), 0, "the core still holds fiat of a closed currency");
+            assertGe(
+                c.sU + c.sLossU,
+                Math.mulDiv(c.ft.totalSupply(), 1e6, c.lockedD),
+                "the escrow and its cut do not cover the holders' fiat at the locked rate"
+            );
+        }
+        assertEq(handler.claimBreaches(), 0, "a claim paid or took other than the locked rate and the cut say");
+        assertEq(handler.closeBreaches(), 0, "a close lowered the spot NAV");
+        assertLe(
+            handler.maxCloseGain(),
+            handler.ROUNDING_UNITS_PER_CURRENCY() * handler.currencyCount(),
+            "a close raised the spot NAV past rounding"
+        );
+    }
+
+    /// @dev The Guardian's pause and its lifting move no book and no price
+    function invariant_pauseMovesNothing() public view {
+        assertEq(handler.pauseBreaches(), 0, "a pause or its lifting moved a book or the vault's price");
+    }
+
     /// @dev No action reverted but for the refusals the design makes by name
     function invariant_noHandlerCallReverts() public view {
-        assertEq(handler.handlerReverts(), 0, "a handler call reverted");
+        assertEq(
+            handler.handlerReverts(),
+            0,
+            string.concat(
+                "a handler call reverted: ",
+                _nameOf(handler.firstRevertAction()),
+                " with ",
+                vm.toString(bytes4(handler.firstRevertData()))
+            )
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      The opening script                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _closedCount() internal view returns (uint256 n) {
+        bytes32[] memory all = handler.idList();
+        for (uint256 i = 0; i < all.length; i++) {
+            if (meta.currency(all[i]).terminated) n++;
+        }
+    }
+
+    /// @dev Every hub back in the float and every idle dollar but the buffer floor in the venue: the most a loss can
+    /// take, and a loss past the vault's books
+    function _concentrated() internal {
+        bytes32[] memory all = handler.idList();
+        for (uint256 i = 0; i < all.length; i++) {
+            uint256 hub = meta.currency(all[i]).hU;
+            if (hub != 0 && !meta.currency(all[i]).terminated) handler.pullFromHub(hub, i);
+        }
+        for (uint256 k = 0; k < 30; k++) {
+            handler.deployIdle(20_000e6);
+        }
+    }
+
+    /// @dev The rent books and the escrows summed over every currency, closed ones included
+    function _books() internal view returns (uint256 rent, uint256 rentCut, uint256 claims, uint256 claimsCut) {
+        bytes32[] memory all = handler.idList();
+        for (uint256 i = 0; i < all.length; i++) {
+            DataTypes.Currency memory c = meta.currency(all[i]);
+            rent += c.bU;
+            rentCut += c.bLossU;
+            claims += c.sU;
+            claimsCut += c.sLossU;
+        }
+    }
+
+    /// @dev A loss past every claim closes every currency and cuts the rent and then the closed currencies' claims,
+    /// each in proportion to its own book. The dollars left are all held, and every claim pays its share of them
+    function test_forced_aLossPastEveryClaimClosesEveryCurrencyAndCutsRentAndClaims() public {
+        _concentrated();
+        (uint256 rent0,,,) = _books();
+        assertGt(rent0, 0, "the Guarantors have rent to lose");
+
+        handler.loseAndMarkBps(9_000);
+
+        assertEq(_closedCount(), handler.currencyCount(), "every currency is closed");
+        (uint256 rent1, uint256 rentCut1,, uint256 claimsCut1) = _books();
+        assertEq(rent1, 0, "the whole rent is written down");
+        assertEq(rentCut1, rent0, "and lands on the lost side");
+        assertGt(claimsCut1, 0, "the closed currencies' claims are cut");
+        assertEq(handler.lastUnmet(), 0, "the raise places the whole loss");
+        assertEq(handler.maxUnbackedAfterMark(), 0, "the books but the vault's are held");
+        this.invariant_custody();
+        this.invariant_closedCurrencies();
+        this.invariant_solvency();
+        this.invariant_noHandlerCallReverts();
+
+        uint256 claimsBefore = handler.landed(MoneyFlowHandler.claimFiat.selector);
+        handler.claimFiat(1, 0);
+        handler.claimFiat(1, 1);
+        assertGt(handler.landed(MoneyFlowHandler.claimFiat.selector), claimsBefore, "a claim pays on a cut escrow");
+        this.invariant_closedCurrencies();
+    }
+
+    /// @dev A loss the live currencies cannot raise stays pending and the books stay short by it. Past the window the
+    /// next mark closes the currencies, and what they release to the float covers the loss
+    function test_forced_aPendingLossThatLapsesClosesTheCurrenciesAndTheirTakeCoversIt() public {
+        _concentrated();
+        (uint256 rent0,,,) = _books();
+        uint256 closed0 = _closedCount();
+
+        handler.loseAndMarkBps(8_750);
+        assertGt(handler.lastUnmet(), rent0, "the raise leaves a loss past the rent unplaced");
+        assertEq(handler.lastUnmet(), handler.unbacked(), "and the books are short by exactly that");
+        assertEq(_closedCount(), closed0, "no currency is closed yet");
+        assertGt(meta.pendingLossSince(), 0, "the loss is on record as pending");
+        this.invariant_custody();
+
+        vm.warp(vm.getBlockTimestamp() + meta.pendingLossWindow() + 1);
+        handler.mark();
+
+        assertGt(_closedCount(), closed0, "past the window the raise closes currencies");
+        (uint256 rent1, uint256 rentCut1,,) = _books();
+        assertEq(rent1, rent0, "the closes' take covers the loss and the rent is kept");
+        assertEq(rentCut1, 0, "nothing lands on the lost side");
+        assertEq(meta.pendingLossSince(), 0, "the record is cleared");
+        assertLe(handler.unbacked(), handler.shortfallLevel(), "the part inside the vault's claim stays unbooked");
+        handler.mark();
+        assertEq(handler.unbacked(), 0, "and the next mark books it");
+        assertEq(handler.maxUnbackedAfterMark(), 0, "the books but the vault's are held");
+        this.invariant_custody();
+        this.invariant_closedCurrencies();
+    }
 
     /// @dev A per-run count would fail on runs that never draw an action, so the script drives each once and the
     /// campaign runs from the state it leaves
@@ -1507,6 +2075,22 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             assertGt(handler.landed(actions[i]), 0, "an action never landed in the opening script");
         }
         assertEq(handler.handlerReverts(), 0, "an opening action reverted");
+    }
+
+    function test_second_aLossOnTheSecondVenueMovesOnlyItsMark() public {
+        ERC4626Adapter second = handler.second();
+        uint256 firstMark = meta.aycMarked(address(adapter));
+        uint256 secondMark = meta.aycMarked(address(second));
+        assertGt(secondMark, 0, "the opening script left the second venue empty");
+        // A loss first sets against the gain the marks have not recognized anywhere, which moves no mark
+        for (uint256 k = 0; k < SECOND_LOSS_ROUNDS && meta.aycMarked(address(second)) == secondMark; k++) {
+            handler.loseAndMark(handler.SECOND_VENUE() | (second.valuationInUSDC() / SECOND_LOSS_DIVISOR));
+        }
+        assertEq(meta.aycMarked(address(adapter)), firstMark, "a loss on the second venue moved the first's mark");
+        assertLt(meta.aycMarked(address(second)), secondMark, "the second venue's loss was not marked");
+        invariant_custody();
+        invariant_solvency();
+        invariant_nav();
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1793,9 +2377,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
 
         uint256 nav0 = meta.nav() / USDC_TO_WAD;
         uint256 qU0 = meta.currency(ids[0]).qU;
+        uint256 repriced0 = handler.repricedExpansions();
         handler.expansion(1_404e6, 0, false);
 
-        assertEq(handler.repricedExpansions(), 1, "the expansion is counted as left out");
+        assertEq(handler.repricedExpansions(), repriced0 + 1, "the expansion is counted as left out");
         assertTrue(
             meta.nav() / USDC_TO_WAD - nav0 != meta.currency(ids[0]).qU - qU0,
             "the vault's value moved by other than its fee share"
@@ -1812,9 +2397,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
 
         uint256 before = vault.sharePrice();
         uint256 settledBefore = handler.maxFallUnits();
+        uint256 repriced0 = handler.repricedExpansions();
         handler.expansion(1_404e6, 0, false);
 
-        assertEq(handler.repricedExpansions(), 0, "nothing is left out");
+        assertEq(handler.repricedExpansions(), repriced0, "nothing is left out");
         assertGt(vault.sharePrice(), before, "the price rose by the fee share");
         assertEq(handler.maxFallUnits(), settledBefore, "and the rule saw no fall");
         this.invariant_nav();
@@ -1840,6 +2426,27 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     }
 
     /// @dev A currency whose escrow is one unit below its redemption supply
+    /// @dev The check bites at its boundary: an escrow equal to the claim passes, one unit below it fails. A small
+    /// shortfall in the escrow's credit does not reach it, because the escrow stands far above the claim
+    function test_mutant_escrowCoversClaimsAtPR_anEscrowOneUnitBelowTheClaim() public {
+        this.invariant_escrowCoversClaimsAtPR();
+
+        uint256 escrow = meta.currency(ids[0]).sU;
+        int256 slack = handler.escrowSlack(ids[0]);
+        assertGt(slack, 0, "the escrow stands above the claim");
+        _write(_currencySlot(ids[0], SU_OFFSET), uint256(int256(escrow) - slack));
+        assertEq(handler.escrowSlack(ids[0]), 0, "the escrow equals the claim");
+        this.invariant_escrowCoversClaimsAtPR();
+
+        _write(_currencySlot(ids[0], SU_OFFSET), uint256(int256(escrow) - slack) - 1);
+        vm.expectRevert(
+            abi.encodeWithSignature(
+                "Error(string)", "the escrow is below the holders' claim at the supply ratio: -1 < 0"
+            )
+        );
+        this.invariant_escrowCoversClaimsAtPR();
+    }
+
     function test_mutant_solvency_anEscrowOneUnitShort() public {
         this.invariant_solvency();
 
@@ -1954,19 +2561,61 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         this.invariant_locations();
     }
 
-    /// @dev A refusal that is no designed one: the protocol pause refuses a deposit with an error the handler does
-    /// not name
+    /// @dev A refusal that is no designed one: a deposit the vault refuses with an error the handler does not name
     function test_mutant_noHandlerCallReverts_anUnnamedRefusal() public {
         this.invariant_noHandlerCallReverts();
 
-        meta.pause(true, bytes32(0), 1 days);
+        vm.mockCallRevert(
+            address(vault),
+            abi.encodeWithSelector(IERC4626.deposit.selector),
+            abi.encodeWithSelector(Errors.Vault__ZeroShares.selector)
+        );
         handler.deposit(10_000e6, 1);
 
         assertEq(handler.handlerReverts(), 1, "the deposit counts as a revert");
         assertEq(handler.firstRevertAction(), MoneyFlowHandler.deposit.selector, "and it is the deposit");
-        assertEq(bytes4(handler.firstRevertData()), Errors.Vault__ProtocolPaused.selector, "refused by the pause");
-        vm.expectRevert(_failedCheck("a handler call reverted", 1, " != ", 0));
+        assertEq(bytes4(handler.firstRevertData()), Errors.Vault__ZeroShares.selector, "refused for no shares");
+        vm.expectRevert(
+            _failedCheck(
+                string.concat("a handler call reverted: deposit with ", vm.toString(Errors.Vault__ZeroShares.selector)),
+                1,
+                " != ",
+                0
+            )
+        );
         this.invariant_noHandlerCallReverts();
+    }
+
+    /// @dev The pause refuses a deposit by name while it stands, which is a designed refusal and no failure
+    function test_pause_aDepositRefusedWhilePausedIsDesigned() public {
+        meta.pause(true, bytes32(0), 1 days);
+        handler.deposit(10_000e6, 1);
+
+        assertEq(handler.refused(MoneyFlowHandler.deposit.selector), 1, "the deposit is refused by name");
+        assertEq(handler.handlerReverts(), 0, "and that is no failure");
+        this.invariant_noHandlerCallReverts();
+    }
+
+    /// @dev The pause's error with no pause standing is no designed refusal: the handler cannot excuse a refusal by
+    /// the pause when none holds
+    function test_mutant_noHandlerCallReverts_aPauseRefusalWithNoPause() public {
+        vm.mockCallRevert(
+            address(vault),
+            abi.encodeWithSelector(IERC4626.deposit.selector),
+            abi.encodeWithSelector(Errors.Vault__ProtocolPaused.selector)
+        );
+        handler.deposit(10_000e6, 1);
+
+        assertEq(handler.handlerReverts(), 1, "the refusal counts as a revert");
+        assertEq(bytes4(handler.firstRevertData()), Errors.Vault__ProtocolPaused.selector, "refused by the pause");
+    }
+
+    /// @dev A pause that moved a book is caught: the handler reads the books before and after
+    function test_pause_aLiftedPauseMovesNothing() public {
+        handler.guardianPause(1, 0);
+        handler.guardianPause(4, 0);
+        assertEq(handler.pauseBreaches(), 0, "a pause and its lifting move no book and no price");
+        assertGt(handler.landed(MoneyFlowHandler.guardianPause.selector), 2, "both landed");
     }
 
     /// @dev The opening script creates a currency through the keeper. It is live, every later action draws it, and the

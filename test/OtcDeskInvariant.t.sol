@@ -59,6 +59,10 @@ contract OtcDeskHandler is Test {
     uint256 internal immutable i_genesisZF;
     uint256 internal constant START_USDC = 10_000_000e6;
     uint256 internal constant MAX_BUY = 40_000e6;
+    /// @dev One buy in this many is below one USDC, down to a single raw unit
+    uint256 internal constant DUST_ONE_IN = 4;
+    uint256 internal constant DUST_USDC = 1e6 - 1;
+    uint256 internal constant DUST_SHIFT = 128;
     uint256 internal constant MAX_WARP = 200 days;
     uint256 internal constant MAX_PRINT_BPS = 500;
     uint256 internal constant MAX_FLOOR = 0.9e18;
@@ -242,7 +246,7 @@ contract OtcDeskHandler is Test {
     function buy(uint256 seed, bool exactOut) external {
         _accrue();
         ops++;
-        uint256 usd = bound(seed, 1e6, MAX_BUY);
+        uint256 usd = (seed >> DUST_SHIFT) % DUST_ONE_IN == 1 ? bound(seed, 1, DUST_USDC) : bound(seed, 1e6, MAX_BUY);
         uint256 target = Math.mulDiv(usd, _street(0), 1e6); // the exact-out fiat, the same on both cores
         uint256 gapBefore = _priceGap();
         uint256[2] memory fiatGot;
@@ -589,6 +593,10 @@ contract OtcCapHandler is Test {
 
     uint256 internal constant START_USDC = 10_000_000e6;
     uint256 internal constant MAX_BUY = 30_000e6;
+    /// @dev One buy in this many is below one USDC, down to a single raw unit
+    uint256 internal constant DUST_ONE_IN = 4;
+    uint256 internal constant DUST_USDC = 1e6 - 1;
+    uint256 internal constant DUST_SHIFT = 128;
     uint256 internal constant MAX_DEPOSIT = 60_000e6;
     uint256 internal constant MAX_EXACT_OUT = 4_000e6;
     uint256 internal constant MAX_WARP = 30 days;
@@ -729,7 +737,7 @@ contract OtcCapHandler is Test {
 
     function buy(uint256 seed, bool exactOut) external {
         ops++;
-        uint256 usd = bound(seed, 1e6, MAX_BUY);
+        uint256 usd = (seed >> DUST_SHIFT) % DUST_ONE_IN == 1 ? bound(seed, 1, DUST_USDC) : bound(seed, 1e6, MAX_BUY);
         (int256 d0, int256 cap0) = _before();
         if (exactOut) {
             try i_router.expand(i_id, int256(Math.mulDiv(usd, _street(), 1e6)), address(i_router)) {}
