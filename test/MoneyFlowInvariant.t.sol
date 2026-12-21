@@ -73,7 +73,7 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant MAX_LOSS_BPS = 500;
     /// @dev Raw USDC units a call may move the vault's value by through floors and venue rounding, for each live
     /// currency the call can touch
-    uint256 internal constant ROUNDING_UNITS_PER_CURRENCY = 2;
+    uint256 public constant ROUNDING_UNITS_PER_CURRENCY = 2;
     /// @dev A voluntary close leaves at least this many currencies live, so the run keeps trading
     uint256 internal constant MIN_LIVE_AFTER_CLOSE = 1;
     /// @dev One in this many draws of the large-loss action takes the loss
@@ -1469,12 +1469,13 @@ contract MoneyFlowHandler is Test {
     }
 
     /// @dev The Guardian co-signs and the Curator declares the closing of a live currency, while another stays live.
-    /// The close marks the venue first, so a loss it has not booked is booked by the close and lowers the vault's
-    /// price and the spot NAV `navL` by that loss. Past the loss, `navL` does not fall across the close, and the
-    /// vault's price may fall by no more than the gap between `nav()` and `navL` before it, the equity at exit value
-    /// that a closed currency no longer adds
+    /// The handler marks the venue first, through its own mark path, so the venue's gain and any loss are booked
+    /// before the close and the close alone is measured: `navL` does not fall across it, and the vault's price may
+    /// fall by no more than the gap between `nav()` and `navL` before it, the equity at exit value that a closed
+    /// currency no longer adds. A loss a refused mark leaves unbooked is booked by the close and lowers `navL` by it
     function terminateCurrency(uint256 which) external {
         if (liveCount() < MIN_LIVE_AFTER_CLOSE + 1) return;
+        this.mark();
         Snap memory s = snapshot();
         bytes32 id = _id(which);
         uint256 navL0 = i_metaVifi.navL();
@@ -1730,6 +1731,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         }
         emit log_named_uint("largest fall past fees, losses and headroom spent, USDC raw units", handler.maxFallUnits());
         emit log_named_uint("venue gain the marks booked, USDC 6 dp", handler.yieldMarked());
+        emit log_named_uint("largest spot NAV gain across a close, USDC raw units", handler.maxCloseGain());
         emit log_named_uint("OTC desk fills", handler.deskFills());
         emit log_named_uint("OTC desk reverse fills", handler.deskReverseFills());
         emit log_named_uint("max redemption-supply gap over the escrow, wei", handler.maxCanonGap());
@@ -1896,6 +1898,11 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         }
         assertEq(handler.claimBreaches(), 0, "a claim paid or took other than the locked rate and the cut say");
         assertEq(handler.closeBreaches(), 0, "a close lowered the spot NAV");
+        assertLe(
+            handler.maxCloseGain(),
+            handler.ROUNDING_UNITS_PER_CURRENCY() * handler.currencyCount(),
+            "a close raised the spot NAV past rounding"
+        );
     }
 
     /// @dev The Guardian's pause and its lifting move no book and no price
