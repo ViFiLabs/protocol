@@ -34,6 +34,88 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Olympix re-run 4.1.1 | New runbook `docs/runbooks/operators/respond-to-a-short-epoch.md` for a struck epoch the float cannot pay; the monitoring list names the vault queue events and views; section 8 states the zero-supply case (equity booked at zero supply stays with the virtual shares, no claim is lost, the unpaid part of a struck obligation carries a later venue loss). Docs only, no code change (ViFi #528) | 2026-12-17 | this PR's commits |
 | Olympix re-run 4.1.5, 4.1.6, 4.2.1, 4.2.2 | `AUDIT_READINESS.md` section 8 and the operator runbooks say that the pending-loss freeze bound holds only while no venue carrying the loss is silent at a mark (the pending-loss runbook covers repeated silence); that `writeDown` works only for a venue a mark found silent, so a venue that answers a trusted zero with a basis left keeps its row; that no governance door pulls float from a listed venue; and that `performance_bps` ships at 0 and turning it on reopens a leg of the desk bound's residual. One cross reference in section 8 now points at the right bullet. Docs only, no code change (ViFi #531) | 2026-12-17 | this PR's commits |
 
+## Cyfrin findings index
+
+One row for each finding of Cyfrin's 2026-10 audit, 56 in all. Cyfrin's #20 was closed as a duplicate of #30 and has no row in `REMEDIATION.md`.
+
+Severity and Cyfrin's label come from a copy of Cyfrin's labels that ViFi saved on 2026-12-11. The copy is not in this repository. Cyfrin's repository cannot be read from ViFi's account now, so the labels were not re-checked and may have changed since. A column that says "unknown" means the copy has no value for it. In the copy there is no Critical finding: 3 are High (#2, #3, #34), 14 Medium, 27 Low and 12 Informational.
+
+The outcome column gives the outcome word of `REMEDIATION.md` as Cyfrin reviewed it, to 2026-12-04, and names a later change in this log where there is one. Cyfrin's label is Cyfrin's own and stays as it is.
+
+| # | Title | Severity | Cyfrin label | Outcome in `REMEDIATION.md` | Note |
+|---|---|---|---|---|---|
+| 1 | `expansion` mints at the oracle rate and `contraction` redeems at the protocol rate plus the vpAMM price | Medium | Acknowledged | Two rows: partly fixed (the stale clamp is removed), and the stale-exit route acknowledged with a bound | Differs. See below. |
+| 2 | `VARQMath::fundedR` prices a whole expansion at the pre-trade rate, with no crossing split | High | Resolved | Fixed | |
+| 3 | `OtcLib::_tryReverse` pays more USDC per FT than an expansion charges to issue it | High | Partially Resolved | Fixed, with a stated residual | Differs. See below. |
+| 4 | A holder strikes an epoch price at a swap-depressed NAV through `fulfillEpoch` | Medium | Partially Resolved | Partly fixed; claims B and C acknowledged; claim A and the round 2 defects fixed | Agrees. |
+| 5 | `OracleGate::poke` cannot adopt a source step beyond the 25% band cap | Medium | Resolved | Fixed (a Guardian co-sign was added later) | |
+| 6 | `OtcLib::_tryForward` opens on `P_R`, not on the mint path | Medium | Partially Resolved | Fixed | Differs. See below. |
+| 7 | `OtcLib::_tryForward` fills above the VARQ exit mark | Medium | Partially Resolved | Fixed, with repeated cycles "Open, not ruled" | Differs. See below. |
+| 8 | ssAMM swaps run after termination | Medium | Resolved | Fixed | |
+| 9 | `OtcLib::_tryReverse` prices the buy-back off the oracle rate | Medium | Partially Resolved | Fixed | Differs. See below. |
+| 10 | Forced termination reads spot-priced `liquidCapacity` | Medium | Partially Resolved | Fixed, with the second impact "unchanged" | Differs. See below. |
+| 11 | `OracleZk::publishRate` never binds a claim's epoch to the verifier's epoch | Medium | Partially Resolved | Fixed; round 2: fixed for a stored print, a print pending at the rotation accepted with a bound | The round 2 text agrees with the label. |
+| 12 | `withdrawExact` cuts the basis against the capped value, so a full pull strands venue value | Low | Partially Resolved | Fixed for the zero-value balance, with stated residuals | Agrees. The gift case was closed later (Olympix 4.2.3, ViFi #530). |
+| 13 | `pushvpAMM` adds depth at the live vpAMM price with no price bound | Low | Resolved | Fixed | |
+| 14 | `createCurrency` admits any contract as a rate source | Low | Resolved | Fixed | |
+| 15 | The Allocator's defend cap counts hub dollars it parks with `pushToHub` | Low | Acknowledged | Acknowledged | ViFi had rated it Informational. Tests came later. |
+| 16 | `VifiUSDC::setFees` accrues fees on an unmarked NAV | Low | Resolved | Fixed | |
+| 17 | `markYield` books venue gain only to live currencies | Low | Acknowledged | Acknowledged, bounded | |
+| 18 | A move budget below the window's spent total makes `poke` reject an unchanged print | Low | Resolved | Fixed | |
+| 19 | `_validateGuard` lets the move budget sit below the band | Low | Resolved | Fixed | |
+| 20 | `liquidCapacity` prices the vpAMM with a rounded-up spot price when FT is currency0 | Low | Draft (the issue is closed) | No row. Duplicate of #30 | See below. |
+| 21 | `VifiUSDC` floors the entry and exit fees | Low | Resolved | Fixed | |
+| 22 | `requestRedeem` accepts the vault as controller | Low | Resolved | Fixed | |
+| 23 | A donation to a low-supply ERC-4626 venue makes `deployIdle` forfeit the deployed USDC | Medium | Resolved | Fixed | A donation can still refuse a deployment, which costs liveness only. |
+| 24 | `withdrawExact` does not bound the value it consumes | Medium | Resolved | Fixed | |
+| 25 | `publishRate` activates a fresh print at once | Medium | Resolved | Fixed | The one-hour window is an accepted residual. |
+| 26 | `publishRate` orders proofs against a stored print the gate rejected | Medium | Resolved | Fixed | |
+| 27 | `bindProofRequest` keeps the print proven under the retired request | Low | Resolved | Fixed | |
+| 28 | `_markLoss` lowers watermarks in registry order | Low | Acknowledged | Acknowledged, bounded | Test of the bound came later. |
+| 29 | `_runTermination` locks the rate at the vpAMM spot price | Informational | Acknowledged | Acknowledged, bounded | The public closes still lock the spot rate. `terminateAt` is a separate governed close. |
+| 30 | `CoreLib::rho` over-reads the vpAMM price, so `liquidCapacity` can promise more than `removeDepth` delivers | Low | Resolved | Fixed | Cyfrin's #20 is its duplicate. The vpAMM rewrite (ViFi #510) later replaced the sqrt-price reciprocal. |
+| 31 | `convertExcessHeadroom` sizes the excess from the live redemption supply | Low | Acknowledged | Acknowledged, bounded | Tests came later. |
+| 32 | `lowerWatermarksForRaise` gives the realized loss to the first listed venue | Low | Acknowledged | Acknowledged | Code changed later to a pro rata split. Cyfrin's label is the one it set. |
+| 33 | `AycLib::fund` erases an unbooked venue loss during a funded claim | Informational | Resolved | Fixed | |
+| 34 | A zero-duration dip under the theta floor lets a flash loan force termination | High | Resolved | Fixed | |
+| 35 | Venues whose valuation read burns all its gas block every mark and termination door | Informational | Partially Resolved | Partly fixed (gas caps); a closed venue that answers zero fixed in round 2 | Agrees. The silent-venue doors came later (ViFi #318). |
+| 36 | `AycLib::fund` asks a venue with no withdrawable amount for the whole shortfall and never returns to it | Low | Partially Resolved | Fixed, with a stated limit | Agrees. |
+| 37 | `AycLib::fund` clears a watermark when a pull exceeds it, so the gain is never booked | Low | Resolved | Fixed | |
+| 38 | `SusdsAdapter::_withdraw` pays from a PSM3 pocket any USDS holder can empty | Low | Acknowledged | Acknowledged | Cyfrin lowered it from Medium. A test came later. |
+| 39 | `maxDraw` withholds a loss beyond capacity from the redemption reservation | Medium | Partially Resolved | Fixed in two parts, with an acknowledged remainder | Agrees. |
+| 40 | The integrator guidance derives `amountOutMinimum` from the oracle rate | Low | Resolved | Fixed in the docs | |
+| 41 | `removeDepth` thins the vpAMM under the FT already circulating | Low | Resolved | Fixed | |
+| 42 | `readState` values a silent venue at its watermark | Low | Acknowledged | Acknowledged, bounded | The write-down door came later (ViFi #318). |
+| 43 | `createCurrency` never compares the ssAMM amplification with the signed one | Informational | Resolved | Fixed | |
+| 44 | `VARQLib::_exit` sizes the vpAMM buy-back with no slack | Informational | Resolved | Fixed | |
+| 45 | `VifiUSDC::_previewNav` counts the AYC position twice | Informational | Resolved | Fixed | |
+| 46 | Yield recognized during an ERC-4626 withdrawal bypasses the currency escrow | Low | Partially Resolved | Fixed for a partial pull; the full-pull gap acknowledged | Agrees. |
+| 47 | `ExitMath::optimalR` truncates or overflows its discriminant | Low | Resolved | Fixed (round 2) | |
+| 48 | A post-close ssAMM sweep strands the ownerless share's USDC escrow | Informational | Acknowledged | Acknowledged, bounded | A test came later. |
+| 49 | Unbounded dormant management fees can leave an empty vault unable to accept deposits | Informational | Resolved | Fixed (round 2) | |
+| 50 | Independent claim rounding releases a funded unit before claimants receive it | Informational | Acknowledged | Acknowledged, with a bound | |
+| 51 | A written-down zero-valued venue cannot be delisted while its basis remains | Low | Partially Resolved | Fixed by the rule of #35; two limits acknowledged | Agrees. |
+| 52 | An overwide pending ssAMM row cannot settle through the signed payout path | Informational | Acknowledged | Acknowledged, bounded | Tests of the revert came later. |
+| 53 | Swap-first exact-output USDC buys can revert before the router funds the PoolManager | Informational | Resolved | Fixed in the docs | |
+| 54 | Missing checks in trusted role actions | Informational | Partially Resolved | Item 1 fixed; item 2 acknowledged; item 3 acknowledged, fixed later | Agrees. |
+| 55 | `VARQMath::_root` overflows at an admitted high rate | Low | Resolved | Fixed by the rate bound (round 2) | |
+| 56 | `VifiUSDC` retires a redemption claim when its receiver is the vault | Low | Resolved | Fixed (round 2) | |
+
+### Where the outcome word and Cyfrin's label differ
+
+`REMEDIATION.md` says "Fixed" for #3, #6, #7, #9 and #10 where Cyfrin's label is Partially Resolved, and says "Partly fixed" for #1 where Cyfrin's label is Acknowledged. Cyfrin's mitigation review comments on #3, #6, #7, #9, #10 and #11, in the same saved copy, carry the verdict "FIX_PARTIAL" and the line "Mitigation verified; the acknowledged remainder stands." The rows below give the reason from the `REMEDIATION.md` text. Where the text gives none, this log says so.
+
+- #1. `REMEDIATION.md` has two rows. The first is a partial fix: the stale clamp is removed (`3d96ecd`). The second is the acknowledged bound on the stale exit route, where a holder of rwaFiat swaps through the ssAMM and exits at `P_R + rho`. Cyfrin has one label for the finding and it is Acknowledged. Cyfrin's mitigation review comment on the thread (run of 2026-11-27) says that the points of the acknowledgement about the oracle band, the Guardian pause and the fees did not hold at `3943dc7`. The pause rule changed after that (see the entry for Cyfrin #1 above).
+- #3. The row says "Fixed, with a stated residual". The accepted residuals are: the gain of a held mint over the desk-off result (0.05% to 1.14% of the mint, measured before the ViFi #420 bound); the reverse door paying up to the fiat's value at the vault mark; and one transaction raising the reverse mark and shutting the door for days, at about 0.6% of the notional, which costs desk liveness only. The reason follows from those residuals.
+- #6. The row says "Fixed". The fill clears at the lower of the recorded street price and the live mint price, so a routed expander gets at least the mint path less one 10 bps band. The desk serves parked assets at the spot price, so a routed buyer gets more than the mint path (13,968,647 FT against 13,857,970 for 10,000 USDC, +0.80%), by design. The row names no other residual. Cyfrin's reason for the label is not stated in `REMEDIATION.md`.
+- #7. The row says "Fixed", and the same row says repeated pump, buy, push and sell cycles are "Open, not ruled": only the per-pump bound exists, an independent three-cycle search ended +931.35 USDC above the desk-off result (about +683 USDC net of the inventory cost), and no cumulative bound is claimed. The word "Fixed" covers only the stale posted price, which can no longer set a fill price. What is true: the per-pump residual is accepted and bounded; the cumulative case is open, has no bound and no test, and the per-pump figures were measured at a desk capacity of 35% of provision, before the capacity bound (`AUDIT_READINESS.md` section 8 says they need re-measuring, and the 931.35 USDC search has not been re-run).
+- #9. The row says "Fixed": no fill price contains the oracle rate, and a wrong print no longer opens the reverse door. The row states no residual of its own. The residuals of the same reverse door are in the #3 row. Cyfrin's reason for the label is not stated in `REMEDIATION.md`.
+- #10. The row says "Fixed.", and the same row says Cyfrin's second impact, that the pro rata split of the raise still reads `liquidCapacity`, "is unchanged". The row also records a pending remainder: after a total venue loss on a drained lone VFE, the first `markYield` leaves 2 raw units unbooked and freezes the vault's share operations, and the next leaves 1 raw unit and reopens them. What is true: the first impact (a same-transaction expansion terminating a currency the equity covers) is fixed; the second impact is not changed; the pending remainder is an accepted caveat.
+- #11. The first row says "Fixed". The round 2 row says "Fixed for a stored print; a print pending at the rotation is accepted with a bound" (one band step, 10% at launch). The round 2 text agrees with Cyfrin's label.
+- #20. The saved copy has no label other than Draft and shows the issue closed. Cyfrin's comment of 2026-11-11 closes it as a duplicate of #30 and says its fix is the mitigation recommended there. `REMEDIATION.md` has no row for #20; its fix is the row for #30 (`1dd7129` and the later commits there).
+
+Every finding that `REMEDIATION.md` calls plainly "Fixed" is Resolved in the copy, apart from #3, #6, #7, #9, #10 and #11 above, and every finding it calls "Acknowledged" is Acknowledged. The other Partially Resolved labels (#4, #12, #35, #36, #39, #46, #51 and #54) sit on outcomes that name an acknowledged or unfixed part.
+
 ## Cyfrin #1: the pause and the alpha split
 
 - At the review, a currency pause stopped `expansion` and `contraction` and left the ssAMM open. The owner first ruled the ssAMM exempt from the Guardian pause (2026-11-27) and reversed that on 2026-12-01 ([ViFi #378](https://github.com/ViFiLabs/protocol/issues/378)): the pause now stops the ssAMM swap and the exit while it lasts, and the drain can run again once it ends. The owner also ruled that exits never read the oracle. The Guarantor doors, `removeLiquidity`, the ssAMM swap and `claimFiat`, which ran under a global pause at the review, are now refused under either pause, and `test/StaleExit.t.sol` pins that. Its pause tests are now four, and `test_pause_currencyPauseLeavesTheSsammOpenAndHoldsTheMark` is now `test_pause_currencyPauseStopsTheSsammAndHoldsTheMark`.
