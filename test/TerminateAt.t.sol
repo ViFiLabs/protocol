@@ -15,6 +15,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {AYC_VALUE_READS} from "src/lib/AycLib.sol";
 import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
@@ -575,7 +576,7 @@ contract TerminateAtRefusalTest is TerminateAtRefusalFixture {
     // The freeze window the fixture's venue is listed with
     uint256 internal constant FIXTURE_FREEZE_WINDOW = 7 days;
     // The gas limits the floor test steps through: from above what a close uses, down in steps
-    uint256 internal constant GAS_SCAN_TOP = 1_500_000;
+    uint256 internal constant GAS_SCAN_TOP = 3_000_000;
     uint256 internal constant GAS_SCAN_BOTTOM = 100_000;
     uint256 internal constant GAS_SCAN_STEP = 50_000;
 
@@ -660,24 +661,44 @@ contract TerminateAtRefusalTest is TerminateAtRefusalFixture {
         assertFalse(meta.currency(id).terminated, "nothing closed");
     }
 
-    /// @dev The floor on the gas left, which keeps a starved venue read from passing as silence: with less gas than
-    /// the venue reads can use, the door says so itself. The highest gas limit at which the call fails is found by
-    /// stepping down from one that closes the currency
-    function test_terminateAt_refusesWithTheGasFloorErrorWhenTheGasCannotCoverTheVenueReads() public {
+    /// @dev The refusal reads every venue before the mark does, and holds its own floor on the gas left: one read of
+    /// every venue's value, three capped calls each, with one frame more. Stepping the gas limit down from one that
+    /// closes the currency, every short call runs out of gas outright or reverts with a floor error, and some revert
+    /// with the refusal's own floor, which sits below the mark's
+    function test_terminateAt_holdsItsOwnGasFloorAheadOfTheMarksFloor() public {
         _ready();
         (uint256 lo,) = _band();
-        bytes memory failure;
-        for (uint256 limit = GAS_SCAN_TOP; failure.length == 0 && limit >= GAS_SCAN_BOTTOM; limit -= GAS_SCAN_STEP) {
+        uint256 refusalFloor = _ceil64(_ceil64(AYC_VALUE_READS * TEST_READ_GAS));
+        bool sawClose;
+        bool sawRefusalFloor;
+        for (uint256 limit = GAS_SCAN_TOP; limit >= GAS_SCAN_BOTTOM; limit -= GAS_SCAN_STEP) {
             uint256 snap = vm.snapshotState();
             vm.prank(curator);
-            try keeper.terminateAt{gas: limit}(id, lo) {}
-            catch (bytes memory err) {
-                failure = err;
+            try keeper.terminateAt{gas: limit}(id, lo) {
+                sawClose = true;
+            } catch (bytes memory err) {
+                if (err.length >= 4) {
+                    assertEq(bytes4(err), Errors.AYC__GasBelowFloor.selector, "a short call reverts with a floor");
+                    if (_floorRequired(err) == refusalFloor) sawRefusalFloor = true;
+                }
             }
             vm.revertToState(snap);
         }
-        assertGe(failure.length, 4, "a limit low enough to fail was found");
-        assertEq(bytes4(failure), Errors.AYC__GasBelowFloor.selector, "the first failure is the floor's");
+        assertTrue(sawClose, "the top of the scan closes the currency");
+        assertTrue(sawRefusalFloor, "a lower limit is refused by the refusal's own floor");
+    }
+
+    /// @dev The gas each venue read is held to be given, rounded up through one 63/64 reserve
+    function _ceil64(uint256 x) internal pure returns (uint256) {
+        return Math.mulDiv(x, 64, 63, Math.Rounding.Ceil);
+    }
+
+    /// @dev The second word of an AYC__GasBelowFloor revert: the gas the path required
+    function _floorRequired(bytes memory err) internal pure returns (uint256 required) {
+        // memory-safe: reads one word inside the revert data
+        assembly ("memory-safe") {
+            required := mload(add(err, 68))
+        }
     }
 
     /// @dev A stale venue reads at its last mark as a silent one does
