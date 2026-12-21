@@ -175,14 +175,8 @@ contract ssAMMHandler is Test {
         _ensurePool();
         bool zeroForOne = directionSeed % 2 == 0;
         (uint256 r0, uint256 r1) = hook.reserves();
-        uint256 rSpecified = exactOut ? (zeroForOne ? r1 : r0) : (zeroForOne ? r0 : r1);
-        uint256 hi = rSpecified / 10;
-        if (hi == 0) hi = 1;
-        uint256 lo = rSpecified / 1000 + 1;
-        if (lo > hi) lo = hi;
-        uint256 amount = bound(amountSeed, lo, hi);
-        bool dust = amountSeed % DUST_ONE_IN == 0;
-        if (dust) amount = bound(amountSeed >> 8, 1, hi < DUST_MAX ? hi : DUST_MAX);
+        (uint256 amount, bool dust) =
+            _swapAmount(amountSeed, exactOut ? (zeroForOne ? r1 : r0) : (zeroForOne ? r0 : r1));
 
         (uint256 dBefore, bool dBeforeOk) = _dOfForSwap(zeroForOne);
         try router.swap(
@@ -198,18 +192,37 @@ contract ssAMMHandler is Test {
             swapsLanded++;
             if (dust) dustSwapsLanded++;
         } catch (bytes memory reason) {
-            bytes memory inner = _hookError(reason);
-            if (_isNamedSwapRefusal(inner, exactOut, amount, zeroForOne ? r1 : r0, _skewed(r0, r1))) {
-                swapsRefused++;
-            } else {
-                if (unnamedSwapRefusals == 0) firstUnnamedSwapRefusal = inner;
-                unnamedSwapRefusals++;
-            }
+            _recordSwapRefusal(reason, exactOut, amount, zeroForOne ? r1 : r0, _skewed(r0, r1));
             return;
         }
 
         _assertDNeverFalls(zeroForOne, dBefore, dBeforeOk);
         _assertLedgerTracksCustody();
+    }
+
+    /// @dev The size of a swap against the leg it specifies: a tenth of the leg at most and a thousandth at least, and
+    /// one draw in `DUST_ONE_IN` a few raw units
+    function _swapAmount(uint256 amountSeed, uint256 rSpecified) internal pure returns (uint256 amount, bool dust) {
+        uint256 hi = rSpecified / 10;
+        if (hi == 0) hi = 1;
+        uint256 lo = rSpecified / 1000 + 1;
+        if (lo > hi) lo = hi;
+        amount = bound(amountSeed, lo, hi);
+        dust = amountSeed % DUST_ONE_IN == 0;
+        if (dust) amount = bound(amountSeed >> 8, 1, hi < DUST_MAX ? hi : DUST_MAX);
+    }
+
+    /// @dev Counts a refused swap as named or records its error
+    function _recordSwapRefusal(bytes memory reason, bool exactOut, uint256 amount, uint256 rOut, bool skewed)
+        internal
+    {
+        bytes memory inner = _hookError(reason);
+        if (_isNamedSwapRefusal(inner, exactOut, amount, rOut, skewed)) {
+            swapsRefused++;
+        } else {
+            if (unnamedSwapRefusals == 0) firstUnnamedSwapRefusal = inner;
+            unnamedSwapRefusals++;
+        }
     }
 
     /// @dev The refusals the pool makes by name for a swap, read from the error inside the PoolManager's wrapper: an
