@@ -474,11 +474,21 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         bool ftIsCurrency0
     ) public {
         exitGamma = bound(gammaSeed, 0, MAX_GAMMA);
+        uint256 rate = _fuzzRate(decade, rateSeed);
+        _fuzzSweep(rate, bound(usdcSeed, 100_000e6, WHOLE_OUTPUT), sizeSeed, ftIsCurrency0);
+    }
+
+    /// @dev A rate drawn from the decade `decade` (1 to 5, 5 to 50, 50 to 500, 500 to 5,000)
+    function _fuzzRate(uint256 decade, uint256 rateSeed) internal pure returns (uint256) {
         uint256[4] memory base = [uint256(1e18 + 1), 5e18, 50e18, 500e18];
         uint256[4] memory span = [uint256(4e18 - 1), 45e18, 450e18, 4_500e18];
         decade = bound(decade, 0, 3);
-        uint256 rate = base[decade] + bound(rateSeed, 0, span[decade]);
-        uint256 usdcIn = bound(usdcSeed, 100_000e6, WHOLE_OUTPUT);
+        return base[decade] + bound(rateSeed, 0, span[decade]);
+    }
+
+    /// @dev The fuzz's exits on one currency: the roots one to twelve wei above a unit at three places, six sized
+    /// from the seed and the whole holding, none of which may revert or fall back
+    function _fuzzSweep(uint256 rate, uint256 usdcIn, uint256 sizeSeed, bool ftIsCurrency0) internal {
         bytes32 id = _createInOrder("FZF", rate, rate / 20, ftIsCurrency0);
         uint256 held = _hold(id, usdcIn, 1);
         Tally memory t;

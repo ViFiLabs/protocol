@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {VifiUSDCFixture} from "test/VifiUSDC.t.sol";
+import {VifiUSDCFixture} from "test/vault/VifiUSDCFixture.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice A core that pays a claim nothing: only a one-unit claim is discharged unpaid, any larger claim refuses
