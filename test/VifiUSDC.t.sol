@@ -145,7 +145,7 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
 
     function test_deposit_revertsBelowTheFirstDepositFloor() public {
         vm.prank(alice);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__FirstDepositTooSmall.selector, ONE_USDC - 1, ONE_USDC));
         vault.deposit(ONE_USDC - 1, alice);
     }
 
@@ -396,9 +396,24 @@ contract VifiUSDCFulfilmentTest is VifiUSDCFixture {
         _deposit(alice, 10_000 * ONE_USDC);
         _request(alice, vault.balanceOf(alice));
 
+        uint64 epoch = vault.settlementEpochIndex();
+        (, uint64 eligible,,,,) = _epochView(epoch);
+
         vm.prank(keeper);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__EpochNotEligible.selector, epoch, eligible));
         vault.fulfillEpoch();
+
+        // One second short still refuses; the eligible second strikes the epoch.
+        vm.warp(eligible - 1);
+        vm.prank(keeper);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__EpochNotEligible.selector, epoch, eligible));
+        vault.fulfillEpoch();
+
+        vm.warp(eligible);
+        vm.prank(keeper);
+        vault.fulfillEpoch();
+        (,,,, uint256 obligation,) = _epochView(epoch);
+        assertGt(obligation, 0, "the eligible second did not strike the epoch");
     }
 
     /// @dev The delay rule. A short epoch pays what it has, pro-rata, at the struck price, and
@@ -583,7 +598,7 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
 
         uint256 claimable = vault.maxRedeem(alice);
         vm.prank(alice);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__ExceedsClaimable.selector, claimable + 1, claimable));
         vault.redeem(claimable + 1, alice, alice);
     }
 
