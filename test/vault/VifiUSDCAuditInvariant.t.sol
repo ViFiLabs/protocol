@@ -6,7 +6,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
-import {VifiUSDCFixture} from "test/VifiUSDC.t.sol";
+import {VifiUSDCFixture} from "test/vault/VifiUSDCFixture.sol";
 import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
 
 contract VifiUSDCAuditHandler is Test {
