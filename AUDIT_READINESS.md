@@ -480,3 +480,8 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | Priority | Item | Issue |
 |----------|------|-------|
 | Before mainnet deploy | Create the mainnet Safes and fill in the five role holders in `[governance.8453]`. After genesis the Owner Safe sets the Curator delay and the Admin Safe sets the role grant delay, both ruled at 1 day for mainnet and Base Sepolia, with `make propose-set-role-delays` (section 6) | issue #307 (Safes) |
+| Owner ruling | Cyfrin #7, cumulative extraction by repeated OTC cycles (pump, forward buy, push, reverse sell): no bound is recorded and no test checks one. A three-cycle search ended +931.35 USDC above the desk-off result (section 8) | no issue (the per-pump residual is [issue #385](https://github.com/ViFiLabs/protocol/issues/385), closed) |
+| Owner ruling | Whether a step cap or a floor on the Guarantors' share limits `setAlphaBps`. Only the Curator delay and the Guardian's cancel limit it today (section 8) | no issue |
+| Bound or acceptance | The pending-loss freeze has no time bound while a venue is silent at a mark inside each window, and no test pins the state (section 8) | no issue |
+| Owner ruling | Whether a pause stops the theta clock. A pause does not slow the run-down today (section 8) | [design docs issue 115](https://github.com/ViFiLabs/protocol_design_docs/issues/115) |
+| Low | The vault views read high, and nothing is emitted, during the one-mark lag after a raise (no funds are lost) | [issue #517](https://github.com/ViFiLabs/protocol/issues/517) |
