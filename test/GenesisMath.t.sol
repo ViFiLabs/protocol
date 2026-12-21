@@ -2,7 +2,9 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
+import {ORACLE_RATE_CEILING, ORACLE_RATE_FLOOR} from "src/oracle/OracleGateStorage.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice CM section 5.8 Example 5 is the acceptance test: canon states the expected
@@ -171,6 +173,215 @@ contract GenesisMathTest is Test {
         inputs[4] = vm.toString(i);
         inputs[5] = vm.toString(z);
         return abi.decode(vm.ffi(inputs), (uint256[7]));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Bounded fuzz                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    uint256 internal constant WAD = 1e18;
+    uint256 internal constant USDC_TO_WAD = 1e12;
+    /// @dev The largest provision the fuzz draws, USDC 6 dp: one billion dollars, far above any provision a launch uses
+    uint256 internal constant MAX_PROVISION = 1e15;
+    /// @dev The smallest provision whose genesis leaves the floors a margin to work in: 1e6 raw units is one dollar
+    uint256 internal constant MIN_FEASIBLE_PROVISION = 1e6;
+    /// @dev The largest buffer share the feasible region draws: half of the provision
+    uint256 internal constant MAX_FEASIBLE_ZETA = 0.5e18;
+
+    /// @notice Over the whole admitted rate range, a genesis either builds or refuses with one of its own two
+    /// errors, never with an arithmetic panic. A refusal names its cause: a zero pool leg only when the seeded
+    /// fiat floors to zero, infeasibility only when the seed and the Issuer's fiat exceed the mint. A build
+    /// conserves the fiat mint and rounds every leg down.
+    function test_fuzz_construct_buildsOrRefusesWithItsOwnErrors(
+        uint256 provision,
+        uint256 oR,
+        uint256 iR,
+        uint256 zeta
+    ) public view {
+        uint256 p = bound(provision, 1, MAX_PROVISION) * USDC_TO_WAD;
+        oR = bound(oR, ORACLE_RATE_FLOOR + 1, ORACLE_RATE_CEILING - 1);
+        iR = bound(iR, 1, ORACLE_RATE_CEILING - 1);
+        zeta = bound(zeta, 0, WAD - 1);
+
+        (bool ok, bytes4 sel, GenesisMath.Genesis memory g) = _tryConstruct(p, oR, iR, zeta);
+        if (ok) {
+            _assertBuilt(g, p, oR, iR, zeta);
+        } else if (sel == Errors.GenesisMath__ZeroPoolLeg.selector) {
+            uint256 xR = Math.mulDiv(WAD - zeta, p, WAD);
+            assertEq(Math.mulDiv(iR, xR, WAD), 0, "a zero pool leg is refused only when the seeded fiat floors to zero");
+        } else {
+            assertEq(sel, Errors.GenesisMath__Infeasible.selector, "any other refusal is the infeasibility check");
+            uint256 xR = Math.mulDiv(WAD - zeta, p, WAD);
+            uint256 claims = Math.mulDiv(iR, xR, WAD) + Math.mulDiv(Math.mulDiv(GenesisMath.IOTA, p, WAD), oR + iR, WAD);
+            assertGt(
+                claims, Math.mulDiv(xR, oR, WAD), "infeasible only when the seed and the Issuer's fiat exceed the mint"
+            );
+        }
+    }
+
+    /// @notice In the region where the premium is under half the reference rate and the buffer under half the
+    /// provision, a genesis of at least one dollar always builds
+    function test_fuzz_construct_buildsInTheFeasibleRegion(uint256 provision, uint256 oR, uint256 iR, uint256 zeta)
+        public
+        view
+    {
+        (uint256 p, uint256 o, uint256 i, uint256 z) = _feasibleInputs(provision, oR, iR, zeta);
+        (bool ok,, GenesisMath.Genesis memory g) = _tryConstruct(p, o, i, z);
+        assertTrue(ok, "the feasible region builds");
+        _assertBuilt(g, p, o, i, z);
+    }
+
+    /// @notice A larger provision never shrinks a leg of the genesis
+    function test_fuzz_construct_isMonotoneInTheProvision(
+        uint256 provision,
+        uint256 extra,
+        uint256 oR,
+        uint256 iR,
+        uint256 zeta
+    ) public view {
+        (uint256 p1, uint256 o, uint256 i, uint256 z) = _feasibleInputs(provision, oR, iR, zeta);
+        uint256 p2 = bound(extra, p1, MAX_PROVISION * USDC_TO_WAD);
+        (bool ok1,, GenesisMath.Genesis memory a) = _tryConstruct(p1, o, i, z);
+        (bool ok2,, GenesisMath.Genesis memory b) = _tryConstruct(p2, o, i, z);
+        assertTrue(ok1 && ok2, "both build in the feasible region");
+        assertGe(b.xR, a.xR, "the seeded redemption tokens");
+        assertGe(b.f0, a.f0, "the fiat mint");
+        assertGe(b.yF, a.yF, "the pool's fiat");
+        assertGe(b.wF, a.wF, "the Issuer's fiat");
+        assertGe(b.cU, a.cU, "the buffer");
+    }
+
+    /// @notice A larger buffer share moves value from the seed to the buffer and leaves the Issuer's fiat alone
+    function test_fuzz_construct_aLargerBufferShrinksTheSeedAndGrowsTheBuffer(
+        uint256 provision,
+        uint256 oR,
+        uint256 iR,
+        uint256 zeta1,
+        uint256 zeta2
+    ) public view {
+        (uint256 p, uint256 o, uint256 i, uint256 z1) = _feasibleInputs(provision, oR, iR, zeta1);
+        uint256 z2 = bound(zeta2, z1, MAX_FEASIBLE_ZETA);
+        (bool ok1,, GenesisMath.Genesis memory a) = _tryConstruct(p, o, i, z1);
+        (bool ok2,, GenesisMath.Genesis memory b) = _tryConstruct(p, o, i, z2);
+        assertTrue(ok1 && ok2, "both build in the feasible region");
+        assertLe(b.xR, a.xR, "the seed shrinks");
+        assertLe(b.f0, a.f0, "so does the fiat mint");
+        assertLe(b.yF, a.yF, "and the pool's fiat");
+        assertGe(b.cU, a.cU, "the buffer grows");
+        assertEq(b.wF, a.wF, "the Issuer's fiat does not depend on the buffer");
+    }
+
+    /// @notice A dearer premium never turns a refusal into a build: if a premium is refused as infeasible, every
+    /// larger premium is too, and if a premium builds, every smaller one builds or floors the pool's fiat to zero
+    function test_fuzz_construct_feasibilityIsMonotoneInThePremium(
+        uint256 provision,
+        uint256 oR,
+        uint256 iR1,
+        uint256 iR2,
+        uint256 zeta
+    ) public view {
+        uint256 p = bound(provision, 1, MAX_PROVISION) * USDC_TO_WAD;
+        oR = bound(oR, ORACLE_RATE_FLOOR + 1, ORACLE_RATE_CEILING - 1);
+        uint256 low = bound(iR1, 1, 3 * oR);
+        uint256 high = bound(iR2, low, 3 * oR);
+        zeta = bound(zeta, 0, WAD - 1);
+
+        (bool okLow, bytes4 selLow,) = _tryConstruct(p, oR, low, zeta);
+        (bool okHigh, bytes4 selHigh,) = _tryConstruct(p, oR, high, zeta);
+        if (!okLow && selLow == Errors.GenesisMath__Infeasible.selector) {
+            assertFalse(okHigh, "a larger premium of an infeasible genesis does not build");
+            assertEq(selHigh, Errors.GenesisMath__Infeasible.selector, "and is refused as infeasible");
+        }
+        if (okHigh) {
+            assertTrue(
+                okLow || selLow == Errors.GenesisMath__ZeroPoolLeg.selector,
+                "a smaller premium of a built genesis builds"
+            );
+        }
+    }
+
+    /// @notice The Issuer's stake is a tenth of the provision rounded up, whatever the provision, so it never falls
+    /// short of the fiat share genesis books for the Issuer
+    function test_fuzz_issuerUsdc_isATenthRoundedUp(uint256 provision) public pure {
+        assertEq(GenesisMath.issuerUsdc(provision), Math.ceilDiv(provision, 10), "a tenth, rounded up");
+
+        uint256 usdc = provision % (MAX_PROVISION + 1);
+        assertGe(
+            GenesisMath.issuerUsdc(usdc) * USDC_TO_WAD,
+            Math.mulDiv(GenesisMath.IOTA, usdc * USDC_TO_WAD, WAD),
+            "covers the Issuer's genesis share"
+        );
+    }
+
+    /// @notice The top of the admitted range builds without overflow: the largest provision at the highest rate
+    /// with a premium of half of it, and at the lowest rate with the smallest premium that keeps a pool leg
+    function test_construct_atTheTopOfTheAdmittedRange() public view {
+        uint256 p = MAX_PROVISION * USDC_TO_WAD;
+        uint256 oR = ORACLE_RATE_CEILING - 1;
+        (bool ok,, GenesisMath.Genesis memory g) = _tryConstruct(p, oR, oR / 2, 0);
+        assertTrue(ok, "builds at the largest provision and rate");
+        _assertBuilt(g, p, oR, oR / 2, 0);
+
+        oR = ORACLE_RATE_FLOOR + 1;
+        (ok,, g) = _tryConstruct(p, oR, 2, 0);
+        assertTrue(ok, "builds at the lowest rate");
+        _assertBuilt(g, p, oR, 2, 0);
+    }
+
+    /// @dev Inputs inside the region where a genesis always builds: a provision of at least one dollar, a rate in
+    /// the admitted range, a premium of at least 2 wei and under half the rate, and a buffer share of at most half
+    function _feasibleInputs(uint256 provision, uint256 oR, uint256 iR, uint256 zeta)
+        internal
+        pure
+        returns (uint256 p, uint256 o, uint256 i, uint256 z)
+    {
+        p = bound(provision, MIN_FEASIBLE_PROVISION, MAX_PROVISION) * USDC_TO_WAD;
+        o = bound(oR, ORACLE_RATE_FLOOR + 1, ORACLE_RATE_CEILING - 1);
+        i = bound(iR, 2, o / 2);
+        z = bound(zeta, 0, MAX_FEASIBLE_ZETA);
+    }
+
+    function _tryConstruct(uint256 p, uint256 o, uint256 i, uint256 z)
+        internal
+        view
+        returns (bool ok, bytes4 sel, GenesisMath.Genesis memory g)
+    {
+        try this.constructExternal(p, o, i, z) returns (GenesisMath.Genesis memory built) {
+            return (true, bytes4(0), built);
+        } catch (bytes memory reason) {
+            return (false, bytes4(reason), g);
+        }
+    }
+
+    /// @dev What every genesis that builds obeys: the fiat mint is seeded, owed or parked and nothing else, the
+    /// provision is split into the seed and the buffer without gaining a wei, and each leg is its exact value
+    /// rounded down
+    function _assertBuilt(GenesisMath.Genesis memory g, uint256 p, uint256 oR, uint256 iR, uint256 zeta) internal pure {
+        assertEq(g.f0, g.yF + g.wF + g.zF, "every fiat token minted is seeded, owed or parked");
+        assertGt(g.yF, 0, "the pool has a fiat leg");
+        assertLe(g.xR + g.cU, p, "the seed and the buffer never exceed the provision");
+        assertGe(g.xR + g.cU + 1, p, "and lose at most one wei to rounding");
+
+        _assertRoundedDown(g.xR, (WAD - zeta) * p, WAD, 0, "xR");
+        _assertRoundedDown(g.cU, zeta * p, WAD, 0, "cU");
+        _assertRoundedDown(g.f0, g.xR * oR, WAD, 0, "f0");
+        _assertRoundedDown(g.yF, g.xR * iR, WAD, 0, "yF");
+        // The Issuer's fiat is its exact value less the floor of its inner step and of its own
+        _assertRoundedDown(g.wF, GenesisMath.IOTA * p * (oR + iR), WAD * WAD, (oR + iR) / WAD + 1, "wF");
+    }
+
+    /// @dev `value` is `numerator / denominator` rounded down: never above it, and short of it by at most `slack`
+    function _assertRoundedDown(
+        uint256 value,
+        uint256 numerator,
+        uint256 denominator,
+        uint256 slack,
+        string memory label
+    ) internal pure {
+        assertLe(value * denominator, numerator, string.concat(label, " is never above its exact value"));
+        assertGt(
+            (value + slack + 1) * denominator, numerator, string.concat(label, " is within a floor of its exact value")
+        );
     }
 
     function constructExternal(uint256 p, uint256 o, uint256 i, uint256 z)
