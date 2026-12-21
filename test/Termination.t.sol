@@ -11,6 +11,7 @@ import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {AYC_GAIN_BPS, AYC_GAIN_ELAPSED_CAP, AYC_GAIN_YEAR} from "src/lib/AycLib.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -5332,6 +5333,73 @@ contract TerminationTest is ForkFixture {
             "and the rest stays in the venue"
         );
         assertEq(meta.currency(dead).sU, deadEscrow, "and none of it to the terminated one");
+    }
+
+    /// @dev The same state over the input space the caveat states: any venue gain up to its ceiling, any part of the
+    /// float redeemed, and any wait before a currency is admitted. With no live currency the mark books nothing, the
+    /// redemption is paid from the float alone, the gain stays in the venue, and the first mark after an admission
+    /// books no more than the venue's gain allowance, and never past the gain ceiling
+    /// @dev Each run builds a terminated currency on the fork, as the unmarked-yield fuzz tests above do, so the run
+    /// count is capped per profile
+    /// forge-config: default.fuzz.runs = 16
+    /// forge-config: pr.fuzz.runs = 1000
+    /// forge-config: ci.fuzz.runs = 1000
+    function test_fuzz_lastTermination_venueGainStaysOutOfNavUntilACurrencyIsAdmitted(
+        uint256 gainSeed,
+        uint256 drawSeed,
+        uint256 waitSeed
+    ) public {
+        uint256 tolerance = 10; // raw units: the venue's rounding reserve and the per-currency floor
+        (bytes32 dead,,) = _terminatedWithHolder();
+        uint256 deadEscrow = meta.currency(dead).sU;
+        uint256 valueBefore = _donateUnmarkedYield(bound(gainSeed, 1, MAX_GAIN_BPS));
+        uint256 marked = meta.aycMarked(address(adapter));
+        uint256 gain = valueBefore - marked;
+        assertGt(gain, 0, "not vacuous: the venue holds a gain over its watermark");
+
+        assertEq(keeper.markYield(), 0, "with no live currency the mark books nothing");
+        assertEq(meta.aycMarked(address(adapter)), marked, "the watermark holds");
+        assertEq(meta.currency(dead).sU, deadEscrow, "the terminated currency's escrow is untouched");
+        assertEq(meta.nav(), meta.aU() * USDC_TO_WAD, "nav is the float alone, so the gain is not in it");
+
+        uint256 maxDraw = meta.maxDraw();
+        assertGt(maxDraw, 0, "not vacuous: there is float to redeem");
+        uint256 draw = bound(drawSeed, 1, maxDraw);
+        vm.prank(lp);
+        uint256 delivered = meta.drawFloat(draw);
+        assertApproxEqAbs(delivered, draw, tolerance, "the redemption is paid the float and no part of the gain");
+        assertEq(meta.nav(), meta.aU() * USDC_TO_WAD, "nav is still the float alone");
+        assertApproxEqAbs(
+            aycValueOf(meta) - meta.aycMarked(address(adapter)), gain, tolerance, "the gain is still in the venue"
+        );
+
+        _assertLateAdmissionBooksNoMoreThanTheAllowance(bound(waitSeed, 1 days, 30 days), tolerance);
+        assertEq(meta.currency(dead).sU, deadEscrow, "and none of it to the terminated one");
+    }
+
+    /// @dev Admits a currency after `wait` and checks the first mark: it books the venue's gain up to its allowance
+    /// for the time since the last mark, and the watermark stays under the gain ceiling over the cost basis
+    function _assertLateAdmissionBooksNoMoreThanTheAllowance(uint256 wait, uint256 tolerance) internal {
+        bytes32 live = _openCurrency(ZETA_HALF, "GHS");
+        vm.warp(vm.getBlockTimestamp() + wait);
+        uint256 gain = aycValueOf(meta) - meta.aycMarked(address(adapter));
+        uint256 allowance = Math.mulDiv(
+            Math.max(meta.aycMarked(address(adapter)), adapter.principal()),
+            TEST_GAIN_RATE_BPS * Math.min(wait, AYC_GAIN_ELAPSED_CAP),
+            AYC_GAIN_BPS * AYC_GAIN_YEAR
+        );
+        uint256 liveEscrow = meta.currency(live).sU;
+        uint256 booked = keeper.markYield();
+        uint256 expected = Math.min(gain, allowance);
+        assertGt(booked, 0, "not vacuous: the admitted currency took a gain");
+        assertLe(booked, expected + tolerance, "the mark books no more than the gain and the allowance");
+        assertGe(booked + tolerance, expected, "and it books the smaller of the two");
+        assertEq(meta.currency(live).sU - liveEscrow, booked, "to the new currency's escrow");
+        assertLe(
+            meta.aycMarked(address(adapter)),
+            adapter.principal() * (10_000 + MAX_GAIN_BPS) / 10_000 + tolerance,
+            "the counted part stays under the venue's gain ceiling"
+        );
     }
 }
 
