@@ -260,7 +260,8 @@ contract AycMarkOrderHarness {
     }
 }
 
-contract AYCMarkOrderTest is Test {
+/// @notice The two-venue setup the unit tests and the stateful settlement campaign share, so the unit tests run once
+abstract contract AYCMarkOrderFixture is Test {
     AdapterAssetMock internal asset;
     AycMarkOrderHarness internal metaVifi;
     FaultyAYCAdapter internal first;
@@ -278,7 +279,9 @@ contract AYCMarkOrderTest is Test {
         metaVifi.deploy(address(second), 22e6);
         first.setCannotPay(true);
     }
+}
 
+contract AYCMarkOrderTest is AYCMarkOrderFixture {
     /// @dev The gain is within one week's allowance of the venue, so a mark first books it whole. A payout first
     /// carries the part above the watermark and leaves the rest with the venue, whose base the pull has cut, so that
     /// rest waits on its own bound. Either order, every unit of the gain is booked, carried or still unbooked, once
@@ -652,7 +655,7 @@ contract AYCSettlementHandler is Test {
 /// forge-config: ci.invariant.fail-on-revert = true
 /// forge-config: nightly.invariant.fail-on-revert = true
 /// forge-config: debug.invariant.fail-on-revert = true
-contract AYCSettlementInvariantTest is AYCMarkOrderTest {
+contract AYCSettlementInvariantTest is AYCMarkOrderFixture {
     function setUp() public override {
         super.setUp();
         targetContract(address(new AYCSettlementHandler(metaVifi, asset, second)));
