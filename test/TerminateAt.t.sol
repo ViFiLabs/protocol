@@ -572,6 +572,12 @@ abstract contract TerminateAtRefusalFixture is ForcedTerminationFixture {
 contract TerminateAtRefusalTest is TerminateAtRefusalFixture {
     // One day past the 21 days of price age the fixture's venue admits
     uint256 internal constant PAST_MAX_AGE = 22 days;
+    // The freeze window the fixture's venue is listed with
+    uint256 internal constant FIXTURE_FREEZE_WINDOW = 7 days;
+    // The gas limits the floor test steps through: from above what a close uses, down in steps
+    uint256 internal constant GAS_SCAN_TOP = 1_500_000;
+    uint256 internal constant GAS_SCAN_BOTTOM = 100_000;
+    uint256 internal constant GAS_SCAN_STEP = 50_000;
 
     function test_terminateAt_refusesEveryRateWhileALossIsPending() public {
         _pendLoss();
@@ -635,6 +641,43 @@ contract TerminateAtRefusalTest is TerminateAtRefusalFixture {
         vm.clearMockedCalls();
         _impair(loss);
         _refusesAtEveryRate(abi.encodeWithSelector(Errors.Core__TerminateAtLossStands.selector, _doorPast()));
+    }
+
+    /// @dev Past its freeze window a silent venue is no longer frozen, but it still counts at its last mark, so a loss
+    /// behind the silence is still unseen: the door refuses on the silence, not on the freeze
+    function test_terminateAt_refusesAVenueStillSilentAfterItsFreezeWindow() public {
+        vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
+        keeper.markYield();
+        (, address[] memory silent, uint256 frozenInside) = meta.aycStatus();
+        assertEq(silent.length, 1, "the venue reads untrusted");
+        assertGt(frozenInside, 0, "inside the window its value is frozen");
+
+        vm.warp(block.timestamp + FIXTURE_FREEZE_WINDOW + 1);
+        (,, uint256 frozenPast) = meta.aycStatus();
+        assertEq(frozenPast, 0, "past the window nothing is frozen");
+        _ready();
+        _refusesAtEveryRate(abi.encodeWithSelector(Errors.Core__TerminateAtVenueSilent.selector, address(adapter)));
+        assertFalse(meta.currency(id).terminated, "nothing closed");
+    }
+
+    /// @dev The floor on the gas left, which keeps a starved venue read from passing as silence: with less gas than
+    /// the venue reads can use, the door says so itself. The highest gas limit at which the call fails is found by
+    /// stepping down from one that closes the currency
+    function test_terminateAt_refusesWithTheGasFloorErrorWhenTheGasCannotCoverTheVenueReads() public {
+        _ready();
+        (uint256 lo,) = _band();
+        bytes memory failure;
+        for (uint256 limit = GAS_SCAN_TOP; failure.length == 0 && limit >= GAS_SCAN_BOTTOM; limit -= GAS_SCAN_STEP) {
+            uint256 snap = vm.snapshotState();
+            vm.prank(curator);
+            try keeper.terminateAt{gas: limit}(id, lo) {}
+            catch (bytes memory err) {
+                failure = err;
+            }
+            vm.revertToState(snap);
+        }
+        assertGe(failure.length, 4, "a limit low enough to fail was found");
+        assertEq(bytes4(failure), Errors.AYC__GasBelowFloor.selector, "the first failure is the floor's");
     }
 
     /// @dev A stale venue reads at its last mark as a silent one does

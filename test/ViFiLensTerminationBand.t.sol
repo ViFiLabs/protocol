@@ -10,6 +10,13 @@ import {PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 /// @dev The fixture is the one the refusal tests use: a loss and a silent venue are placed the same way, and the
 /// door's answer is read next to the lens's.
 contract ViFiLensTerminationBandTest is TerminateAtRefusalFixture {
+    // One day past the 21 days of price age the fixture's venue admits
+    uint256 internal constant PAST_MAX_AGE = 22 days;
+    // A loss past the claim, below the float reserved for the struck epoch, USDC 6 dp
+    uint256 internal constant LOSS_PAST_CLAIM = 5_000e6;
+    // The scale from USDC to redemption-token units
+    uint256 internal constant USDC_TO_WAD_T = 1e12;
+
     function _flags() internal view returns (bool lossPending, bool venueSilent) {
         (,,, lossPending, venueSilent) = lens.terminationBand(id);
     }
@@ -54,6 +61,51 @@ contract ViFiLensTerminationBandTest is TerminateAtRefusalFixture {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__TerminateAtVenueSilent.selector, address(adapter)));
         keeper.terminateAt(id, lo);
+    }
+
+    /// @dev A venue whose price is older than the age it was listed for counts as silent, as the door counts it
+    function test_terminationBand_flagsAVenueWithAStalePrice() public {
+        vm.mockCall(
+            address(adapter),
+            abi.encodeWithSelector(adapter.priceUpdatedAt.selector),
+            abi.encode(block.timestamp - PAST_MAX_AGE)
+        );
+        (bool pending, bool silent) = _flags();
+        assertFalse(pending, "no loss shows");
+        assertTrue(silent, "the stale venue is silent");
+
+        _ready();
+        (uint256 lo,) = _band();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__TerminateAtVenueSilent.selector, address(adapter)));
+        keeper.terminateAt(id, lo);
+    }
+
+    /// @dev With float reserved for a struck epoch the view asks each currency for what the raise asks of it. The
+    /// loss is below the reserved float, so a view that counted the reservation in the claim would find no loss.
+    /// The sweep of the rounding dust goes to the first currency registered, as in the raise
+    function test_realizationShare_isTheRaisesDemandWhileFloatIsReserved() public {
+        _reserve();
+        assertGt(meta.aResU(), LOSS_PAST_CLAIM, "the reservation is larger than the loss");
+        _impairPast(LOSS_PAST_CLAIM);
+
+        uint256 shareFirst = lens.realizationShare(id);
+        uint256 shareSecond = lens.realizationShare(second);
+        assertGt(shareFirst, 0, "the first currency is asked for something");
+        assertGt(shareSecond, 0, "and so is the second");
+        uint256 sweep = LOSS_PAST_CLAIM - shareFirst - shareSecond;
+        assertLt(sweep, 3, "what the shares leave is rounding dust");
+
+        uint256 supplyFirst = meta.currency(id).rt.totalSupply();
+        uint256 supplySecond = meta.currency(second).rt.totalSupply();
+        (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
+
+        assertEq(realized, LOSS_PAST_CLAIM, "the raise places the loss");
+        assertEq(unmet, 0, "with nothing left over");
+        assertEq((supplySecond - meta.currency(second).rt.totalSupply()) / USDC_TO_WAD_T, shareSecond, "second share");
+        assertEq(
+            (supplyFirst - meta.currency(id).rt.totalSupply()) / USDC_TO_WAD_T, shareFirst + sweep, "first share + dust"
+        );
     }
 
     function test_terminationBand_clearsOnceTheLossIsGone() public {
