@@ -89,6 +89,19 @@ interface IVifiKeeper is IUnlockCallback {
     /// @return vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
     function declareTermination(bytes32 id) external returns (uint256 vaultTake);
 
+    /// @notice Terminates a paused currency the Guardian has co-signed, at a lock rate the Curator chooses
+    /// @dev Curator only. The Curator chooses the rate every holder is paid at, inside the band the core checks:
+    /// no lower than the protocol rate and no higher than the average rate an exit of all the circulating fiat
+    /// would pay through the vpAMM. lockedD is fiat per redemption token, WAD, the scale of the spot lock the
+    /// other doors use. The core reverts unless the protocol or id is paused and the co-sign is still valid. It
+    /// emits the Curator's address and the rate, so the chain shows who set it. Termination is not a timelocked
+    /// action, so the Curator's execution delay does not apply. Reverts with Keeper__NotCurator for any other
+    /// caller
+    /// @param id The currency to terminate
+    /// @param lockedD The rate to lock, fiat per redemption token, WAD
+    /// @return vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
+    function terminateAt(bytes32 id, uint256 lockedD) external returns (uint256 vaultTake);
+
     /// @notice Runs the termination rule for id
     /// @dev Permissionless. It opens a fresh lock for the one call, and PoolManager.unlock refuses to open inside
     /// another lock, so nothing can swap the vpAMM ahead of the rate a close locks in the same lock
