@@ -57,6 +57,16 @@ contract Otc420SingleDoorTest is ForkFixture {
     uint256 internal constant CAP_BPS = 5; // the ruled cap, bps of nav()
     uint256 internal constant SWING_BPS = 2 * CAP_BPS;
     int256 internal constant UNITS = 5;
+    // The fuzzed ranges, USDC 6 decimals: the buy and the queued batch, from a fraction of the pinned flows to past
+    // them, the hub the desk draws on, and the holder's sale that lowers the effect to the bottom of the band
+    uint256 internal constant FUZZ_BUY_MIN = 1_000e6;
+    uint256 internal constant FUZZ_BUY_MAX = 40_000e6;
+    uint256 internal constant FUZZ_BATCH_MIN = 10_000e6;
+    uint256 internal constant FUZZ_BATCH_MAX = 100_000e6;
+    uint256 internal constant FUZZ_HUB_MIN = 1_000e6;
+    uint256 internal constant FUZZ_HUB_MAX = 60_000e6;
+    uint256 internal constant FUZZ_SALE_MIN = 100e6;
+    uint256 internal constant FUZZ_SALE_MAX = 8_000e6;
 
     MetaVifi internal meta;
     VifiUSDC internal vault;
@@ -694,6 +704,62 @@ contract Otc420SingleDoorTest is ForkFixture {
         uint256 x = Math.mulDiv(large.deskIn, 1e18, 1e18 - GAMMA_20BPS);
         Out memory o = _flowFSwing("F swing, X = the desk fill", SWING_SALE, x);
         _pin(o, 51_207_214, 36_447_206, 36_575_545);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Tests: F, fuzzed                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev One of the desk's three open settings; the desk-off setting is the baseline the flows compare against
+    function _openSetting(uint8 pick) internal pure returns (Doors) {
+        uint8 which = pick % 3;
+        if (which == 0) return Doors.Both;
+        return which == 1 ? Doors.ForwardOnly : Doors.ReverseOnly;
+    }
+
+    /// @dev For any buy, any queued batch, any hub, any open setting for the buy and the sell and any wait between
+    /// the legs, the desk adds to a queued redeemer's strike gain no more than twice the cap as a share of its batch
+    /// @dev Each run boots the system twice, with the desk on and off: 128 runs of this and of the test below took
+    /// 38 seconds together, so the run count is capped per profile
+    /// forge-config: default.fuzz.runs = 8
+    /// forge-config: pr.fuzz.runs = 500
+    /// forge-config: ci.fuzz.runs = 500
+    /// forge-config: nightly.fuzz.runs = 2000
+    function test_fuzz_F_theDeskAddsNoMoreThanTwiceTheCapToARedeemersStrikeGain(
+        uint256 buySeed,
+        uint256 batchSeed,
+        uint256 hubSeed,
+        uint256 waitSeed,
+        uint8 buyDoor,
+        uint8 sellDoor
+    ) public {
+        _flowF(
+            "F fuzzed",
+            _openSetting(buyDoor),
+            _openSetting(sellDoor),
+            bound(waitSeed, 0, 30 days),
+            bound(buySeed, FUZZ_BUY_MIN, FUZZ_BUY_MAX),
+            bound(batchSeed, FUZZ_BATCH_MIN, FUZZ_BATCH_MAX),
+            bound(hubSeed, FUZZ_HUB_MIN, FUZZ_HUB_MAX)
+        );
+    }
+
+    /// @dev The same from the bottom of the band, where the redeemer's buy has twice the room: after a holder's sale of
+    /// any size takes the desk's effect to the bottom, any buy leaves the desk's addition inside the same bound
+    /// @dev Each run boots the system twice, so the run count is capped per profile as the test above is
+    /// forge-config: default.fuzz.runs = 8
+    /// forge-config: pr.fuzz.runs = 500
+    /// forge-config: ci.fuzz.runs = 500
+    /// forge-config: nightly.fuzz.runs = 2000
+    function test_fuzz_F_theDeskAddsNoMoreFromTheBottomOfTheBand(uint256 saleSeed, uint256 buySeed) public {
+        uint256 saleWorth = bound(saleSeed, FUZZ_SALE_MIN, FUZZ_SALE_MAX);
+        uint256 x = bound(buySeed, FUZZ_BUY_MIN, FUZZ_BUY_MAX);
+        uint256 snap = vm.snapshotState();
+        Out memory o = _runFSwing("F swing fuzzed", Doors.Both, saleWorth, x);
+        vm.revertToState(snap);
+        vm.clearMockedCalls();
+        Out memory off = _runFSwing("F swing fuzzed, desk off", Doors.Off, saleWorth, x);
+        _assertAddedNoMore(o.gain - off.gain, o.notional, "the desk's addition to the strike gain");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

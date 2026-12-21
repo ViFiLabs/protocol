@@ -494,6 +494,42 @@ contract OtcNavCapTest is OtcDeskFixture {
         }
     }
 
+    /// @dev The same bound with two live currencies, over any sequence of forward and reverse requests of any size on
+    /// either one: after every fill each currency's effect, and their sum, sit in the band or between their old value
+    /// and zero
+    /// @dev Each run opens a second currency on the fork and makes six fills: 256 runs took 21 seconds, so the run
+    /// count is capped per profile
+    /// forge-config: default.fuzz.runs = 32
+    /// forge-config: pr.fuzz.runs = 1000
+    /// forge-config: ci.fuzz.runs = 1000
+    /// forge-config: nightly.fuzz.runs = 5000
+    function test_fuzz_theBandHoldsPerCurrencyAndSummedOverTwoCurrencies(uint256 seed) public {
+        bytes32 id2 = _second();
+        _holderWithFiat(id, HOLDER_BUY);
+        _holderWithFiat(id2, HOLDER_BUY);
+        for (uint256 i = 0; i < FUZZ_STEPS; i++) {
+            _nextBlock();
+            uint256 pick = uint256(keccak256(abi.encode(seed, i)));
+            bytes32 ccy = pick % 2 == 0 ? id : id2;
+            int256[2] memory before_ = [_effect(id), _effect(id2)];
+            int256 s0 = _sumEffect();
+            int256 cap0 = _cap();
+            bool forward = (pick >> 1) % 2 == 0 || _held(ccy) == 0;
+            if (forward) {
+                _fillForward(ccy, bound(pick >> 8, 1e6, LARGE));
+            } else {
+                _fillReverse(ccy, bound(pick >> 8, 1e18, _held(ccy)));
+            }
+            for (uint256 k = 0; k < live.length; k++) {
+                int256 e1 = _effect(live[k]);
+                assertLe(e1, _max(cap0, before_[k]) + UNITS, "a currency's effect, top");
+                assertGe(e1, _min(-cap0, before_[k]) - UNITS, "a currency's effect, bottom");
+            }
+            assertLe(_sumEffect(), _max(cap0, s0) + UNITS, "the sum, top");
+            assertGe(_sumEffect(), _min(-cap0, s0) - UNITS, "the sum, bottom");
+        }
+    }
+
     /// @dev A fill that moves the effect toward zero is never clipped: after the effect sits at the top, a reverse
     /// fill of any size up to the room below it is whole
     function test_reducingFill_isNeverClipped() public {
