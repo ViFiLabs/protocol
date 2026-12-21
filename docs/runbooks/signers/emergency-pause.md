@@ -136,6 +136,8 @@ Then sign. The last signer executes.
 
 Before signing, read `ViFiLens.terminationBand(id)`. If `lossPending` is true, run `markYield` or `realizeForLoss` and read again. If `venueSilent` is true, wait for the venue or write its mark down; a stale sUSDS rate also counts as a silent venue. When both are false, any rate in the band is accepted; the default is the top. If a loss stays pending, `terminateAt` cannot close the currency. The forced close at spot follows when the loss window ends.
 
+To close a currency at a chosen rate: (1) the Guardian pauses the currency or the protocol; (2) the Guardian co-signs with `cosignTermination(id)`; (3) the Curator reads `ViFiLens.terminationBand(id)` as above, picks `lockedD` in WAD inside the band, and calls `VifiKeeper.terminateAt(id, lockedD)` within seven days of the co-sign. The call has no execution delay. The pause stays on, so claims wait for its release; the rate does not change. A rate outside the band, a missing or lapsed co-sign, no pause, a standing loss or a silent venue reverts.
+
 ## If Safe{Wallet} is down, or you cannot reach enough signers
 
 - **Safe{Wallet} is down:** use the backup interface that the team has agreed (TBD). The calldata above works in any interface.
