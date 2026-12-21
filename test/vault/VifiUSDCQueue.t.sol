@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {VifiUSDCFixture} from "test/VifiUSDC.t.sol";
+import {VifiUSDCFixture} from "test/vault/VifiUSDCFixture.sol";
 
 /// @notice A year of dust redemption requests queued on one controller by a third party, each in its own epoch, ahead
 /// of that controller's own request. Anyone may name any controller on a request and only the owner of the shares is
