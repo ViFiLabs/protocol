@@ -26,6 +26,12 @@ import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 
 import {Errors} from "src/utils/Errors.sol";
 
+import {CoreLib} from "src/lib/CoreLib.sol";
+
+import {ExitMath} from "src/math/ExitMath.sol";
+
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 /// @notice Differential suite for the read lens: every getter that restates a core figure is asserted
 /// against the core's own answer for the same quantity, over a real genesis
 /// on the rented stack. A wrong decode cannot agree by construction.
@@ -337,6 +343,42 @@ contract ViFiLensTest is ForkFixture {
     function test_realizationShare_refusesWhileTheVaultClaimCoversTheLoss() public {
         vm.expectPartialRevert(Errors.Core__ForcedRealizationNotRequired.selector);
         lens.realizationShare(ccy);
+    }
+
+    /// @dev The band terminateAt accepts, restated from the pool's reserves: the protocol rate up to the circulating
+    /// fiat over what an exit of all of it buys, rounded up. The spot is the other doors' lock
+    function test_terminationBand_matchesTheFixturesRestatement() public view {
+        (uint256 lo, uint256 spot, uint256 hi, bool lossPending) = lens.terminationBand(ccy);
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
+        (uint256 xR, uint256 yF) = CoreLib.reservesAt(c.vpammKey, c.ftIsCurrency0);
+        uint256 wF = c.ft.totalSupply() - yF - c.zF;
+        assertEq(lo, _pR(metaVifi, ccy), "the bottom is the protocol rate");
+        assertEq(spot, _dMark(metaVifi, ccy), "the spot is pR + rho");
+        assertEq(hi, Math.mulDiv(wF, 1e18, ExitMath.optimalR(wF, xR, yF, lo), Math.Rounding.Ceil), "the top");
+        assertGe(hi, spot, "the spot is inside the band");
+        assertLe(lo, spot, "and above its bottom");
+        assertFalse(lossPending, "no loss stands on a backed core");
+    }
+
+    /// @dev With no redemption tokens in the pool an exit buys nothing, and the top is the spot
+    function test_terminationBand_aPoolWithNoRedemptionTokensTopsAtTheSpot() public {
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
+        vm.mockCall(
+            address(c.vpammKey.hooks),
+            abi.encodeCall(IvpAMMHook.reserves, (PoolIdLibrary.toId(c.vpammKey))),
+            abi.encode(uint256(0), uint256(0))
+        );
+        (, uint256 spot, uint256 hi,) = lens.terminationBand(ccy);
+        assertEq(hi, spot, "the top is the spot");
+    }
+
+    function test_terminationBand_refusesAClosedAndAnUnknownCurrency() public {
+        bytes32 unknown = keccak256("UNKNOWN.v1");
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UnknownCurrency.selector, unknown));
+        lens.terminationBand(unknown);
+        _closeTheCurrency();
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, ccy));
+        lens.terminationBand(ccy);
     }
 
     function test_getters_gas() public {

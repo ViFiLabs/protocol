@@ -514,6 +514,24 @@ contract TerminateAtPendingLossTest is ForcedTerminationFixture {
         assertEq(paid, Math.mulDiv(ft, 1e18, hi) / 1e12, "the holder is paid at the top of the band");
     }
 
+    /// @dev The lens names the one rate terminateAt takes while a loss stands, and the rate it hands back is accepted
+    function test_terminationBand_flagsAPendingLossAndNamesTheTop() public {
+        (uint256 lo0, uint256 spot0, uint256 hi0, bool pending0) = lens.terminationBand(id);
+        assertFalse(pending0, "no loss yet");
+        (uint256 lo, uint256 hi) = _band();
+        assertEq(lo0, lo, "the bottom");
+        assertEq(hi0, hi, "the top");
+        assertGe(hi0, spot0, "the spot is inside the band");
+
+        _pendLoss();
+        (,, uint256 hi1, bool pending1) = lens.terminationBand(id);
+        assertTrue(pending1, "a loss past the vault's claim stands");
+        _ready();
+        vm.prank(curator);
+        keeper.terminateAt(id, hi1);
+        assertEq(meta.currency(id).lockedD, hi1, "the top the lens named closed it");
+    }
+
     function test_terminateAt_allowsALowerRateOnceTheLossIsGone() public {
         _pendLoss();
         vm.clearMockedCalls();
