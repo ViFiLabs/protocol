@@ -24,17 +24,19 @@ import {Vm} from "@forge-std/Vm.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
-import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 
 /// @notice Two currencies, up to two more created at run time, three vault holders and a router against the real
 /// core, keeper, vault and Morpho venue. Every action is bounded to what the core accepts. A refusal the design makes
@@ -202,6 +204,9 @@ contract MoneyFlowHandler is Test {
     /// that or booked other than they took
     mapping(bytes32 => uint256) public donated;
     uint256 public sweepBreaches;
+    /// @dev Depth removals that left the pool holding fewer redemption tokens than an exit of all circulating fiat
+    /// bought before the removal
+    uint256 public removalBreaches;
 
     constructor(
         MetaVifi metaVifi,
@@ -265,6 +270,24 @@ contract MoneyFlowHandler is Test {
 
     function currencyCount() external view returns (uint256) {
         return ids.length;
+    }
+
+    /// @dev The redemption tokens an exit of all the circulating fiat of a live currency buys from its pool, and the
+    /// pool's reserve of them, WAD. Read from the supplies, the parked book and the hook's ledger, apart from the
+    /// core's own read of the same figure
+    function fullExit(bytes32 id) public view returns (uint256 exitR, uint256 xR) {
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
+        uint256 yF;
+        (xR, yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        uint256 supplyF = c.ft.totalSupply();
+        exitR = ExitMath.optimalR(supplyF - yF - c.zF, xR, yF, Math.mulDiv(supplyF, 1e18, c.rt.totalSupply()));
+    }
+
+    /// @dev Counts a breach when the pool holds fewer redemption tokens than `exitBefore`, the full exit read before a
+    /// removal. Public, so a test can measure a removal it makes itself
+    function checkRemoval(bytes32 id, uint256 exitBefore) public {
+        (, uint256 xAfter) = fullExit(id);
+        if (xAfter < exitBefore) removalBreaches++;
     }
 
     /// @dev The first live currency from the drawn position on, in creation order, or zero when every one is closed.
@@ -1174,6 +1197,8 @@ contract MoneyFlowHandler is Test {
     /// @dev The Allocator takes redemption tokens out of the position and the parked book back to the hub. Each
     /// redemption token wei exercised adds one USDC unit per `USDC_TO_WAD` to the hub, so while the reverse door is
     /// posted the amount stays inside the hub's room under the desk's capacity
+    /// @dev A removal that lands leaves the pool holding at least the redemption tokens an exit of all circulating
+    /// fiat bought before it
     function removeDepth(uint256 seed, uint256 which) external {
         bytes32 id = _id(which);
         if (id == bytes32(0)) return;
@@ -1184,9 +1209,11 @@ contract MoneyFlowHandler is Test {
             top = Math.min(top, c.hU < maxHub ? (maxHub - c.hU) * USDC_TO_WAD : 0);
         }
         if (c.xR < 1e18 || top < 1e18 || !_depthReady()) return;
+        (uint256 exitBefore,) = fullExit(id);
         Snap memory s = snapshot();
         try i_keeper.removeDepth(id, bound(seed, 1e18, top)) {
             landed[this.removeDepth.selector]++;
+            checkRemoval(id, exitBefore);
         } catch (bytes memory reason) {
             _refusal(this.removeDepth.selector, reason);
         }
@@ -1675,6 +1702,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev The second venue's loss in the test is a twentieth of its value, the largest the action draws
     uint256 internal constant SECOND_LOSS_DIVISOR = 20;
     uint256 internal constant SECOND_LOSS_ROUNDS = 6;
+    /// @dev A removal size the draw binds into the room a currency has, which the opening script's state leaves wide
+    uint256 internal constant REMOVAL_SEED = 1_000e18;
+    /// @dev Where the vpAMM hook keeps its `reservesOf` mapping
+    uint256 internal constant HOOK_RESERVES_SLOT = 0;
 
     MoneyFlowHandler internal handler;
     bytes4[] internal actions;
@@ -1955,6 +1986,19 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         );
     }
 
+    /// @dev The removal bound: every live currency's pool holds at least the redemption tokens an exit of all the
+    /// circulating fiat buys from it, and the core's residual depth is the reserve above that figure. A removal that
+    /// lands leaves the pool at or above what the exit needed before it
+    function invariant_removalBound() public view {
+        bytes32[] memory live = handler.liveList();
+        for (uint256 i = 0; i < live.length; i++) {
+            (uint256 exitR, uint256 xR) = handler.fullExit(live[i]);
+            assertGe(xR, exitR, "the pool holds fewer redemption tokens than an exit of all circulating fiat buys");
+            assertEq(meta.residualDepth(live[i]), xR - exitR, "the residual depth is not the reserve above the exit");
+        }
+        assertEq(handler.removalBreaches(), 0, "a removal left the pool under what a full exit needed before it");
+    }
+
     /// @dev The Guardian's pause and its lifting move no book and no price
     function invariant_pauseMovesNothing() public view {
         assertEq(handler.pauseBreaches(), 0, "a pause or its lifting moved a book or the vault's price");
@@ -2075,6 +2119,73 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             assertGt(handler.landed(actions[i]), 0, "an action never landed in the opening script");
         }
         assertEq(handler.handlerReverts(), 0, "an opening action reverted");
+    }
+
+    /// @dev A removal that lands takes redemption tokens out of the pool and leaves it holding at least the full exit
+    /// read before the call
+    function test_removeDepth_aLandedRemovalKeepsTheFullExit() public {
+        bytes32 id = ids[0];
+        (uint256 exitBefore, uint256 xBefore) = handler.fullExit(id);
+        uint256 landedBefore = handler.landed(MoneyFlowHandler.removeDepth.selector);
+
+        handler.removeDepth(REMOVAL_SEED, 0);
+
+        assertEq(handler.landed(MoneyFlowHandler.removeDepth.selector), landedBefore + 1, "the removal landed");
+        (, uint256 xAfter) = handler.fullExit(id);
+        assertLt(xAfter, xBefore, "the removal took redemption tokens out of the pool");
+        assertGe(xAfter, exitBefore, "the pool kept the redemption tokens a full exit needed");
+        assertEq(handler.removalBreaches(), 0, "the removal is not counted as a breach");
+        this.invariant_removalBound();
+    }
+
+    /// @dev The slot of the hook's reserve ledger for a pool: its `reservesOf` mapping, whose entry packs the two
+    /// legs in key order, the first in the low half
+    function _hookReservesSlot(bytes32 poolId) internal pure returns (bytes32) {
+        return keccak256(abi.encode(poolId, HOOK_RESERVES_SLOT));
+    }
+
+    /// @dev The slot the mutant writes holds the ledger the hook reports
+    function test_layout_theHookReservesSitAtTheSlotTheMutantWrites() public view {
+        DataTypes.Currency memory c = meta.currency(ids[0]);
+        bytes32 poolId = PoolId.unwrap(PoolIdLibrary.toId(c.vpammKey));
+        (uint256 r0, uint256 r1) = IvpAMMHook(address(c.vpammKey.hooks)).reserves(PoolId.wrap(poolId));
+        bytes32 word = vm.load(address(c.vpammKey.hooks), _hookReservesSlot(poolId));
+        assertEq(uint256(word) & type(uint128).max, r0, "reserve0");
+        assertEq(uint256(word) >> 128, r1, "reserve1");
+    }
+
+    /// @dev A writer that drains the pool by a path the removal guard does not see: the hook's ledger is written down
+    /// to a fifth of each leg. The pool then holds fewer redemption tokens than the full exit read before the drain
+    function test_mutant_removalBound_aDrainBelowTheFullExitBeforeIt() public {
+        bytes32 id = ids[0];
+        DataTypes.Currency memory c = meta.currency(id);
+        (uint256 exitBefore, uint256 xBefore) = handler.fullExit(id);
+        handler.checkRemoval(id, exitBefore);
+        this.invariant_removalBound();
+
+        (uint256 r0, uint256 r1) = IvpAMMHook(address(c.vpammKey.hooks)).reserves(PoolIdLibrary.toId(c.vpammKey));
+        assertLt(xBefore / 5, exitBefore, "a fifth of the pool is under the full exit");
+        bytes32 slot = _hookReservesSlot(PoolId.unwrap(PoolIdLibrary.toId(c.vpammKey)));
+        vm.store(address(c.vpammKey.hooks), slot, bytes32((r1 / 5 << 128) | (r0 / 5)));
+        handler.checkRemoval(id, exitBefore);
+
+        assertEq(handler.removalBreaches(), 1, "the drain is counted");
+        vm.expectRevert(_failedCheck("a removal left the pool under what a full exit needed before it", 1, " != ", 0));
+        this.invariant_removalBound();
+    }
+
+    /// @dev A residual depth the core reads other than as the reserve above the full exit
+    function test_mutant_removalBound_aResidualDepthThatIsNotTheReserveAboveTheExit() public {
+        bytes32 id = ids[0];
+        this.invariant_removalBound();
+        (uint256 exitR, uint256 xR) = handler.fullExit(id);
+
+        vm.mockCall(address(meta), abi.encodeCall(meta.residualDepth, (id)), abi.encode(xR - exitR + 1));
+
+        vm.expectRevert(
+            _failedCheck("the residual depth is not the reserve above the exit", xR - exitR + 1, " != ", xR - exitR)
+        );
+        this.invariant_removalBound();
     }
 
     function test_second_aLossOnTheSecondVenueMovesOnlyItsMark() public {
