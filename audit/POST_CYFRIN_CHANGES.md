@@ -38,6 +38,7 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Olympix re-run 4.1.3 | `AUDIT_READINESS.md` section 8 says a replacement print keeps the first deadline, so one accepted in the last block goes live one block later, and says why no deadline extension is built. Wording only, no code change (ViFi #526) | 2026-12-17 | this PR's commits |
 | Olympix re-run 4.1.1 | New runbook `docs/runbooks/operators/respond-to-a-short-epoch.md` for a struck epoch the float cannot pay; the monitoring list names the vault queue events and views; section 8 states the zero-supply case (equity booked at zero supply stays with the virtual shares, no claim is lost, the unpaid part of a struck obligation carries a later venue loss). Docs only, no code change (ViFi #528) | 2026-12-17 | this PR's commits |
 | Olympix re-run 4.1.5, 4.1.6, 4.2.1, 4.2.2 | `AUDIT_READINESS.md` section 8 and the operator runbooks say that the pending-loss freeze bound holds only while no venue carrying the loss is silent at a mark (the pending-loss runbook covers repeated silence); that `writeDown` works only for a venue a mark found silent, so a venue that answers a trusted zero with a basis left keeps its row; that no governance door pulls float from a listed venue; and that `performance_bps` ships at 0 and turning it on reopens a leg of the desk bound's residual. One cross reference in section 8 now points at the right bullet. Docs only, no code change (ViFi #531) | 2026-12-17 | this PR's commits |
+| None (`AGENTS.md` section 12, PR #476) | Three deprecated core stubs stay deleted, by an owner ruling | 2026-12-21 | PR #476 (`fd9683e6`), `537b884b` |
 
 ## Cyfrin findings index
 
@@ -230,6 +231,13 @@ A struck epoch that the float cannot pay at once stays short until a deposit, an
 - `ViFiLens.terminationBand(id)` returns the band, the spot and the two refusal flags. `realizationShare` now leaves the reserved float out of the claim, as the raise does.
 - Certora: the raise-slice harness and its two summaries follow the new signatures. The three usdc-doors rules that list termination doors were not updated, and no prover was run.
 - Tests: `test/TerminateAt.t.sol`, `test/ViFiLensTerminationBand.t.sol`, `test/lib/TerminationLibExitAverageRate.t.sol`, and the `terminateAt` row of `test/PauseMatrix.t.sol`.
+
+## Three deprecated core stubs stay deleted (PR #476)
+
+- `MetaVifi` kept three entries of the single-venue design only to refuse: `setAdapter(address)` (use `listAdapter`), `deployIdle(uint256)` (use `deployIdle(address,uint256)`) and `setOtcPremiumLimit(bytes32,uint256)` (use `setOtcPrices`). Each reverted with a deprecation error. Commit `537b884b` (PR #476) deleted them, with the `IDeprecated` interface, the errors `Core__DeprecatedSelector` and `AYC__DeprecatedSelector`, and the two tests that asserted the revert. The core has no fallback, so a call to any of the three selectors now reverts with empty data and no named error. The two `Core__OtcPremium*` errors stay, annotated as deprecated.
+- This departs from the rule in `AGENTS.md` section 12, "Deprecate by annotation, not deletion", which keeps a superseded selector in place so that an integrator or stored calldata gets a warning. The owner ruled on 2026-12-21 that the deletion stays, for two reasons. The protocol has not launched, so no integrator calls the old selectors. And the deletion was needed to bring `MetaVifi` under the EIP-170 limit of 24,576 bytes: PR #476 took its runtime from 25,185 to 23,794 bytes [S: the PR text of #476].
+- Selectors that the core still defines are unaffected: an unauthorised caller of `deployIdle(address,uint256)` still gets a named error.
+- Test: `test_deletedStubs_revertWithEmptyData` in [`MetaVifi.t.sol`](../test/MetaVifi.t.sol) calls the three selectors on a deployed `MetaVifi` and checks that each call fails with empty return data, and that the live `deployIdle(address,uint256)` refuses with a named error.
 
 ## Renamed and removed tests
 
