@@ -6,6 +6,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {ssAMMSwapRouter} from "./ssAMMHook.t.sol";
 import {HookCoreStub} from "./ForkFixture.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {FT} from "src/tokens/FT.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
@@ -17,6 +18,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
+import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
@@ -62,6 +64,13 @@ contract ssAMMHandler is Test {
     /// identical.
     uint256 internal constant D_SOLVE_NOISE_WEI = 2;
 
+    /// @dev One swap in this many is a dust swap, drawn from one raw unit of the specified leg up to `DUST_MAX`, so
+    /// the curve's rounding at the smallest sizes is driven as well as its rounding at pool-sized ones
+    uint256 internal constant DUST_ONE_IN = 4;
+    uint256 internal constant DUST_MAX = 1_000;
+    /// @dev The ratio between the legs, in WAD, past which the solver may refuse to converge
+    uint256 internal constant SKEW_LIMIT = 1_000;
+
     /// @dev RECORDED, NOT ASSERTED, AND THAT IS THE POINT. A direct `assertGe`/`assertEq`
     /// call inside an action below runs through Foundry's handler dispatch, which honours
     /// `fail_on_revert = false` (this file's own header explains why that setting is
@@ -74,6 +83,19 @@ contract ssAMMHandler is Test {
     /// what actually fails the run on it, on the very next post-call check Foundry runs.
     bool public ghost_violated;
     string public ghost_violationMessage;
+
+    /// @dev Swaps that landed, of them the dust ones, and swaps the pool refused with an error the design names for
+    /// them. Any other revert is recorded with its selector and fails `invariant_noUnnamedSwapRefusal`
+    uint256 public swapsLanded;
+    uint256 public dustSwapsLanded;
+    uint256 public swapsRefused;
+    uint256 public unnamedSwapRefusals;
+    bytes public firstUnnamedSwapRefusal;
+    /// @dev The same for deposits
+    uint256 public depositsLanded;
+    uint256 public depositsRefused;
+    uint256 public unnamedDepositRefusals;
+    bytes public firstUnnamedDepositRefusal;
 
     function _check(bool ok, string memory message) internal {
         if (!ok && !ghost_violated) {
@@ -114,11 +136,36 @@ contract ssAMMHandler is Test {
         address payer = actorSeed % 2 == 0 ? lp : issuer;
         uint256 ftAmt = bound(ftSeed, 1e15, 1_000e18);
         uint256 fiatAmt = bound(fiatSeed, 1e3, 1_000e6);
-        uint256 priceBefore = _priceOf();
         (uint256 a0, uint256 a1) = _legs(ftAmt, fiatAmt);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        bool skewed = _skewed(r0, r1) || _skewed(r0 + a0, r1 + a1);
+        try this.depositLegs(payer, a0, a1) {
+            depositsLanded++;
+        } catch (bytes memory reason) {
+            if (_isNamedDepositRefusal(_hookError(reason), skewed)) {
+                depositsRefused++;
+            } else {
+                if (unnamedDepositRefusals == 0) firstUnnamedDepositRefusal = _hookError(reason);
+                unnamedDepositRefusals++;
+            }
+        }
+    }
+
+    /// @dev The body of a deposit, a call of its own so the handler can tell a refusal from a failure. Not a target
+    /// selector of the campaign
+    function depositLegs(address payer, uint256 a0, uint256 a1) external {
+        uint256 priceBefore = _priceOf();
         _add(payer, payer, a0, a1);
         _check(_priceOf() >= priceBefore, "a deposit never lowers the share price");
         _assertLedgerTracksCustody();
+    }
+
+    /// @dev The refusals the pool makes by name for a deposit: one too small to raise D, and the solver that cannot
+    /// converge on a pool whose legs stand more than `SKEW_LIMIT` apart
+    function _isNamedDepositRefusal(bytes memory inner, bool skewed) internal pure returns (bool) {
+        bytes4 selector = inner.length >= 4 ? bytes4(inner) : bytes4(0);
+        if (selector == Errors.ssAMMMath__DidNotConverge.selector) return skewed;
+        return selector == Errors.ssAMM__NoLiquidityToAdd.selector;
     }
 
     /// @notice A swap in either shape, sized inside the specified leg's own reserves so the
@@ -134,6 +181,8 @@ contract ssAMMHandler is Test {
         uint256 lo = rSpecified / 1000 + 1;
         if (lo > hi) lo = hi;
         uint256 amount = bound(amountSeed, lo, hi);
+        bool dust = amountSeed % DUST_ONE_IN == 0;
+        if (dust) amount = bound(amountSeed >> 8, 1, hi < DUST_MAX ? hi : DUST_MAX);
 
         (uint256 dBefore, bool dBeforeOk) = _dOfForSwap(zeroForOne);
         try router.swap(
@@ -145,13 +194,55 @@ contract ssAMMHandler is Test {
             })
         ) returns (
             BalanceDelta
-        ) {}
-        catch {
+        ) {
+            swapsLanded++;
+            if (dust) dustSwapsLanded++;
+        } catch (bytes memory reason) {
+            bytes memory inner = _hookError(reason);
+            if (_isNamedSwapRefusal(inner, exactOut, amount, zeroForOne ? r1 : r0, _skewed(r0, r1))) {
+                swapsRefused++;
+            } else {
+                if (unnamedSwapRefusals == 0) firstUnnamedSwapRefusal = inner;
+                unnamedSwapRefusals++;
+            }
             return;
         }
 
         _assertDNeverFalls(zeroForOne, dBefore, dBeforeOk);
         _assertLedgerTracksCustody();
+    }
+
+    /// @dev The refusals the pool makes by name for a swap, read from the error inside the PoolManager's wrapper: an
+    /// exact-out swap that asks for the whole output reserve or more, an exact-out swap of a few raw units whose input
+    /// rounds to nothing, and an output leg a swap would empty or a solver that cannot converge on a pool whose legs
+    /// stand more than `SKEW_LIMIT` apart. A swap refused with any other error is recorded
+    function _isNamedSwapRefusal(bytes memory inner, bool exactOut, uint256 amount, uint256 rOut, bool skewed)
+        internal
+        pure
+        returns (bool)
+    {
+        bytes4 selector = inner.length >= 4 ? bytes4(inner) : bytes4(0);
+        if (selector == Errors.ssAMM__InsufficientReserves.selector) return skewed || (exactOut && amount >= rOut);
+        if (selector == Errors.ssAMM__SwapAmountTooSmall.selector) return exactOut && amount <= DUST_MAX;
+        if (selector == Errors.ssAMMMath__DidNotConverge.selector) return skewed;
+        return false;
+    }
+
+    /// @dev Whether one reserve is more than `SKEW_LIMIT` times the other, both in WAD
+    function _skewed(uint256 r0, uint256 r1) internal view returns (bool) {
+        (uint256 s0, uint256 s1) = _scalesOf();
+        (uint256 x, uint256 y) = (r0 * s0, r1 * s1);
+        return x > y * SKEW_LIMIT || y > x * SKEW_LIMIT;
+    }
+
+    /// @dev The error a hook raised, out of the PoolManager's wrapper around it
+    function _hookError(bytes memory reason) internal pure returns (bytes memory inner) {
+        if (reason.length < 4 || bytes4(reason) != CustomRevert.WrappedError.selector) return reason;
+        bytes memory body = new bytes(reason.length - 4);
+        for (uint256 i = 0; i < body.length; i++) {
+            body[i] = reason[i + 4];
+        }
+        (,, inner,) = abi.decode(body, (address, bytes4, bytes, bytes));
     }
 
     /// @notice A partial exit through canon's two steps, with the two Bunni v2 forensics
@@ -485,6 +576,54 @@ contract ssAMMInvariantTest is ForkFixture {
     /// always checks it after every call, regardless of that setting.
     function invariant_handlerAssertionsHeld() public view {
         assertFalse(handler.ghost_violated(), handler.ghost_violationMessage());
+    }
+
+    /// @notice Every swap shape lands once from the seeded pool, at a few raw units and at pool size, so the campaign
+    /// below never depends on the seed to reach a dust swap
+    function test_handler_swapsLandInEveryShapeAtDustAndPoolSize() public {
+        uint256 dustSeed = 4 * 7; // a multiple of DUST_ONE_IN: 7 raw units of the specified leg
+        uint256 poolSeed = 1; // not a multiple: a size from a thousandth to a tenth of the specified leg
+        for (uint256 direction = 0; direction < 2; direction++) {
+            for (uint256 shape = 0; shape < 2; shape++) {
+                handler.swap(dustSeed, direction, shape == 1);
+                handler.swap(poolSeed, direction, shape == 1);
+            }
+        }
+        assertEq(handler.swapsLanded(), 8, "every swap landed");
+        assertEq(handler.dustSwapsLanded(), 4, "of them four of a few raw units");
+        assertEq(handler.swapsRefused(), 0);
+        assertEq(handler.unnamedSwapRefusals(), 0);
+        assertFalse(handler.ghost_violated(), handler.ghost_violationMessage());
+    }
+
+    /// @notice A swap the pool refuses is refused with an error the design names for it, so a campaign cannot pass
+    /// with every swap reverting for a reason nobody looked at
+    function invariant_noUnnamedSwapRefusal() public view {
+        assertEq(
+            handler.unnamedSwapRefusals(),
+            0,
+            string.concat("a swap reverted with an unnamed error: ", vm.toString(handler.firstUnnamedSwapRefusal()))
+        );
+    }
+
+    /// @notice A deposit the pool refuses is refused with an error the design names for it
+    function invariant_noUnnamedDepositRefusal() public view {
+        assertEq(
+            handler.unnamedDepositRefusals(),
+            0,
+            string.concat(
+                "a deposit reverted with an unnamed error: ", vm.toString(handler.firstUnnamedDepositRefusal())
+            )
+        );
+    }
+
+    /// @notice Logs what the last run landed, so a campaign that stopped reaching swaps is visible in `-vv` output
+    function afterInvariant() public {
+        emit log_named_uint("swaps landed", handler.swapsLanded());
+        emit log_named_uint("dust swaps landed", handler.dustSwapsLanded());
+        emit log_named_uint("swaps refused by name", handler.swapsRefused());
+        emit log_named_uint("deposits landed", handler.depositsLanded());
+        emit log_named_uint("deposits refused by name", handler.depositsRefused());
     }
 
     function _keyFor(address ftToken, address fiatToken, int24 tickSpacing)
