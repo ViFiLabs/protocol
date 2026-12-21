@@ -349,16 +349,22 @@ contract ViFiLensTest is ForkFixture {
     /// fiat over what an exit of all of it buys, rounded up. The spot is the other doors' lock
     function test_terminationBand_matchesTheFixturesRestatement() public view {
         (uint256 lo, uint256 spot, uint256 hi, bool lossPending, bool venueSilent) = lens.terminationBand(ccy);
-        DataTypes.Currency memory c = metaVifi.currency(ccy);
-        (uint256 xR, uint256 yF) = CoreLib.reservesAt(c.vpammKey, c.ftIsCurrency0);
-        uint256 wF = c.ft.totalSupply() - yF - c.zF;
         assertEq(lo, _pR(metaVifi, ccy), "the bottom is the protocol rate");
         assertEq(spot, _dMark(metaVifi, ccy), "the spot is pR + rho");
-        assertEq(hi, Math.mulDiv(wF, 1e18, ExitMath.optimalR(wF, xR, yF, lo), Math.Rounding.Ceil), "the top");
+        assertEq(hi, _restatedTop(lo), "the top");
         assertGe(hi, spot, "the spot is inside the band");
         assertLe(lo, spot, "and above its bottom");
         assertFalse(lossPending, "no loss stands on a backed core");
         assertFalse(venueSilent, "every venue answers");
+    }
+
+    /// @dev The circulating fiat over the redemption tokens an exit of all of it buys, rounded up. Its own frame
+    /// keeps the test under the stack limit of the unoptimized coverage build.
+    function _restatedTop(uint256 pR) internal view returns (uint256) {
+        DataTypes.Currency memory c = metaVifi.currency(ccy);
+        (uint256 xR, uint256 yF) = CoreLib.reservesAt(c.vpammKey, c.ftIsCurrency0);
+        uint256 wF = c.ft.totalSupply() - yF - c.zF;
+        return Math.mulDiv(wF, 1e18, ExitMath.optimalR(wF, xR, yF, pR), Math.Rounding.Ceil);
     }
 
     /// @dev With no redemption tokens in the pool an exit buys nothing, and the top is the spot
