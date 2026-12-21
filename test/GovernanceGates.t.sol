@@ -174,7 +174,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// for them. `terminate` is the collateral door, "mandatory and unvetoable" (`:429`), and
     /// carries its governance arm's guard internally rather than in the role table.
     /// `expansion`/`contraction` are permissionless (D105): v4's lock and the callback's payment
-    /// check are their guards. The float pair, `registerCurrency` and the twelve keeper doors carry
+    /// check are their guards. The float pair, `registerCurrency` and the keeper doors carry
     /// POINTER gates (`onlyVault`, `onlyFactory`, `onlyKeeper`), which are bindings rather
     /// than roles, so each must also be unmapped in the table (D112).
     function test_roleMatrix_everyStateChangingExternalIsClassified() public {
@@ -917,13 +917,14 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.convertExcessHeadroom.selector
             || selector == MetaVifi.claimFiat.selector || selector == MetaVifi.claimRent.selector
             || selector == MetaVifi.addDepth.selector || selector == MetaVifi.removeDepth.selector
-            || selector == MetaVifi.declareTermination.selector || selector == MetaVifi.enforceTermination.selector
-            || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
-            || selector == MetaVifi.addLiquidity.selector || selector == MetaVifi.requestRemoveLiquidity.selector
-            || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector
-            || selector == MetaVifi.sweepssAMM.selector || selector == MetaVifi.accrueManagerFee.selector
-            || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector
-            || selector == MetaVifi.syncTheta.selector || selector == WRITE_DOWN;
+            || selector == MetaVifi.declareTermination.selector || selector == MetaVifi.terminateAt.selector
+            || selector == MetaVifi.enforceTermination.selector || selector == MetaVifi.realizeForLoss.selector
+            || selector == MetaVifi.markYield.selector || selector == MetaVifi.addLiquidity.selector
+            || selector == MetaVifi.requestRemoveLiquidity.selector || selector == MetaVifi.removeLiquidity.selector
+            || selector == MetaVifi.claimBook.selector || selector == MetaVifi.sweepssAMM.selector
+            || selector == MetaVifi.accrueManagerFee.selector || selector == MetaVifi.reserveFloat.selector
+            || selector == MetaVifi.releaseFloat.selector || selector == MetaVifi.syncTheta.selector
+            || selector == WRITE_DOWN;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
