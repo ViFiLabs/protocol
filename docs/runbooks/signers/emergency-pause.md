@@ -132,6 +132,10 @@ Then sign. The last signer executes.
 - **To let it run out:** do nothing. Everything resumes at `until`. Check that the cause is fixed before then.
 - **After it ends:** if a queued vault redemption epoch became eligible during a global pause, the Allocator's `addDepth` and `removeDepth` stay shut until someone calls `fulfillEpoch` on `VifiUSDC` for it. Anyone can call it, once for each such epoch.
 
+## Closing at a chosen rate (terminateAt)
+
+Before signing, read `ViFiLens.terminationBand(id)`. If `lossPending` is true, run `markYield` or `realizeForLoss` and read again. If `venueSilent` is true, wait for the venue or write its mark down; a stale sUSDS rate also counts as a silent venue. When both are false, any rate in the band is accepted; the default is the top. If a loss stays pending, `terminateAt` cannot close the currency. The forced close at spot follows when the loss window ends.
+
 ## If Safe{Wallet} is down, or you cannot reach enough signers
 
 - **Safe{Wallet} is down:** use the backup interface that the team has agreed (TBD). The calldata above works in any interface.
