@@ -184,6 +184,9 @@ contract MoneyFlowHandler is Test {
     uint256 public closeBreaches;
     /// @dev The most the spot NAV rose across a voluntary close, USDC 6 dp
     uint256 public maxCloseGain;
+    /// @dev The least escrow left over the holders' claim at the supply ratio, over every live currency after every
+    /// call, USDC 6 dp. Starts at the maximum, which no state reaches
+    int256 public minEscrowSlack = type(int256).max;
     /// @dev Expansions the price rule leaves out because the oracle rate stood above the protocol rate
     uint256 public repricedExpansions;
     /// @dev Expansions whose fee books did not rise by the fee, and whose headroom fell by more than the subsidy bound
@@ -316,6 +319,18 @@ contract MoneyFlowHandler is Test {
     /// @dev The hook's claim also holds any fiat leg an exit could not pay because the token refused it. That fiat is
     /// still circulating, held for its owner until a claim pays it, so it is counted once, through the claim, and is
     /// not subtracted
+    /// @dev The escrow of a live currency less what a close at its supply ratio would owe the holders: the fiat outside
+    /// the pool and the parked book, at the ratio of fiat supply to redemption supply, rounded up. Signed, USDC 6 dp
+    function escrowSlack(bytes32 id) public view returns (int256) {
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
+        (, uint256 poolFiat) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        uint256 fiatSupply = c.ft.totalSupply();
+        uint256 holdersFiat = fiatSupply - poolFiat - c.zF;
+        uint256 ratio = Math.mulDiv(fiatSupply, 1e18, c.rt.totalSupply());
+        uint256 claim = Math.mulDiv(holdersFiat, 1e6, ratio, Math.Rounding.Ceil);
+        return int256(c.sU) - int256(claim);
+    }
+
     function census(bytes32 id) external view returns (uint256 total) {
         DataTypes.Currency memory c = i_metaVifi.currency(id);
         address hook = address(c.ssammKey.hooks);
@@ -422,6 +437,10 @@ contract MoneyFlowHandler is Test {
     function _observe() internal {
         for (uint256 i = 0; i < ids.length; i++) {
             DataTypes.Currency memory c = i_metaVifi.currency(ids[i]);
+            if (!c.terminated) {
+                int256 slack = escrowSlack(ids[i]);
+                if (slack < minEscrowSlack) minEscrowSlack = slack;
+            }
             uint256 supply = c.rt.totalSupply();
             uint256 escrow = c.sU * USDC_TO_WAD;
             if (supply > escrow && supply - escrow > maxCanonGap) maxCanonGap = supply - escrow;
@@ -1735,6 +1754,9 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         emit log_named_uint("OTC desk fills", handler.deskFills());
         emit log_named_uint("OTC desk reverse fills", handler.deskReverseFills());
         emit log_named_uint("max redemption-supply gap over the escrow, wei", handler.maxCanonGap());
+        emit log_named_int(
+            "least escrow over the holders' claim at the supply ratio, USDC raw units", handler.minEscrowSlack()
+        );
         emit log_named_uint("currencies created", handler.genesisCount());
         emit log_named_uint("currencies closed", handler.closedList().length);
         bytes32[] memory live = handler.liveList();
@@ -1878,6 +1900,34 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             if (actions[i] == selector) return actionNames[i];
         }
         return "none";
+    }
+
+    /// @dev Every live currency's escrow covers the fiat the holders hold, valued at the supply ratio. A close at that
+    /// rate releases the escrow above this claim, so a shortfall here would be a claim the close cannot pay. It holds
+    /// because the claim is at most the redemption supply and every writer of the escrow keeps it at or above that
+    /// supply
+    function invariant_escrowCoversClaimsAtPR() public view {
+        bytes32[] memory live = handler.liveList();
+        for (uint256 i = 0; i < live.length; i++) {
+            assertGe(handler.escrowSlack(live[i]), 0, "the escrow is below the holders' claim at the supply ratio");
+        }
+        assertGe(handler.minEscrowSlack(), 0, "a call left an escrow below the holders' claim at the supply ratio");
+    }
+
+    /// @dev At the tightest state, no fiat in the pool or the parked book and no headroom, the claim exceeds the
+    /// floored escrow by the rounding of the escrow's floor and the claim's ceiling: two units at most, for supplies up
+    /// to a billion dollars and a supply ratio from a tenth to a million
+    function test_fuzz_claimExceedsAnEmptyHeadroomEscrowByAtMostTwoUnits(uint256 supplyR, uint256 ratioSeed)
+        public
+        pure
+    {
+        supplyR = bound(supplyR, 1e18, 1e27);
+        uint256 ratio = bound(ratioSeed, 1e17, 1e24);
+        uint256 supplyF = Math.mulDiv(supplyR, ratio, 1e18);
+        uint256 escrow = supplyR / 1e12;
+        uint256 floored = Math.mulDiv(supplyF, 1e18, supplyR);
+        uint256 claim = Math.mulDiv(supplyF, 1e6, floored, Math.Rounding.Ceil);
+        assertLe(claim, escrow + 2, "the claim outruns the escrow by more than two units");
     }
 
     /// @dev A closed currency holds no position, parked book, fee book or hub, and its escrow with its cut covers the
@@ -2352,6 +2402,27 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     }
 
     /// @dev A currency whose escrow is one unit below its redemption supply
+    /// @dev The check bites at its boundary: an escrow equal to the claim passes, one unit below it fails. A small
+    /// shortfall in the escrow's credit does not reach it, because the escrow stands far above the claim
+    function test_mutant_escrowCoversClaimsAtPR_anEscrowOneUnitBelowTheClaim() public {
+        this.invariant_escrowCoversClaimsAtPR();
+
+        uint256 escrow = meta.currency(ids[0]).sU;
+        int256 slack = handler.escrowSlack(ids[0]);
+        assertGt(slack, 0, "the escrow stands above the claim");
+        _write(_currencySlot(ids[0], SU_OFFSET), uint256(int256(escrow) - slack));
+        assertEq(handler.escrowSlack(ids[0]), 0, "the escrow equals the claim");
+        this.invariant_escrowCoversClaimsAtPR();
+
+        _write(_currencySlot(ids[0], SU_OFFSET), uint256(int256(escrow) - slack) - 1);
+        vm.expectRevert(
+            abi.encodeWithSignature(
+                "Error(string)", "the escrow is below the holders' claim at the supply ratio: -1 < 0"
+            )
+        );
+        this.invariant_escrowCoversClaimsAtPR();
+    }
+
     function test_mutant_solvency_anEscrowOneUnitShort() public {
         this.invariant_solvency();
 
