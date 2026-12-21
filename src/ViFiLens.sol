@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MetaVifi, USDC_TO_WAD, EPSILON, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, EPSILON, BUFFER_FLOOR_DIVISOR, PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
@@ -137,10 +137,21 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// total capacity. TerminationLib computes the same split inline; change the two together.
     function realizationShare(bytes32 id) external view returns (uint256) {
         DataTypes.Currency memory target = i_metaVifi.currency(id); // reverts for an unregistered id
+        (uint256 residual, uint256 vaultClaim, uint256 capacityTotal) = _booksAgainstBacking();
+        if (residual <= vaultClaim) revert Errors.Core__ForcedRealizationNotRequired(residual, vaultClaim);
+
+        uint256 need = residual - vaultClaim;
+        if (capacityTotal == 0) revert Errors.Core__NoLiquidCapacity(need);
+        return Math.mulDiv(need, _liquidCapacity(target), capacityTotal);
+    }
+
+    /// @dev The books the loss is read from: the residual past the backing and the vault's claim in front of it, USDC
+    /// 6 dp, and the live currencies' liquid capacity. The claim leaves out the float reserved for a struck epoch,
+    /// which no loss is written against
+    function _booksAgainstBacking() private view returns (uint256 residual, uint256 vaultClaim, uint256 capacityTotal) {
         uint256 n = i_metaVifi.currencyCount();
         uint256 booked = i_metaVifi.aU() + i_metaVifi.tU();
-        uint256 vaultClaim = i_metaVifi.aU();
-        uint256 capacityTotal;
+        vaultClaim = i_metaVifi.aU() - i_metaVifi.aResU();
         for (uint256 i = 0; i < n; i++) {
             DataTypes.Currency memory c = i_metaVifi.currency(i_metaVifi.currencyIds(i));
             booked += c.sU + c.hU + c.qU + c.bU;
@@ -150,12 +161,30 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         }
         (uint256 aycValue,,) = i_metaVifi.aycStatus();
         uint256 backing = i_metaVifi.usdc().balanceOf(address(i_metaVifi)) + aycValue;
-        uint256 residual = booked > backing ? booked - backing : 0;
-        if (residual <= vaultClaim) revert Errors.Core__ForcedRealizationNotRequired(residual, vaultClaim);
+        residual = booked > backing ? booked - backing : 0;
+    }
 
-        uint256 need = residual - vaultClaim;
-        if (capacityTotal == 0) revert Errors.Core__NoLiquidCapacity(need);
-        return Math.mulDiv(need, _liquidCapacity(target), capacityTotal);
+    /// @inheritdoc IViFiLens
+    /// @dev Mirrors TerminationLib.lockBand and the refusals of its chosen-rate check; change them together.
+    function terminationBand(bytes32 id)
+        external
+        view
+        returns (uint256 minLockedD, uint256 spot, uint256 maxLockedD, bool lossPending, bool venueSilent)
+    {
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
+        if (c.terminated) revert Errors.Core__CurrencyTerminated(id);
+        minLockedD = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+        spot = minLockedD + _rho(c);
+        (uint256 xR, uint256 yF) = _reserves(c);
+        uint256 wF = c.ft.totalSupply() - yF - c.zF;
+        (, uint256 exitR) = ExitMath.tryOptimalR(wF, xR, yF, minLockedD);
+        maxLockedD = exitR == 0 ? spot : Math.mulDiv(wF, 1e18, exitR, Math.Rounding.Ceil);
+        (uint256 residual, uint256 vaultClaim,) = _booksAgainstBacking();
+        lossPending = residual > vaultClaim + PULL_ROUNDINGS_PER_CURRENCY * i_metaVifi.currencyCount();
+        (, address[] memory silent,) = i_metaVifi.aycStatus();
+        for (uint256 i = 0; i < silent.length; i++) {
+            if (i_metaVifi.aycMarked(silent[i]) != 0) venueSilent = true;
+        }
     }
 
     /// @dev liquidCapacity over a registry entry, USDC 6 dp

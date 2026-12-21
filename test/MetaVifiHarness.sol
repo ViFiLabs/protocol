@@ -89,7 +89,7 @@ contract MetaVifiHarness is MetaVifi {
         if (operation == 2) {
             if (currencies[id].terminated) revert Errors.Core__CurrencyTerminated(id);
             uint256 navBefore = navL();
-            uint256 vaultTake = _runTermination(id);
+            uint256 vaultTake = _runTermination(id, 0, false);
             return abi.encode(navBefore, navL(), vaultTake);
         }
         if (operation == 1) {

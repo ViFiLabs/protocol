@@ -14,6 +14,7 @@ A change lands here, not in `REMEDIATION.md`, when it changes what a finding's r
 | Cyfrin #15 | The defend cap's bound gets its tests and records (ViFi #404) | 2026-12-09 | `1f2c5c9`, `d9a25a9` (PR #483) |
 | Cyfrin #28 | A test now checks the bound | 2026-12-11 | this PR's commits (`2f63dd9d`) |
 | Cyfrin #29 | The locked rate's `rho` comes from the hook's reserve pair, which a token donation cannot move (ViFi #510) | 2026-12-14 | PR #511 (`ea22cd69`) |
+| Cyfrin #29 (ViFi #546) | `terminateAt`: a Curator close under the Guardian's co-sign, only while paused, at a rate the Curator names inside `pR <= lockedD <= exitAverageRate`. It refuses while a loss past the vault's claim stands or a venue that holds value is silent. The public closes keep the spot lock, so the bound Cyfrin reviewed still holds for them | 2026-12-21 | this PR's commits |
 | Cyfrin #30 | `rhoFromSqrtPrice` is gone: `rho` is the ratio of the reserves, so no reciprocal of a sqrt price is taken (ViFi #510) | 2026-12-14 | PR #511 (`ea22cd69`) |
 | Cyfrin #31 | The vent's bound gets its tests and NatSpec (ViFi #403) | 2026-12-09 | `d096bc7`, `efb3fd9` (PR #482) |
 | Cyfrin #32 | A raise's write-down is shared pro rata, not in listing order | 2026-11-28 | `a66dff08` |
@@ -133,6 +134,15 @@ A struck epoch that the float cannot pay at once stays short until a deposit, an
 - A forced close of a live currency now skips while the loss past the vault claim, read after an earlier close or the raise's pulls, is within the same allowance. Before, a first close that left 1 to `2 * currencyIds.length` raw units past the claim closed the next currency in the registry [T: a two-currency bisection on the tree with the lapse fix found the second currency closed at a remainder of 1 unit]. A remainder of 2 to `2 * currencyIds.length` raw units that a skip leaves stays unbooked, and the vault keeps refusing until venue yield or USDC sent to the core covers it; one raw unit reopens it at the next mark.
 - Tests: `test_lapse_*` and `test_fuzz_lapse_closesExactlyWhenTheLossPastTheVaultClaimPassesTheAllowance` (`test/PendingLossWindow.t.sol`, both entry paths, 1, 2n and 2n+1 units, controls), and `test_window_aRemainderWithinTheAllowanceAfterTheFirstCloseClosesNoSecondCurrency` (two currencies).
 - `AUDIT_READINESS.md` section 8 (the pending-loss bullets) says the same.
+
+## A paused Curator close at a bounded rate (ViFi #546)
+
+- `MetaVifi.terminateAt(id, lockedD)`, through `VifiKeeper` for the Curator, closes a currency at a rate the Curator names. It needs the Guardian's co-sign within seven days and a global or currency pause, and the rate must sit between `pR` and the exit-average rate, the rate the exit-value `nav()` books. The band is checked before anything moves. `enforceTermination`, `declareTermination` and the forced close in the raise are unchanged and lock the live spot.
+- With the oracle rate equal to `pR`, a close at the top of the band turned each measured expansion into a loss of at least `gamma` times its size [T: audit runs of 20,000 to 2,000,000 USDC; `test/TerminateAt.t.sol` pins one size]. It does not answer an expansion that a public close follows. With the oracle 5% or more above `pR`, every rate in the band still pays the attacker, bounded by the Cyfrin #1 round trip.
+- `terminateAt` refuses at every rate while a loss past `aU - aResU` exceeds the rounding allowance (`Core__TerminateAtLossStands`), or while a venue with a nonzero mark is unreadable or stale (`Core__TerminateAtVenueSilent`). A close below the top could leave such a loss uncovered, and the top read before a raise does not cover it. A mark and raise that places the loss, a venue that answers again, or a write-down clears the refusal. A loss that stays pending ends in the forced close at spot.
+- `ViFiLens.terminationBand(id)` returns the band, the spot and the two refusal flags. `realizationShare` now leaves the reserved float out of the claim, as the raise does.
+- Certora: the raise-slice harness and its two summaries follow the new signatures. The three usdc-doors rules that list termination doors were not updated, and no prover was run.
+- Tests: `test/TerminateAt.t.sol`, `test/ViFiLensTerminationBand.t.sol`, `test/lib/TerminationLibExitAverageRate.t.sol`, and the `terminateAt` row of `test/PauseMatrix.t.sol`.
 
 ## Renamed and removed tests
 

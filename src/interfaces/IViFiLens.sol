@@ -132,6 +132,22 @@ interface IViFiLens {
     /// @return share The amount, in USDC 6 dp
     function realizationShare(bytes32 id) external view returns (uint256 share);
 
+    /// @notice Returns the band of lock rates terminateAt accepts for id now, with the spot lock the other doors use
+    /// @dev Reads the vpAMM reserves and the books, which a swap, a mark or a depth change moves. When neither
+    /// flag is set, terminateAt accepts a rate anywhere in the band; when either is set, it reverts at every rate.
+    /// Not a settlement price, and the spot reads the vpAMM price, which a swap moves. Reverts with
+    /// Core__CurrencyTerminated for a terminated currency and with Core__UnknownCurrency for an unregistered id
+    /// @param id The currency id
+    /// @return minLockedD The lowest rate terminateAt accepts, the protocol rate, WAD
+    /// @return spot The rate the other doors would lock now, the protocol rate plus the vpAMM price, WAD
+    /// @return maxLockedD The highest rate terminateAt accepts, WAD
+    /// @return lossPending Whether a loss past the vault's claim stands
+    /// @return venueSilent Whether a venue that holds value does not answer, or answers stale
+    function terminationBand(bytes32 id)
+        external
+        view
+        returns (uint256 minLockedD, uint256 spot, uint256 maxLockedD, bool lossPending, bool venueSilent);
+
     /// @notice Returns the funding rate a mint of id would apply now: redemption tokens issued per dollar
     /// @dev Below 1e18 a mint issues fewer redemption tokens per dollar and refills the purse; above it, more,
     /// paid from the purse. Staleness leaves the rate against the last accepted reference rate unchanged.
