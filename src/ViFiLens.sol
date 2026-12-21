@@ -146,11 +146,12 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     }
 
     /// @dev The books the loss is read from: the residual past the backing and the vault's claim in front of it, USDC
-    /// 6 dp, and the live currencies' liquid capacity
+    /// 6 dp, and the live currencies' liquid capacity. The claim leaves out the float reserved for a struck epoch,
+    /// which no loss is written against
     function _booksAgainstBacking() private view returns (uint256 residual, uint256 vaultClaim, uint256 capacityTotal) {
         uint256 n = i_metaVifi.currencyCount();
         uint256 booked = i_metaVifi.aU() + i_metaVifi.tU();
-        vaultClaim = i_metaVifi.aU();
+        vaultClaim = i_metaVifi.aU() - i_metaVifi.aResU();
         for (uint256 i = 0; i < n; i++) {
             DataTypes.Currency memory c = i_metaVifi.currency(i_metaVifi.currencyIds(i));
             booked += c.sU + c.hU + c.qU + c.bU;
@@ -164,11 +165,11 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     }
 
     /// @inheritdoc IViFiLens
-    /// @dev Mirrors TerminationLib.lockBand and the loss test of its chosen-rate check; change them together.
+    /// @dev Mirrors TerminationLib.lockBand and the refusals of its chosen-rate check; change them together.
     function terminationBand(bytes32 id)
         external
         view
-        returns (uint256 minLockedD, uint256 spot, uint256 maxLockedD, bool lossPending)
+        returns (uint256 minLockedD, uint256 spot, uint256 maxLockedD, bool lossPending, bool venueSilent)
     {
         DataTypes.Currency memory c = i_metaVifi.currency(id);
         if (c.terminated) revert Errors.Core__CurrencyTerminated(id);
@@ -180,6 +181,10 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         maxLockedD = exitR == 0 ? spot : Math.mulDiv(wF, 1e18, exitR, Math.Rounding.Ceil);
         (uint256 residual, uint256 vaultClaim,) = _booksAgainstBacking();
         lossPending = residual > vaultClaim + PULL_ROUNDINGS_PER_CURRENCY * i_metaVifi.currencyCount();
+        (, address[] memory silent,) = i_metaVifi.aycStatus();
+        for (uint256 i = 0; i < silent.length; i++) {
+            if (i_metaVifi.aycMarked(silent[i]) != 0) venueSilent = true;
+        }
     }
 
     /// @dev liquidCapacity over a registry entry, USDC 6 dp

@@ -348,7 +348,7 @@ contract ViFiLensTest is ForkFixture {
     /// @dev The band terminateAt accepts, restated from the pool's reserves: the protocol rate up to the circulating
     /// fiat over what an exit of all of it buys, rounded up. The spot is the other doors' lock
     function test_terminationBand_matchesTheFixturesRestatement() public view {
-        (uint256 lo, uint256 spot, uint256 hi, bool lossPending) = lens.terminationBand(ccy);
+        (uint256 lo, uint256 spot, uint256 hi, bool lossPending, bool venueSilent) = lens.terminationBand(ccy);
         DataTypes.Currency memory c = metaVifi.currency(ccy);
         (uint256 xR, uint256 yF) = CoreLib.reservesAt(c.vpammKey, c.ftIsCurrency0);
         uint256 wF = c.ft.totalSupply() - yF - c.zF;
@@ -358,6 +358,7 @@ contract ViFiLensTest is ForkFixture {
         assertGe(hi, spot, "the spot is inside the band");
         assertLe(lo, spot, "and above its bottom");
         assertFalse(lossPending, "no loss stands on a backed core");
+        assertFalse(venueSilent, "every venue answers");
     }
 
     /// @dev With no redemption tokens in the pool an exit buys nothing, and the top is the spot
@@ -368,7 +369,7 @@ contract ViFiLensTest is ForkFixture {
             abi.encodeCall(IvpAMMHook.reserves, (PoolIdLibrary.toId(c.vpammKey))),
             abi.encode(uint256(0), uint256(0))
         );
-        (, uint256 spot, uint256 hi,) = lens.terminationBand(ccy);
+        (, uint256 spot, uint256 hi,,) = lens.terminationBand(ccy);
         assertEq(hi, spot, "the top is the spot");
     }
 
