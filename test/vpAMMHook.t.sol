@@ -311,7 +311,12 @@ contract vpAMMHookTest is ForkFixture {
         _tryOutsider(abi.encodeCall(outsider.swapToClaims, (key, false, -100e18)));
         _tryOutsider(abi.encodeCall(outsider.addLiquidity, (key, 1e18)));
         _tryOutsider(abi.encodeCall(outsider.donate, (key, 1e18, 1e18)));
-        vm.expectRevert();
+        vm.expectRevert(
+            _wrapped(
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMInitialize.selector, address(this))
+            )
+        );
         IPoolManager(Addresses.POOL_MANAGER).initialize(key, SQRT_PRICE_1_1);
 
         assertEq(_sqrtPrice(key), priceBefore, "no outsider operation moved the vpAMM price");

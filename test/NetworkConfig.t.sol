@@ -8,6 +8,7 @@ import {
     AYC_WRITE_GAS_MIN
 } from "src/interfaces/IBaseAYCAdapter.sol";
 import {Test} from "@forge-std/Test.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {AYC_GAIN_RATE_MAX_BPS, AYC_GAIN_RATE_MIN_BPS} from "src/lib/AycLib.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -188,13 +189,13 @@ contract NetworkConfigTest is Test {
     /// @dev A plain `uint24(...)` cast wraps instead of reverting, so a fee of
     /// `2**24` silently became `0` (an accepted configuration) rather than a refusal.
     function test_resolveCurrency_refusesAnOversizedVpammFee() public {
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(SafeCast.SafeCastOverflowedUintDowncast.selector, 24, 16_777_216));
         wrapper.resolveCurrency(_minimalCurrencyToml("16777216", "60"), Addresses.BASE_SEPOLIA);
     }
 
     /// @dev Same gap, the `int24` tick spacing side: `2**23` wraps instead of refusing.
     function test_resolveCurrency_refusesAnOversizedTickSpacing() public {
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(SafeCast.SafeCastOverflowedIntDowncast.selector, 24, 8_388_608));
         wrapper.resolveCurrency(_minimalCurrencyToml("0", "8388608"), Addresses.BASE_SEPOLIA);
     }
 
@@ -737,7 +738,7 @@ contract NetworkConfigTest is Test {
     }
 
     function test_resolveAdmissionParams_refusesMissingCap() public {
-        vm.expectRevert();
+        vm.expectRevert(bytes("vm.parseTomlString: path \".ayc.exposure_cap\" must return exactly one JSON value"));
         _admission("[ayc]\nmax_gain_bps = 2000\nmax_gain_rate_bps = 2000\nmax_age = 1814400");
     }
 
@@ -764,7 +765,7 @@ contract NetworkConfigTest is Test {
 
     /// @dev A config with no gain rate is refused by name, not read as zero
     function test_resolveAdmissionParams_refusesAMissingGainRate() public {
-        vm.expectRevert();
+        vm.expectRevert(bytes("vm.parseTomlString: path \".ayc.max_gain_rate_bps\" must return exactly one JSON value"));
         _admission(
             string.concat(
                 "[ayc]\nexposure_cap = 0\nmax_gain_bps = 2000\nmax_age = 1814400\nfreeze_window = 0",

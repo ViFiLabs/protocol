@@ -139,11 +139,11 @@ contract ThetaGateCycleTest is ForkFixture {
 
         uint256 liftedAt = clock;
         // The request made at the lift matures one lock later and not before.
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, liftedAt + 1 days));
         vm.prank(issuer);
         keeper.removeLiquidity(id, 0, 0);
         _warpBy(1 days - 1);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(Errors.ssAMM__CommitmentLocked.selector, liftedAt + 1 days));
         vm.prank(issuer);
         keeper.removeLiquidity(id, 0, 0);
         _warpBy(1);

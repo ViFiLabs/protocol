@@ -10,7 +10,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
-/// @notice What Base's protocol fee controller says about a vpAMM-shaped key today, read at the chain head: the
+/// @notice What Base's protocol fee controller says about a vpAMM-shaped key at a pinned block: the
 /// controller is still the one the PoolManager names, it prices a hooked, zero-LP-fee key with a made-up hook
 /// address at zero, and its policy has no ruleset for that hook and a default fee of zero. A protocol fee on a vpAMM
 /// changes nothing the core does, because the hook consumes the whole specified amount of every swap
@@ -20,9 +20,14 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 /// (`setPoolOverride`); the key here carries an address no one has classified, so a fee set through those levers
 /// leaves it green. The real hook's ruleset and `getFee` for each live vpAMM key are a monitoring target
 /// (AUDIT_READINESS sections 10 and 14)
-/// @dev Forks the latest Base block on purpose, so it needs `RPC_BASE` and reads live state: it is not
-/// reproducible at a pinned block, and a failure here is a change in the world, not in this repository
+/// @dev Forks `PINNED_BLOCK` by default, so a run is reproducible and needs `RPC_BASE`. Set `VIFI_FORK_LATEST` to
+/// fork the latest block instead: it then reads live state, and a failure is a change in the world, not in this
+/// repository
 contract vpAMMProtocolFeeForkTest is Test {
+    /// @dev The Base block the default run forks. The shared fork block is not used: the fee controller's policy
+    /// contract was replaced after it, and the policy reads below are written against the current one
+    uint256 internal constant PINNED_BLOCK = 73_121_501;
+
     /// @dev The fee controller the Base PoolManager names, as the issue recorded it
     address internal constant BASE_FEE_CONTROLLER = 0xc53DD825dedBE7814562528A1A30e8e5BCbB4b55;
 
@@ -39,7 +44,8 @@ contract vpAMMProtocolFeeForkTest is Test {
     IV4FeeController internal controller = IV4FeeController(BASE_FEE_CONTROLLER);
 
     function setUp() public {
-        vm.createSelectFork(vm.envString("RPC_BASE"));
+        if (vm.envOr("VIFI_FORK_LATEST", false)) vm.createSelectFork(vm.envString("RPC_BASE"));
+        else vm.createSelectFork(vm.envString("RPC_BASE"), PINNED_BLOCK);
     }
 
     /// @dev A vpAMM-shaped key: two ascending tokens, a zero LP fee, a tick spacing, and a hook whose address

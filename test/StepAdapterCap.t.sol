@@ -12,6 +12,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice `stepAdapterCap` on the core: the compiled ramp the constructor accepts, the Curator gate,
 /// and the Curator delay. The ramp arithmetic itself is `test/lib/AycLibRamp.t.sol`.
@@ -175,7 +176,11 @@ contract StepAdapterCapTest is ForkFixture {
         vm.prank(curator);
         governance.schedule(address(delayed), step, 0);
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotReady.selector, keccak256(abi.encode(curator, address(delayed), step))
+            )
+        );
         governance.execute(address(delayed), step);
 
         vm.warp(vm.getBlockTimestamp() + CURATOR_DELAY);
