@@ -44,6 +44,11 @@ import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 contract MoneyFlowHandler is Test {
     using PoolIdLibrary for PoolKey;
     uint256 internal constant MAX_BUY = 30_000e6; // USDC 6 dp
+    /// @dev One expansion in this many buys less than one USDC, down to one raw unit. The seed's high bits pick it, so
+    /// the small seeds the tests and the opening script pass never do
+    uint256 internal constant EXPANSION_DUST_ONE_IN = 4;
+    uint256 internal constant DUST_SHIFT = 128;
+    uint256 internal constant DUST_SEED = (1 << DUST_SHIFT) | 123_456;
     uint256 internal constant MAX_EXACT_OUT = 4_000e6;
     uint256 internal constant MAX_DEPOSIT = 60_000e6;
     uint256 internal constant MAX_HUB_MOVE = 20_000e6;
@@ -592,7 +597,8 @@ contract MoneyFlowHandler is Test {
         Snap memory s = snapshot();
         bytes32 id = _id(which);
         if (id == bytes32(0)) return;
-        uint256 usd = bound(seed, 1e6, MAX_BUY);
+        uint256 usd =
+            (seed >> DUST_SHIFT) % EXPANSION_DUST_ONE_IN == 1 ? bound(seed, 1, 1e6 - 1) : bound(seed, 1e6, MAX_BUY);
         Trade memory t = beginTrade(id);
         if (exactOut) {
             // The fiat the dollars would buy at the street price, WAD
@@ -865,6 +871,14 @@ contract MoneyFlowHandler is Test {
         return live > mark_ ? Math.min(live - mark_, _allowance(venue)) : 0;
     }
 
+    /// @dev What a venue's watermark stands above its value: a loss an earlier mark set against unrecognized gain
+    /// and left unbooked. A gain on another venue cannot be credited past it
+    function _overhang(ERC4626Adapter venue) internal view returns (uint256) {
+        uint256 live = venue.valuationInUSDC();
+        uint256 mark_ = i_metaVifi.aycMarked(address(venue));
+        return mark_ > live ? mark_ - live : 0;
+    }
+
     /// @dev Deploys idle USDC to a venue, leaving the buffer floor idle
     function deployIdle(uint256 seed) external {
         Snap memory s = snapshot();
@@ -984,7 +998,11 @@ contract MoneyFlowHandler is Test {
         uint256 loss = pendingLoss + carriedLoss;
         uint256 markedBefore = _marked();
         uint256 bookable = _bookable(i_adapter);
-        if (address(second) != address(0)) bookable += _bookable(second);
+        uint256 overhang = _overhang(i_adapter);
+        if (address(second) != address(0)) {
+            bookable += _bookable(second);
+            overhang += _overhang(second);
+        }
         vm.recordLogs();
         try i_keeper.markYield() returns (uint256 y) {
             landed[action]++;
@@ -997,8 +1015,10 @@ contract MoneyFlowHandler is Test {
             // A gain is credited to the live currencies, up to the room between what is held and what is booked, so a
             // mark with a loss to place, a loss left over or no live currency leaves it unrecognized by design
             bool gainCreditable = loss == 0 && shortfallLevel == 0 && liveCount() != 0;
-            if (gainCreditable && bookable > advanced && bookable - advanced > maxUnrecognizedAfterMark) {
-                maxUnrecognizedAfterMark = bookable - advanced;
+            // The gain the books can take is also held back by any venue still below its watermark
+            uint256 accounted = advanced + overhang;
+            if (gainCreditable && bookable > accounted && bookable - accounted > maxUnrecognizedAfterMark) {
+                maxUnrecognizedAfterMark = bookable - accounted;
             }
             settle(action, s, 0, loss, 0);
         } catch (bytes memory reason) {
@@ -1557,6 +1577,8 @@ contract MoneyFlowHandler is Test {
     function prelude() external {
         this.expansion(MAX_BUY, 0, false);
         this.expansion(10_000e6, 1, true);
+        this.expansion(DUST_SEED, 0, false);
+        this.expansion(DUST_SEED, 1, true);
         this.contraction(50, 0, false);
         this.contraction(30, 1, true);
         this.pushToHub(5_000e6, 0);
@@ -1625,6 +1647,8 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// that rounding a wide margin, and a misbooking any larger fails the check
     uint256 internal constant PARTITION_DUST = 1e6;
     uint256 internal constant FIAT_UNIT = 1e18; // one whole fiat token, 18 dp
+    /// @dev The venues the campaign lists: one mark credits each venue's gain on its own, so each rounds on its own
+    uint256 internal constant LISTED_VENUES = 2;
     /// @dev The exposure cap the second venue lists at: a venue listed after the first may not exceed the initial
     /// share of the float, so it is smaller than the first's
     uint256 internal constant SECOND_VENUE_CAP = 10_000e6;
@@ -1742,13 +1766,14 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         );
     }
 
-    /// @dev The venue gain a mark may leave unrecognized, USDC 6 dp. A mark credits its gain to each live currency by
+    /// @dev The venue gain a mark may leave unrecognized, USDC 6 dp, summed over the listed venues. A mark credits
+    /// each venue's gain to each live currency by
     /// flooring the currency's share, which loses at most one unit for all but one currency, and the booked dollars
     /// may sit one unit above idle USDC plus the venue's watermark. The listing's rounding reserve is zero for a
     /// venue that declares a rounding bound of one unit. Currencies are only ever added, so the bound read now
     /// covers every earlier mark
     function _unrecognizedBound() internal view returns (uint256) {
-        return handler.currencyCount() - 1 + AYC_ROUNDING_DUST;
+        return (handler.currencyCount() - 1 + AYC_ROUNDING_DUST) * LISTED_VENUES;
     }
 
     /// @dev Every expansion, a left-out one included, books the fee the currency charges to the vault's and the
@@ -2271,9 +2296,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
 
         uint256 nav0 = meta.nav() / USDC_TO_WAD;
         uint256 qU0 = meta.currency(ids[0]).qU;
+        uint256 repriced0 = handler.repricedExpansions();
         handler.expansion(1_404e6, 0, false);
 
-        assertEq(handler.repricedExpansions(), 1, "the expansion is counted as left out");
+        assertEq(handler.repricedExpansions(), repriced0 + 1, "the expansion is counted as left out");
         assertTrue(
             meta.nav() / USDC_TO_WAD - nav0 != meta.currency(ids[0]).qU - qU0,
             "the vault's value moved by other than its fee share"
@@ -2290,9 +2316,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
 
         uint256 before = vault.sharePrice();
         uint256 settledBefore = handler.maxFallUnits();
+        uint256 repriced0 = handler.repricedExpansions();
         handler.expansion(1_404e6, 0, false);
 
-        assertEq(handler.repricedExpansions(), 0, "nothing is left out");
+        assertEq(handler.repricedExpansions(), repriced0, "nothing is left out");
         assertGt(vault.sharePrice(), before, "the price rose by the fee share");
         assertEq(handler.maxFallUnits(), settledBefore, "and the rule saw no fall");
         this.invariant_nav();
