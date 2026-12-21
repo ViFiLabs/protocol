@@ -9,6 +9,7 @@ import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -465,12 +466,10 @@ contract TerminateAtTest is ForkFixture {
     }
 }
 
-/// @notice A close while a loss past the vault's claim stands: the exit-value equity covers it, so only the top of the
-/// band keeps it covered. A lower rate pays the vault less than the equity and leaves the loss standing.
-/// @dev The fixture is `ForcedTermination.t.sol`'s: a real vault, a Morpho venue and two live currencies, one of
-/// them with a holder that expanded. The venue is repriced so the books exceed the backing by the loss the equity
-/// covers less 1,000 USDC, and a mark leaves it pending.
-contract TerminateAtPendingLossTest is ForcedTerminationFixture {
+/// @notice The state the refusals of terminateAt are tested in: `ForcedTermination.t.sol`'s real vault, Morpho venue
+/// and two live currencies, one of them with a holder that expanded. The venue is repriced so the books exceed the
+/// backing by the loss the equity covers less 1,000 USDC.
+abstract contract TerminateAtRefusalFixture is ForcedTerminationFixture {
     bytes32 internal second;
     address internal guardian = makeAddr("guardian");
     address internal curator = makeAddr("curator");
@@ -507,6 +506,36 @@ contract TerminateAtPendingLossTest is ForcedTerminationFixture {
         vm.stopPrank();
     }
 
+    /// @dev The loss past the vault's claim as the door counts it: the claim leaves out the float reserved for a
+    /// struck epoch
+    function _doorPast() internal view returns (uint256) {
+        uint256 booked = meta.aU() + meta.tU();
+        uint256 claim = meta.aU() - meta.aResU();
+        for (uint256 i = 0; i < ids.length; i++) {
+            DataTypes.Currency memory c = meta.currency(ids[i]);
+            booked += c.sU + c.hU + c.qU + c.bU;
+            if (c.terminated) continue;
+            claim += c.hU + c.qU + (c.sU - c.rt.totalSupply() / 1e12);
+        }
+        (uint256 venues,,) = meta.aycStatus();
+        uint256 backing = _idle() + venues;
+        uint256 residual = booked > backing ? booked - backing : 0;
+        return residual > claim ? residual - claim : 0;
+    }
+
+    /// @dev Reprices the venue so the loss past the vault's claim is exactly past, USDC 6 dp
+    function _impairPast(uint256 past) internal {
+        uint256 claim = meta.aU() - meta.aResU();
+        for (uint256 i = 0; i < ids.length; i++) {
+            DataTypes.Currency memory c = meta.currency(ids[i]);
+            if (c.terminated) continue;
+            claim += c.hU + c.qU + (c.sU - c.rt.totalSupply() / 1e12);
+        }
+        _impair(claim + past);
+        assertEq(_doorPast(), past, "the loss is placed exactly");
+    }
+
+    /// @dev A loss the equity covers, which a mark leaves pending
     function _pendLoss() internal {
         _impair(_lossCeiling() - 1_000e6);
         keeper.markYield();
@@ -514,63 +543,109 @@ contract TerminateAtPendingLossTest is ForcedTerminationFixture {
         assertGt(_unbooked(), 0, "a loss is pending");
     }
 
-    function test_terminateAt_refusesARateBelowTheTopWhileALossIsPending() public {
-        _pendLoss();
-        _ready();
+    /// @dev Float reserved for a struck epoch, which the vault claim leaves out
+    function _reserve() internal {
+        uint256 queued = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        vault.fund();
+    }
+
+    function _refusesAtEveryRate(bytes memory err) internal {
         (uint256 lo, uint256 hi) = _band();
         uint256 mid = lo + (hi - lo) / 2;
+        uint256[4] memory rates = [lo, mid, hi - 1, hi];
+        for (uint256 i = 0; i < rates.length; i++) {
+            vm.prank(curator);
+            vm.expectRevert(err);
+            keeper.terminateAt(id, rates[i]);
+        }
+    }
+}
 
+/// @notice The refusals of terminateAt: while a loss past the vault's claim stands, at any rate, and while a venue
+/// that holds value does not answer. In both states a close at a chosen rate could pay the vault less than the loss
+/// needs, or hide the loss behind a venue's last mark.
+contract TerminateAtRefusalTest is TerminateAtRefusalFixture {
+    // One day past the 21 days of price age the fixture's venue admits
+    uint256 internal constant PAST_MAX_AGE = 22 days;
+
+    function test_terminateAt_refusesEveryRateWhileALossIsPending() public {
+        _pendLoss();
+        _ready();
+        _refusesAtEveryRate(abi.encodeWithSelector(Errors.Core__TerminateAtLossStands.selector, _doorPast()));
+        assertFalse(meta.currency(id).terminated, "nothing closed");
+    }
+
+    /// @dev No mark has run on the loss yet, so no raise has placed it; the top the door would read is the one the
+    /// raise would still change, and the door refuses it as it refuses every rate
+    function test_terminateAt_refusesEveryRateWhileALossIsFresh() public {
+        _impair(_lossCeiling() - 1_000e6);
+        assertEq(meta.pendingLossSince(), 0, "no mark has seen the loss");
+        _ready();
+        _refusesAtEveryRate(abi.encodeWithSelector(Errors.Core__TerminateAtLossStands.selector, _doorPast()));
+        assertFalse(meta.currency(id).terminated, "nothing closed");
+        assertFalse(meta.currency(second).terminated, "the other currency is live");
+    }
+
+    /// @dev A struck epoch reserves float, which no loss is written against: the door counts the loss past the claim
+    /// without it, and the reservation does not hide the loss
+    function test_terminateAt_countsTheLossWithTheReservedFloatLeftOut() public {
+        _reserve();
+        assertGt(meta.aResU(), 0, "float is reserved");
+        _pendLoss();
+        _ready();
+        _refusesAtEveryRate(abi.encodeWithSelector(Errors.Core__TerminateAtLossStands.selector, _doorPast()));
+    }
+
+    /// @dev The rounding allowance of the claim gates: a loss of exactly that much past the claim is dust and
+    /// the close runs; one unit more is a loss and the close is refused
+    function test_terminateAt_toleratesTheRoundingAllowanceAndNoMore() public {
+        uint256 tol = PULL_ROUNDINGS_PER_CURRENCY * meta.currencyCount();
+        _ready();
+        (uint256 lo,) = _band();
+
+        uint256 snap = vm.snapshotState();
+        _impairPast(tol + 1);
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(Errors.Core__LockedDBelowTopUnderLoss.selector, lo, hi));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__TerminateAtLossStands.selector, tol + 1));
         keeper.terminateAt(id, lo);
+        vm.revertToState(snap);
 
+        _impairPast(tol);
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(Errors.Core__LockedDBelowTopUnderLoss.selector, mid, hi));
-        keeper.terminateAt(id, mid);
-
-        vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(Errors.Core__LockedDBelowTopUnderLoss.selector, hi - 1, hi));
-        keeper.terminateAt(id, hi - 1);
+        keeper.terminateAt(id, lo);
+        assertTrue(meta.currency(id).terminated, "a loss within the allowance does not stop the close");
     }
 
-    function test_terminateAt_atTheTopWhileALossIsPendingCoversItAndLeavesTheOtherCurrencyLive() public {
-        _pendLoss();
+    /// @dev The hidden loss: the venue stops answering after its value fell, so the mark reads it at its last mark and
+    /// sees no loss. The door refuses at every rate; once the venue answers, the loss is seen and refused as a loss
+    function test_terminateAt_refusesEveryRateWhileAVenueHoldingValueIsSilent() public {
+        uint256 loss = _lossCeiling() - 1_000e6;
+        _impair(loss);
+        vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
+        assertEq(_doorPast(), 0, "the silence hides the loss");
         _ready();
-        (, uint256 hi) = _band();
-        uint256 unbooked = _unbooked();
+        _refusesAtEveryRate(abi.encodeWithSelector(Errors.Core__TerminateAtVenueSilent.selector, address(adapter)));
+        assertFalse(meta.currency(second).terminated, "the other currency is live");
 
-        vm.prank(curator);
-        uint256 take = keeper.terminateAt(id, hi);
-
-        assertGt(take, unbooked, "the vault's take covers the pending loss");
-        // The loss is now inside the vault's claim, so the raise has nothing to book and closes nothing
-        vm.expectPartialRevert(Errors.Core__ForcedRealizationNotRequired.selector);
-        keeper.realizeForLoss();
-        assertFalse(meta.currency(second).terminated, "the other currency stays live");
-
-        vm.warp(meta.pausedUntilOf(id));
-        uint256 ft = meta.currency(id).ft.balanceOf(holder);
-        vm.prank(holder);
-        uint256 paid = meta.claimFiat(id, ft);
-        assertEq(paid, Math.mulDiv(ft, 1e18, hi) / 1e12, "the holder is paid at the top of the band");
+        vm.clearMockedCalls();
+        _impair(loss);
+        _refusesAtEveryRate(abi.encodeWithSelector(Errors.Core__TerminateAtLossStands.selector, _doorPast()));
     }
 
-    /// @dev The lens names the one rate terminateAt takes while a loss stands, and the rate it hands back is accepted
-    function test_terminationBand_flagsAPendingLossAndNamesTheTop() public {
-        (uint256 lo0, uint256 spot0, uint256 hi0, bool pending0) = lens.terminationBand(id);
-        assertFalse(pending0, "no loss yet");
-        (uint256 lo, uint256 hi) = _band();
-        assertEq(lo0, lo, "the bottom");
-        assertEq(hi0, hi, "the top");
-        assertGe(hi0, spot0, "the spot is inside the band");
-
-        _pendLoss();
-        (,, uint256 hi1, bool pending1) = lens.terminationBand(id);
-        assertTrue(pending1, "a loss past the vault's claim stands");
+    /// @dev A stale venue reads at its last mark as a silent one does
+    function test_terminateAt_refusesWhileAVenueHoldingValueIsStale() public {
+        vm.mockCall(
+            address(adapter),
+            abi.encodeWithSelector(adapter.priceUpdatedAt.selector),
+            abi.encode(block.timestamp - PAST_MAX_AGE)
+        );
         _ready();
-        vm.prank(curator);
-        keeper.terminateAt(id, hi1);
-        assertEq(meta.currency(id).lockedD, hi1, "the top the lens named closed it");
+        _refusesAtEveryRate(abi.encodeWithSelector(Errors.Core__TerminateAtVenueSilent.selector, address(adapter)));
     }
 
     function test_terminateAt_allowsALowerRateOnceTheLossIsGone() public {
@@ -583,5 +658,49 @@ contract TerminateAtPendingLossTest is ForcedTerminationFixture {
         vm.prank(curator);
         keeper.terminateAt(id, lo);
         assertEq(meta.currency(id).lockedD, lo, "no loss stands, so any rate in the band is open");
+    }
+
+    function test_terminateAt_allowsTheCloseOnceTheVenueAnswersAgain() public {
+        vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
+        _ready();
+        (uint256 lo,) = _band();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__TerminateAtVenueSilent.selector, address(adapter)));
+        keeper.terminateAt(id, lo);
+
+        vm.clearMockedCalls();
+        vm.prank(curator);
+        keeper.terminateAt(id, lo);
+        assertTrue(meta.currency(id).terminated, "the venue answers, so the close runs");
+    }
+}
+
+/// @notice A venue that holds nothing does not stop the close when it does not answer
+contract TerminateAtEmptyVenueTest is ForcedTerminationFixture {
+    address internal guardian = makeAddr("guardian");
+    address internal curator = makeAddr("curator");
+
+    function setUp() public override {
+        super.setUp();
+        id = _open("NGN");
+        governance.grantRole(governance.GUARDIAN_ROLE(), guardian, 0);
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+    }
+
+    function test_terminateAt_runsWhileAVenueHoldingNothingIsSilent() public {
+        assertEq(meta.aycMarked(address(adapter)), 0, "nothing is deployed to the venue");
+        vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.valuationInUSDC.selector), "");
+        vm.mockCallRevert(address(adapter), abi.encodeWithSelector(adapter.principal.selector), "");
+        (, address[] memory silent,) = meta.aycStatus();
+        assertEq(silent.length, 1, "the venue reads untrusted");
+
+        vm.startPrank(guardian);
+        meta.cosignTermination(id);
+        meta.pause(false, id, 7 days);
+        vm.stopPrank();
+        uint256 lo = Math.mulDiv(meta.currency(id).ft.totalSupply(), 1e18, meta.currency(id).rt.totalSupply());
+        vm.prank(curator);
+        keeper.terminateAt(id, lo);
+        assertTrue(meta.currency(id).terminated, "a silent venue with no value is not a reason to wait");
     }
 }

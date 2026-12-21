@@ -476,9 +476,10 @@ library TerminationLib {
 
     /// @dev MetaVifi._runTermination's body: marks the ledger, then closes id through terminate at the rate
     /// locked now. With chosen false the rate is the live spot, pR + rho, and lockedD is ignored; with chosen true
-    /// it is lockedD, which must sit in the band lockBand reads and is checked before the mark moves anything. While
-    /// the mark leaves a loss past the vault's claim, above the rounding allowance of the claim gates, a chosen
-    /// rate must be the top of the band. Returns the vault's take, the new float, which the caller must write back, and the loss the final mark
+    /// it is lockedD, which must sit in the band lockBand reads. A chosen rate is also refused at any value while a
+    /// venue holding value does not answer, or while a loss past the vault's claim, above the rounding allowance of
+    /// the claim gates, stands. Both refusals read the venues and are checked before the mark moves anything.
+    /// Returns the vault's take, the new float, which the caller must write back, and the loss the final mark
     /// leaves past the vault's claim, which the caller reports once if it is a door and ignores if it is the raise
     function runTermination(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
@@ -496,19 +497,33 @@ library TerminationLib {
             if (lockedD < minLockedD || lockedD > maxLockedD) {
                 revert Errors.Core__LockedDOutOfBand(lockedD, minLockedD, maxLockedD);
             }
+            _requireSettledBooks(currencies, currencyIds, ayc, aycMarked, ctx);
         }
         uint256 free;
         (free, pastClaim) = _finalMark(currencies, currencyIds, ayc, aycMarked, ctx);
-        if (chosen && pastClaim > _roundingTolerance(currencyIds)) _requireBandTop(ctx.poolManager, c, lockedD);
         if (!chosen) lockedD = CoreLib.pR(c) + CoreLib.rho(ctx.poolManager, c);
         (vaultTake, newAU) = terminate(ctx.poolManager, c, id, free + ctx.aResU, lockedD);
     }
 
-    /// @dev Reverts unless lockedD is the top of the band. A close below it pays the vault less than the exit-value
-    /// equity the raise reads, and a loss that equity covered can then stand uncovered after the close
-    function _requireBandTop(IPoolManager poolManager, DataTypes.Currency storage c, uint256 lockedD) private view {
-        (, uint256 maxLockedD) = lockBand(poolManager, c);
-        if (lockedD != maxLockedD) revert Errors.Core__LockedDBelowTopUnderLoss(lockedD, maxLockedD);
+    /// @dev Reverts while a venue holding value reads untrusted, since the mark then values it at its last mark and
+    /// a fall behind the silence is not seen, or while a loss past the vault's claim stands above the rounding
+    /// allowance. The loss is read before the mark: the mark absorbs into the float and the claim together, so the
+    /// loss past the claim is the same either side of it. A close at a chosen rate could otherwise pay the vault less
+    /// than the exit-value equity that covers the loss, and leave it standing
+    function _requireSettledBooks(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        DataTypes.AycRegistry storage ayc,
+        mapping(address => uint256) storage aycMarked,
+        DataTypes.CoreContext memory ctx
+    ) private view {
+        AycLib.requireResidualGas(ayc);
+        (uint256 aycTotal, address[] memory silent,) = AycLib.status(ayc, aycMarked);
+        for (uint256 i = 0; i < silent.length; i++) {
+            if (aycMarked[silent[i]] != 0) revert Errors.Core__TerminateAtVenueSilent(silent[i]);
+        }
+        uint256 past = _lossPastClaim(currencies, currencyIds, ctx, ctx.usdc.balanceOf(address(this)) + aycTotal);
+        if (past > _roundingTolerance(currencyIds)) revert Errors.Core__TerminateAtLossStands(past);
     }
 
     /// @dev The band a chosen lock rate must sit in, WAD: from the protocol rate up to the average rate an exit of

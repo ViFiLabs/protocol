@@ -123,8 +123,10 @@ library Errors {
     error Core__NotPaused(bytes32 id);
     /// @notice terminateAt was given a lock rate outside the band the pool allows, WAD
     error Core__LockedDOutOfBand(uint256 lockedD, uint256 minLockedD, uint256 maxLockedD);
-    /// @notice terminateAt was given a rate below the top of the band while a loss past the vault's claim stands
-    error Core__LockedDBelowTopUnderLoss(uint256 lockedD, uint256 maxLockedD);
+    /// @notice terminateAt was called while a loss past the vault's claim stands, USDC 6 dp
+    error Core__TerminateAtLossStands(uint256 pastClaim);
+    /// @notice terminateAt was called while a venue that holds value does not answer, or answers stale
+    error Core__TerminateAtVenueSilent(address venue);
     /// @notice A claim was made on a currency that is not terminated; a live currency exits through contraction
     error Core__NotTerminated(bytes32 id);
     /// @notice A claim asks for more dollars than are left in the currency's escrow
