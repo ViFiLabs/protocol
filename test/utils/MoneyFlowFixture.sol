@@ -21,8 +21,9 @@ import {VpammReads} from "test/utils/VpammReads.sol";
 /// @dev The number of currencies the fixture admits
 uint256 constant CURRENCY_COUNT = 2;
 
-/// @dev The most currencies the money-flow campaign creates at run time, on top of the fixture's
-uint256 constant GENESIS_CAP = 2;
+/// @dev The most currencies the money-flow campaign creates at run time, on top of the fixture's. The opening script
+/// creates two and closes each by one of the two ways a currency closes, so one more is left for the run
+uint256 constant GENESIS_CAP = 3;
 
 /// @dev The name of the k-th currency the campaign creates. The fixture registers each with the oracle gate
 function genesisName(uint256 k) pure returns (string memory) {

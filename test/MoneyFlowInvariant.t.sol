@@ -68,6 +68,8 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant FLOOR_SPREAD = 3e17; // how far above its lowest legal value most floors are drawn, WAD
     /// @dev A Guarantor exit leaves theta above this share of genesis, so no exit opens a breach
     uint256 internal constant MIN_THETA_AFTER = 1e15;
+    /// @dev The share of its ssAMM shares the Issuer withdraws to take theta under the floor, bps
+    uint256 internal constant ISSUER_EXIT_BPS = 9_500;
     IERC4626 internal constant MORPHO = IERC4626(Addresses.MORPHO_PRIME_USDC);
     uint256 internal constant MAX_GAIN = 5_000e6; // a gain the venue's 20% ceiling over principal can show
     uint256 internal constant MIN_LOSS = 1e6;
@@ -207,6 +209,12 @@ contract MoneyFlowHandler is Test {
     /// @dev Depth removals that left the pool holding fewer redemption tokens than an exit of all circulating fiat
     /// bought before the removal
     uint256 public removalBreaches;
+    /// @dev Closes the theta door was due to make after a full grace window under the floor, and did not
+    uint256 public thetaCloseMisses;
+    /// @dev The top of the band the Curator may set the theta floor in, WAD, and the grace window a breach must run
+    /// before the door closes, seconds. Set once, before the opening script
+    uint256 internal thetaCeiling;
+    uint256 internal graceWindow;
 
     constructor(
         MetaVifi metaVifi,
@@ -238,6 +246,13 @@ contract MoneyFlowHandler is Test {
     /// @dev Lists the second venue the actions may draw. Set once, before the opening script
     function setSecond(ERC4626Adapter venue) external {
         second = venue;
+    }
+
+    /// @dev Sets the theta floor's ceiling and the grace window the theta door waits for. Set once, before the opening
+    /// script
+    function setThetaBand(uint256 ceiling, uint256 grace) external {
+        thetaCeiling = ceiling;
+        graceWindow = grace;
     }
 
     /// @dev Hands the handler what a genesis needs. Set once, before the opening script
@@ -1524,15 +1539,76 @@ contract MoneyFlowHandler is Test {
         this.mark();
         Snap memory s = snapshot();
         bytes32 id = _id(which);
+        i_metaVifi.cosignTermination(id);
+        _close(this.terminateCurrency.selector, id, s, false, 0);
+    }
+
+    /// @dev The rule door, end to end. The Issuer asks to withdraw most of its ssAMM shares and takes them after the
+    /// cooldown, which takes theta under the floor, the Curator raises the floor to the top of its band, and a full
+    /// grace window later `enforceTermination` closes the currency while another stays live. The vault does not price
+    /// while the breach stands, so the whole sequence runs inside one call. A standing pause tolls the clock, so the
+    /// call is left out while one does. The close is measured as the Curator's is, and one that falls due and does not
+    /// close counts as a miss
+    function thetaClose(uint256 which) external {
+        if (liveCount() < MIN_LIVE_AFTER_CLOSE + 1 || _pauseActive()) return;
+        bytes32 id = _id(which);
+        ssAMMHook h = _hook(id);
+        address issuer = i_metaVifi.currency(id).issuer;
+        uint256 shares = h.shares(issuer) * ISSUER_EXIT_BPS / BPS;
+        uint256 supply = h.totalShares() + h.totalPending();
+        if (shares == 0 || shares >= supply || h.pendingShares(issuer) != 0) return;
+        uint256 thetaAfter = i_metaVifi.theta(id) * (supply - shares) / supply;
+        if (thetaAfter < MIN_THETA_AFTER || thetaAfter >= thetaCeiling) return;
+        Snap memory s = snapshot();
+        vm.prank(issuer);
+        try i_keeper.requestRemoveLiquidity(id, shares) returns (uint256 unlockAt) {
+            vm.warp(Math.max(vm.getBlockTimestamp(), unlockAt));
+        } catch (bytes memory reason) {
+            _refusal(this.thetaClose.selector, reason);
+            return;
+        }
+        vm.prank(issuer);
+        try i_keeper.removeLiquidity(id, 0, 0) {}
+        catch (bytes memory reason) {
+            _refusal(this.thetaClose.selector, reason);
+            return;
+        }
+        i_metaVifi.setThetaMin(id, thetaCeiling);
+        vm.warp(vm.getBlockTimestamp() + graceWindow + 1);
+        vm.roll(block.number + 1);
+        uint256 loss0 = pendingLoss + carriedLoss;
+        this.mark();
+        uint256 loss1 = pendingLoss + carriedLoss;
+        _close(this.thetaClose.selector, id, s, true, loss0 > loss1 ? loss0 - loss1 : 0);
+    }
+
+    /// @dev Closes `id` through the Curator's declaration or through the theta door, and measures the close: `navL` does
+    /// not fall across it, and the vault's price falls by no more than the gap between `nav()` and `navL` before it
+    /// and the loss the close or the mark before it booked. A close the door was due to make and did not make counts as a miss
+    function _close(bytes4 action, bytes32 id, Snap memory s, bool viaTheta, uint256 bookedEarlier) internal {
         uint256 navL0 = i_metaVifi.navL();
-        uint256 navUsdc0 = s.nav / USDC_TO_WAD;
+        uint256 navUsdc0 = i_metaVifi.nav() / USDC_TO_WAD;
         uint256 exitGap = navUsdc0 > navL0 ? navUsdc0 - navL0 : 0;
         uint256 loss = pendingLoss + carriedLoss;
         uint256 markedBefore = _marked();
-        i_metaVifi.cosignTermination(id);
         vm.recordLogs();
-        try i_keeper.declareTermination(id) {
-            landed[this.terminateCurrency.selector]++;
+        bool closed;
+        if (viaTheta) {
+            try i_keeper.enforceTermination(id) returns (DataTypes.ThetaOutcome outcome, uint256) {
+                closed = outcome == DataTypes.ThetaOutcome.Closed;
+                if (!closed) thetaCloseMisses++;
+            } catch (bytes memory reason) {
+                _refusal(action, reason);
+            }
+        } else {
+            try i_keeper.declareTermination(id) {
+                closed = true;
+            } catch (bytes memory reason) {
+                _refusal(action, reason);
+            }
+        }
+        if (closed) {
+            landed[action]++;
             if (_marked() < markedBefore) {
                 dirty = false;
                 pendingLoss = 0;
@@ -1543,11 +1619,10 @@ contract MoneyFlowHandler is Test {
             uint256 navL1 = i_metaVifi.navL();
             if (navL1 > navL0 && navL1 - navL0 > maxCloseGain) maxCloseGain = navL1 - navL0;
             if (navL1 + loss + ROUNDING_UNITS_PER_CURRENCY * ids.length < navL0) closeBreaches++;
-        } catch (bytes memory reason) {
+        } else {
             loss = 0;
-            _refusal(this.terminateCurrency.selector, reason);
         }
-        settle(this.terminateCurrency.selector, s, exitGap, loss, 0);
+        settle(action, s, exitGap, loss + bookedEarlier, 0);
     }
 
     /// @dev The router burns fiat of a closed currency for USDC at the locked rate. The claim pays what the locked rate
@@ -1669,6 +1744,10 @@ contract MoneyFlowHandler is Test {
         this.bigLossAndMark(BIG_LOSS_ONE_IN);
         this.terminateCurrency(2);
         this.claimFiat(1, 2);
+        this.genesis(50_000e6);
+        this.expansion(10_000e6, 3, false);
+        this.thetaClose(3);
+        this.claimFiat(1, 3);
     }
 }
 
@@ -1702,6 +1781,10 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// @dev The second venue's loss in the test is a twentieth of its value, the largest the action draws
     uint256 internal constant SECOND_LOSS_DIVISOR = 20;
     uint256 internal constant SECOND_LOSS_ROUNDS = 6;
+    /// @dev The share of the venue a loss takes, bps, so that the raise at the opening script's state leaves a loss past
+    /// the live currencies' rent unplaced and closes none. A smaller loss is placed whole and a larger one closes
+    /// every live currency
+    uint256 internal constant PENDING_LOSS_BPS = 8_450;
     /// @dev A removal size the draw binds into the room a currency has, which the opening script's state leaves wide
     uint256 internal constant REMOVAL_SEED = 1_000e18;
     /// @dev Where the vpAMM hook keeps its `reservesOf` mapping
@@ -1724,6 +1807,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             )
         );
         handler.setSecond(second);
+        handler.setThetaBand(THETA_MIN_CEILING, GRACE_WINDOW);
         governance.grantRole(governance.ALLOCATOR_ROLE(), address(handler), 0);
         governance.grantRole(governance.CURATOR_ROLE(), address(handler), 0);
         governance.grantRole(governance.GUARDIAN_ROLE(), address(handler), 0);
@@ -1760,6 +1844,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         _target(MoneyFlowHandler.genesis.selector, "genesis");
         _target(MoneyFlowHandler.guardianPause.selector, "guardianPause");
         _target(MoneyFlowHandler.terminateCurrency.selector, "terminateCurrency");
+        _target(MoneyFlowHandler.thetaClose.selector, "thetaClose");
         _target(MoneyFlowHandler.claimFiat.selector, "claimFiat");
         _target(MoneyFlowHandler.bigLossAndMark.selector, "bigLossAndMark");
         targetContract(address(handler));
@@ -1999,6 +2084,12 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(handler.removalBreaches(), 0, "a removal left the pool under what a full exit needed before it");
     }
 
+    /// @dev The theta door closes a currency once its breach has run a full grace window: a close that fell due and was
+    /// not made counts as a miss
+    function invariant_thetaClose() public view {
+        assertEq(handler.thetaCloseMisses(), 0, "a close fell due and the theta door did not make it");
+    }
+
     /// @dev The Guardian's pause and its lifting move no book and no price
     function invariant_pauseMovesNothing() public view {
         assertEq(handler.pauseBreaches(), 0, "a pause or its lifting moved a book or the vault's price");
@@ -2089,7 +2180,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         (uint256 rent0,,,) = _books();
         uint256 closed0 = _closedCount();
 
-        handler.loseAndMarkBps(8_750);
+        handler.loseAndMarkBps(PENDING_LOSS_BPS);
         assertGt(handler.lastUnmet(), rent0, "the raise leaves a loss past the rent unplaced");
         assertEq(handler.lastUnmet(), handler.unbacked(), "and the books are short by exactly that");
         assertEq(_closedCount(), closed0, "no currency is closed yet");
@@ -2729,30 +2820,93 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertGt(handler.landed(MoneyFlowHandler.guardianPause.selector), 2, "both landed");
     }
 
-    /// @dev The opening script creates a currency through the keeper. It is live, every later action draws it, and the
-    /// census sees its holders: the Issuer's seed sits in its ssAMM hook's claim
-    function test_prelude_createsACurrency() public view {
-        assertEq(handler.landed(MoneyFlowHandler.genesis.selector), 1, "the genesis landed");
-        assertEq(handler.genesisCount(), 1, "one currency was created");
+    /// @dev The opening script creates two currencies through the keeper and closes each, by the Curator's declaration
+    /// and by the theta door. The first is closed and the census sees its holders: the Issuer's seed sits in its ssAMM
+    /// hook's claim
+    function test_prelude_createsTwoCurrenciesAndClosesBoth() public view {
+        assertEq(handler.landed(MoneyFlowHandler.genesis.selector), 2, "both genesis calls landed");
+        assertEq(handler.genesisCount(), 2, "two currencies were created");
         assertEq(handler.handlerReverts(), 0, "nothing reverted");
-        bytes32[] memory live = handler.idList();
-        assertEq(live.length, CURRENCY_COUNT + 1, "the new currency is live");
-        assertEq(live[CURRENCY_COUNT], keccak256(bytes(genesisName(0))), "under the first run-time name");
-        DataTypes.Currency memory c = meta.currency(live[CURRENCY_COUNT]);
-        assertEq(address(c.ssammKey.hooks), genesisssAMMHooks[0], "on the first hook pair mined at setUp");
-        assertGt(handler.census(live[CURRENCY_COUNT]), 0, "the Issuer's seed is in the census");
+        bytes32[] memory all = handler.idList();
+        assertEq(all.length, CURRENCY_COUNT + 2, "the new currencies are listed");
+        assertEq(all[CURRENCY_COUNT], keccak256(bytes(genesisName(0))), "under the first run-time name");
+        assertEq(all[CURRENCY_COUNT + 1], keccak256(bytes(genesisName(1))), "and the second");
+        DataTypes.Currency memory first = meta.currency(all[CURRENCY_COUNT]);
+        assertEq(address(first.ssammKey.hooks), genesisssAMMHooks[0], "on the first hook pair mined at setUp");
+        assertTrue(first.terminated, "the Curator closed the first");
+        assertTrue(meta.currency(all[CURRENCY_COUNT + 1]).terminated, "the theta door closed the second");
+        assertEq(handler.liveCount(), CURRENCY_COUNT, "the fixture's currencies are live");
+        assertGt(handler.census(all[CURRENCY_COUNT + 1]), 0, "the second one's holders are in the census");
         this.invariant_partition();
+    }
+
+    /// @dev Every invariant of the campaign, so a test can run them after a script of its own
+    function _allInvariants() internal view {
+        invariant_custody();
+        invariant_expansionBooks();
+        invariant_solvency();
+        invariant_locations();
+        invariant_partition();
+        invariant_nav();
+        invariant_escrowCoversClaimsAtPR();
+        invariant_closedCurrencies();
+        invariant_removalBound();
+        invariant_thetaClose();
+        invariant_pauseMovesNothing();
+        invariant_noHandlerCallReverts();
+    }
+
+    /// @dev The theta door closed a currency in the opening script. The campaign goes on after the close: its holders
+    /// claim at the locked rate, the vault takes deposits and marks, the live currencies trade, and every money
+    /// invariant holds throughout
+    function test_thetaClose_theCampaignKeepsActingAfterTheClose() public {
+        bytes32 closed = handler.idList()[CURRENCY_COUNT + 1];
+        DataTypes.Currency memory c = meta.currency(closed);
+        assertEq(handler.landed(MoneyFlowHandler.thetaClose.selector), 1, "the door closed a currency");
+        assertTrue(c.terminated, "it is closed");
+        assertEq(handler.thetaCloseMisses(), 0, "and no due close was missed");
+        _allInvariants();
+
+        uint256 claimed = handler.landed(MoneyFlowHandler.claimFiat.selector);
+        handler.claimFiat(3, CURRENCY_COUNT + 1);
+        assertEq(handler.landed(MoneyFlowHandler.claimFiat.selector), claimed + 1, "a holder claims on the closed one");
+        handler.deposit(20_000e6, 2);
+        handler.expansion(10_000e6, 0, false);
+        handler.contraction(50, 0, false);
+        handler.mark();
+        handler.warp(1 days);
+        handler.fulfillEpoch();
+        handler.redeem(0, 1);
+        _allInvariants();
+    }
+
+    /// @dev A door that reports a breach still curing after a full grace window: the close it was due to make is
+    /// counted as a miss, and the invariant fails on it
+    function test_mutant_thetaClose_aDueCloseTheDoorDoesNotMake() public {
+        _allInvariants();
+        vm.mockCall(
+            address(keeper),
+            abi.encodeCall(keeper.enforceTermination, (ids[0])),
+            abi.encode(DataTypes.ThetaOutcome.Curing, uint256(0))
+        );
+
+        handler.thetaClose(0);
+
+        assertEq(handler.thetaCloseMisses(), 1, "the miss is counted");
+        assertFalse(meta.currency(ids[0]).terminated, "and the currency is still live");
+        vm.expectRevert(_failedCheck("a close fell due and the theta door did not make it", 1, " != ", 0));
+        this.invariant_thetaClose();
     }
 
     /// @dev A genesis past the cap is left out, and nothing moves
     function test_genesis_stopsAtTheCap() public {
         handler.genesis(100_000e6);
-        assertEq(handler.genesisCount(), GENESIS_CAP, "the second currency was created");
+        assertEq(handler.genesisCount(), GENESIS_CAP, "the last currency was created");
         uint256 aU0 = meta.aU();
 
         handler.genesis(100_000e6);
 
-        assertEq(handler.genesisCount(), GENESIS_CAP, "no third");
+        assertEq(handler.genesisCount(), GENESIS_CAP, "no more");
         assertEq(handler.landed(MoneyFlowHandler.genesis.selector), GENESIS_CAP, "and no call landed");
         assertEq(meta.aU(), aU0, "the float is untouched");
         assertEq(handler.handlerReverts(), 0, "nothing reverted");
