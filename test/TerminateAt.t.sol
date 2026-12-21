@@ -14,6 +14,8 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -325,6 +327,45 @@ contract TerminateAtTest is ForkFixture {
         (, uint256 hi) = _band();
         _closeAt(hi);
         _assertClaimPaysAt(bystander, hi);
+    }
+
+    /// @dev The nav prices the circulating fiat at the gross exit value, rounded up to USDC. A close at the top owes
+    /// the holders that value and no more, so the nav does not move across it beyond the USDC rounding, while a close
+    /// at the bottom takes value from the vault
+    function test_terminateAt_atTheTopTheNavBooksWhatTheClaimsOwe() public {
+        _ready();
+        DataTypes.Currency memory c = meta.currency(id);
+        (uint256 xR, uint256 yF) = CoreLib.reservesAt(c.vpammKey, c.ftIsCurrency0);
+        uint256 wF = c.ft.totalSupply() - yF - c.zF;
+        (uint256 lo, uint256 hi) = _band();
+        uint256 exitValue = Math.ceilDiv(ExitMath.optimalR(wF, xR, yF, lo), 1e12);
+        uint256 snap = vm.snapshotState();
+
+        uint256 navBefore = meta.nav();
+        _closeAt(hi);
+        uint256 navTop = meta.nav();
+        assertLe(meta.currency(id).sU, exitValue, "the claims at the top stay within the exit value");
+        assertApproxEqAbs(navTop, navBefore, 2e12, "the nav does not move across a close at the top");
+
+        vm.revertToState(snap);
+        _closeAt(lo);
+        assertLt(meta.nav(), navTop, "a close at the bottom takes value from the vault");
+    }
+
+    /// @dev With no redemption tokens in the pool an exit buys nothing, and the top of the band is the live spot
+    function test_terminateAt_aPoolWithNoRedemptionTokensTopsTheBandAtTheSpot() public {
+        _ready();
+        uint256 spot = _dMark(meta, id);
+        uint256 lo = _pR(meta, id);
+        DataTypes.Currency memory c = meta.currency(id);
+        vm.mockCall(
+            address(c.vpammKey.hooks),
+            abi.encodeCall(IvpAMMHook.reserves, (PoolIdLibrary.toId(c.vpammKey))),
+            abi.encode(uint256(0), uint256(0))
+        );
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__LockedDOutOfBand.selector, spot + 1, lo, spot));
+        keeper.terminateAt(id, spot + 1);
     }
 
     function test_terminateAt_closesInTheMiddleOfTheBand() public {
