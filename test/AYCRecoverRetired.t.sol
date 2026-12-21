@@ -218,7 +218,7 @@ contract AYCRecoverRetiredTest is SilentVenueWriteDownBase {
         _retireAWrittenOffVenue();
         uint256 idleBefore = _idle();
         venue.script(bytes4(keccak256("valuationInUSDC()")), GasScriptedVenue.Mode.Revert, 0);
-        vm.expectRevert();
+        vm.expectRevert(bytes("GasScriptedVenue: refused"));
         door.recoverRetiredVenue(address(venue));
         assertEq(_idle(), idleBefore, "nothing moved");
 

@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {stdError} from "@forge-std/StdError.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -162,9 +163,9 @@ contract ssAMMMathTest is Test {
     /// @dev Where d reverts on a zero reserve, tryD reads zero. The panic d raises is what the core's theta read
     /// would have met in a one-sided pool
     function test_d_revertsOnAZeroReserveWhereTryDReadsZero() public {
-        vm.expectRevert();
+        vm.expectRevert(stdError.divisionError);
         this.dExt(0, 5e18, 100);
-        vm.expectRevert();
+        vm.expectRevert(stdError.divisionError);
         this.dExt(5e18, 0, 100);
     }
 
@@ -189,22 +190,22 @@ contract ssAMMMathTest is Test {
     function test_tryD_isNotOkWhereDWouldOverflowOrDivideByZero() public {
         (bool ok,) = ssAMMMath.tryD(type(uint256).max, type(uint256).max, 100);
         assertFalse(ok, "the sum of the reserves overflows");
-        vm.expectRevert();
+        vm.expectRevert(stdError.arithmeticError);
         this.dExt(type(uint256).max, type(uint256).max, 100);
 
         (ok,) = ssAMMMath.tryD(1e60, 1e18, 100);
         assertFalse(ok, "a product past 256 bits");
-        vm.expectRevert();
+        vm.expectRevert(stdError.arithmeticError);
         this.dExt(1e60, 1e18, 100);
 
         (ok,) = ssAMMMath.tryD(1e18, 1e18, 0);
         assertFalse(ok, "a zero amplification");
-        vm.expectRevert();
+        vm.expectRevert(stdError.arithmeticError);
         this.dExt(1e18, 1e18, 0);
 
         (ok,) = ssAMMMath.tryD(1e18, 1e18, type(uint256).max);
         assertFalse(ok, "an amplification whose Ann overflows");
-        vm.expectRevert();
+        vm.expectRevert(stdError.arithmeticError);
         this.dExt(1e18, 1e18, type(uint256).max);
     }
 
