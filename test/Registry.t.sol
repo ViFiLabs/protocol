@@ -99,6 +99,7 @@ contract RegistryTest is ForkFixture {
     /// @dev A fresh core's registry is empty, not just "empty at some id" — currencyIds
     /// starts at length zero, which is what navL() enumerates.
     function test_currencyIds_startsEmpty() public {
+        // A public array getter refuses an index past the end with empty revert data
         vm.expectRevert();
         metaVifi.currencyIds(0);
     }

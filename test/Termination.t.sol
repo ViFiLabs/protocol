@@ -2597,8 +2597,10 @@ contract TerminationTest is ForkFixture {
     function test_claimFiat_cannotDrainPastTheEscrow() public {
         (bytes32 id, address holder,) = _terminatedWithHolder();
 
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 claim = Math.mulDiv(type(uint256).max, 1e18, c.lockedD) / USDC_TO_WAD;
         vm.prank(holder);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__ClaimExceedsEscrow.selector, claim, c.sU + c.sLossU));
         meta.claimFiat(id, type(uint256).max);
     }
 

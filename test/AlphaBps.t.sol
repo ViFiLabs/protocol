@@ -10,6 +10,7 @@ import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice The Curator's setter for a currency's fee split, against a real core: its bounds and refusals, its
 /// event, the delay it runs behind, and the fee on each of the four paths that book one (the VARQ entry and exit,
@@ -191,7 +192,12 @@ contract AlphaBpsTest is OtcDeskFixture {
 
         vm.warp(vm.getBlockTimestamp() + CURATOR_DELAY - 1);
         vm.prank(delayedCurator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotReady.selector,
+                keccak256(abi.encode(delayedCurator, address(meta), data))
+            )
+        );
         governance.execute(address(meta), data);
 
         vm.warp(vm.getBlockTimestamp() + 1);
@@ -213,7 +219,12 @@ contract AlphaBpsTest is OtcDeskFixture {
 
         vm.warp(vm.getBlockTimestamp() + CURATOR_DELAY);
         vm.prank(delayedCurator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotScheduled.selector,
+                keccak256(abi.encode(delayedCurator, address(meta), data))
+            )
+        );
         governance.execute(address(meta), data);
         assertEq(meta.currency(id).alphaBps, ALPHA_BPS, "the veto held");
     }

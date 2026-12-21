@@ -36,6 +36,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice The keeper door this suite drives, written as an interface so that the suite compiles against the code
 /// before it
@@ -511,7 +512,11 @@ contract SilentVenueWriteDownTest is SilentVenueWriteDownBase {
 
         vm.warp(start + MAX_CURATOR_DELAY);
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotScheduled.selector, keccak256(abi.encode(curator, address(keeper), data))
+            )
+        );
         governance.execute(address(keeper), data);
         assertEq(meta.aycMarked(address(venue)), marked, "the veto held");
     }
