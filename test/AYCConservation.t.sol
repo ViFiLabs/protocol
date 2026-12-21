@@ -6,7 +6,7 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
-import {MetaVifi, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
+import {MetaVifi, BUFFER_FLOOR_DIVISOR, AYC_ROUNDING_DUST} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -24,6 +24,8 @@ contract AYCConservationHandler is Test {
     uint256 internal constant MAX_RATE_DROP = 3e9;
     // One raw USDC unit of shares in an 18 decimal vault, below which a partial claim is refused.
     uint256 internal constant SHARES_PER_UNIT = 1e12;
+    // The most USDC one gain call sends a venue, 6 dp
+    uint256 internal constant MAX_GAIN = 5e6;
 
     MetaVifi internal metaVifi;
     VifiUSDC internal vault;
@@ -35,10 +37,19 @@ contract AYCConservationHandler is Test {
 
     uint256 public deposited;
     uint256 public withdrawn;
+    /// @dev USDC minted straight to a venue, which its next mark may book as yield
+    uint256 public gained;
     uint256 public maxPostMarkResidual;
     uint256 public maxPostMarkResidualNoFreeFloat;
     uint256 public claimReverts;
     uint256 public lossNotMarkedReverts;
+    /// @dev Calls that landed and calls refused by name, per action
+    mapping(bytes4 => uint256) public landed;
+    mapping(bytes4 => uint256) public refused;
+    /// @dev Calls that reverted with an error the design does not name for them, the first of them
+    uint256 public unclassifiedReverts;
+    bytes4 public firstUnclassifiedAction;
+    bytes public firstUnclassifiedReason;
 
     constructor(
         MetaVifi _metaVifi,
@@ -70,9 +81,17 @@ contract AYCConservationHandler is Test {
         usdc.mint(lp, amount);
         vm.prank(lp);
         try vault.deposit(amount, lp) {
+            landed[this.deposit.selector]++;
             deposited += amount;
         } catch (bytes memory reason) {
-            if (reason.length >= 4 && bytes4(reason) == Errors.Vault__LossNotMarked.selector) lossNotMarkedReverts++;
+            if (reason.length >= 4 && bytes4(reason) == Errors.Vault__LossNotMarked.selector) {
+                lossNotMarkedReverts++;
+            } else if (_selector(reason) == Errors.Vault__PriceUndefined.selector) {
+                // The LP has claimed every share, so no share price stands until a deposit opens one
+                refused[this.deposit.selector]++;
+            } else {
+                _unclassified(this.deposit.selector, reason);
+            }
         }
     }
 
@@ -81,12 +100,26 @@ contract AYCConservationHandler is Test {
         if (balance == 0) return;
         uint256 shares = bound(seed, 1, balance);
         vm.prank(lp);
-        try vault.requestRedeem(shares, lp, lp) {} catch {}
+        try vault.requestRedeem(shares, lp, lp) {
+            landed[this.request.selector]++;
+        } catch (bytes memory reason) {
+            _unclassified(this.request.selector, reason);
+        }
     }
 
+    /// @dev An epoch that is already priced and not yet fully paid keeps the settlement slot, so a second strike is
+    /// refused by name
     function fulfill() external {
         vm.warp(block.timestamp + 3 days);
-        try vault.fulfillEpoch() {} catch {}
+        try vault.fulfillEpoch() {
+            landed[this.fulfill.selector]++;
+        } catch (bytes memory reason) {
+            if (_selector(reason) == Errors.Vault__AlreadyFulfilled.selector) {
+                refused[this.fulfill.selector]++;
+            } else {
+                _unclassified(this.fulfill.selector, reason);
+            }
+        }
     }
 
     function claim(uint256 seed) external {
@@ -96,10 +129,15 @@ contract AYCConservationHandler is Test {
         uint256 balanceBefore = usdc.balanceOf(lp);
         vm.prank(lp);
         try vault.redeem(shares, lp, lp) {
+            landed[this.claim.selector]++;
             withdrawn += usdc.balanceOf(lp) - balanceBefore;
         } catch (bytes memory reason) {
             // A partial claim worth less than one raw unit is refused by design.
-            if (reason.length < 4 || bytes4(reason) != bytes4(keccak256("Vault__ZeroAssets()"))) claimReverts++;
+            if (reason.length < 4 || bytes4(reason) != bytes4(keccak256("Vault__ZeroAssets()"))) {
+                claimReverts++;
+            } else {
+                refused[this.claim.selector]++;
+            }
         }
     }
 
@@ -111,11 +149,31 @@ contract AYCConservationHandler is Test {
         uint256 room = idle - floor_;
         uint256 amount = bound(amountSeed, 1, room > 40e6 ? 40e6 : room);
         vm.prank(admin);
-        try metaVifi.deployIdle(address(venues[venueSeed % 2]), amount) {} catch {}
+        try metaVifi.deployIdle(address(venues[venueSeed % 2]), amount) {
+            landed[this.deploy.selector]++;
+        } catch (bytes memory reason) {
+            // A venue takes principal up to its listed cap and refuses the deposit that would pass it
+            if (_selector(reason) == Errors.AYC__ExposureCapExceeded.selector) {
+                refused[this.deploy.selector]++;
+            } else {
+                _unclassified(this.deploy.selector, reason);
+            }
+        }
     }
 
     function wobble(uint256 venueSeed, uint256 dropSeed) external {
         venues[venueSeed % 2].setRate(1e18 - bound(dropSeed, 0, MAX_RATE_DROP));
+        landed[this.wobble.selector]++;
+    }
+
+    /// @dev A venue earns: USDC arrives in it, and its next mark books what the gain ceiling lets through. The rate
+    /// stays under one, because a venue that quotes above par holds value the venue cannot pay out, which a claim
+    /// would then wait on
+    function gain(uint256 venueSeed, uint256 amountSeed) external {
+        uint256 amount = bound(amountSeed, 1, MAX_GAIN);
+        usdc.mint(address(venues[venueSeed % 2]), amount);
+        gained += amount;
+        landed[this.gain.selector]++;
     }
 
     function mark() external {
@@ -123,13 +181,29 @@ contract AYCConservationHandler is Test {
         // that drawFloat tolerates, so that state is bounded by the dust instead of required to be zero.
         bool noFreeFloat = metaVifi.aU() <= metaVifi.aResU();
         try keeper.markYield() {
+            landed[this.mark.selector]++;
             uint256 residual = residualNow();
             if (noFreeFloat) {
                 if (residual > maxPostMarkResidualNoFreeFloat) maxPostMarkResidualNoFreeFloat = residual;
             } else if (residual > maxPostMarkResidual) {
                 maxPostMarkResidual = residual;
             }
-        } catch {}
+        } catch (bytes memory reason) {
+            _unclassified(this.mark.selector, reason);
+        }
+    }
+
+    function _selector(bytes memory reason) internal pure returns (bytes4) {
+        return reason.length >= 4 ? bytes4(reason) : bytes4(0);
+    }
+
+    /// @dev A revert the design does not name for the action: it fails `invariant_noUnclassifiedRevert`
+    function _unclassified(bytes4 action, bytes memory reason) internal {
+        if (unclassifiedReverts == 0) {
+            firstUnclassifiedAction = action;
+            firstUnclassifiedReason = reason;
+        }
+        unclassifiedReverts++;
     }
 }
 
@@ -222,6 +296,82 @@ contract AYCConservationTest is Test {
         targetContract(address(handler));
     }
 
+    /// @dev Every action lands once from the opening state, so the campaign below never lacks a path whatever
+    /// sequence it draws, and none of them reverts
+    function test_handler_everyActionLandsOnce() public {
+        handler.deposit(100e6);
+        handler.deploy(0, 5e6);
+        handler.gain(1, 2e6);
+        handler.wobble(0, 5);
+        handler.mark();
+        handler.request(type(uint256).max - 1);
+        handler.fulfill();
+        handler.claim(0);
+
+        bytes4[7] memory actions = [
+            AYCConservationHandler.deposit.selector,
+            AYCConservationHandler.request.selector,
+            AYCConservationHandler.fulfill.selector,
+            AYCConservationHandler.claim.selector,
+            AYCConservationHandler.deploy.selector,
+            AYCConservationHandler.gain.selector,
+            AYCConservationHandler.mark.selector
+        ];
+        for (uint256 i = 0; i < actions.length; i++) {
+            assertGt(
+                handler.landed(actions[i]),
+                0,
+                string.concat("an action never landed in the opening script: ", vm.toString(actions[i]))
+            );
+        }
+        assertGt(handler.landed(AYCConservationHandler.wobble.selector), 0);
+        assertEq(handler.unclassifiedReverts(), 0, "an opening action reverted");
+        assertEq(handler.claimReverts(), 0);
+    }
+
+    /// @dev With no currency to credit a venue's gain to, a mark books nothing: the books and the vault's price do not
+    /// move, and the LP's claim still pays in full from the float
+    function test_gain_withNoCurrencyToCreditTheMarkBooksNothing() public {
+        uint256 price0 = vault.sharePrice();
+        uint256 booked0 = metaVifi.aU() + metaVifi.tU();
+        handler.gain(0, 4e6);
+        handler.gain(1, 4e6);
+        // A mark books a venue's gain at the listed rate for the time since its clock started
+        vm.warp(block.timestamp + 30 days);
+        handler.mark();
+        assertEq(handler.landed(AYCConservationHandler.mark.selector), 1, "the mark landed");
+        assertEq(metaVifi.aU() + metaVifi.tU(), booked0, "the mark booked nothing");
+        assertEq(vault.sharePrice(), price0, "the price did not move");
+        assertEq(handler.residualNow(), 0, "a gain leaves no residual");
+
+        handler.request(type(uint256).max - 1);
+        // The first strike prices the empty epoch the setUp deposit opened, and the second the epoch of the request
+        handler.fulfill();
+        handler.fulfill();
+        handler.claim(0);
+        assertGt(handler.withdrawn(), 0, "the claim paid");
+        assertEq(handler.claimReverts(), 0);
+        assertEq(handler.unclassifiedReverts(), 0);
+    }
+
+    /// @dev Logs what the last run landed and was refused by name, so a campaign that silently stopped reaching an
+    /// action is visible in `-vv` output
+    function afterInvariant() public {
+        emit log_named_uint("landed deposit", handler.landed(AYCConservationHandler.deposit.selector));
+        emit log_named_uint("refused deposit", handler.refused(AYCConservationHandler.deposit.selector));
+        emit log_named_uint("landed request", handler.landed(AYCConservationHandler.request.selector));
+        emit log_named_uint("landed fulfill", handler.landed(AYCConservationHandler.fulfill.selector));
+        emit log_named_uint("refused fulfill", handler.refused(AYCConservationHandler.fulfill.selector));
+        emit log_named_uint("landed claim", handler.landed(AYCConservationHandler.claim.selector));
+        emit log_named_uint("refused claim", handler.refused(AYCConservationHandler.claim.selector));
+        emit log_named_uint("landed deploy", handler.landed(AYCConservationHandler.deploy.selector));
+        emit log_named_uint("refused deploy", handler.refused(AYCConservationHandler.deploy.selector));
+        emit log_named_uint("landed wobble", handler.landed(AYCConservationHandler.wobble.selector));
+        emit log_named_uint("landed gain", handler.landed(AYCConservationHandler.gain.selector));
+        emit log_named_uint("landed mark", handler.landed(AYCConservationHandler.mark.selector));
+        emit log_named_uint("USDC the venues earned", handler.gained());
+    }
+
     function _lossOfOneUnitOnEveryVenue() internal {
         handler.wobble(0, 1);
         handler.wobble(1, 1);
@@ -279,7 +429,7 @@ contract AYCConservationTest is Test {
     }
 
     function invariant_lpNeverWithdrawsMoreThanItPutIn() public view {
-        assertLe(handler.withdrawn(), LP_SEED + handler.deposited(), "value created");
+        assertLe(handler.withdrawn(), LP_SEED + handler.deposited() + handler.gained(), "value created");
     }
 
     function invariant_depositNeverRefusedForAnUnmarkedLoss() public view {
@@ -292,5 +442,29 @@ contract AYCConservationTest is Test {
 
     function invariant_claimsNeverRevert() public view {
         assertEq(handler.claimReverts(), 0, "a claim reverted");
+    }
+
+    /// @dev Every call that reverts does so with an error the design names for it
+    function invariant_noUnclassifiedRevert() public view {
+        assertEq(
+            handler.unclassifiedReverts(),
+            0,
+            string.concat(
+                "a handler call reverted with an unnamed error: ",
+                vm.toString(handler.firstUnclassifiedAction()),
+                " ",
+                vm.toString(handler.firstUnclassifiedReason())
+            )
+        );
+    }
+
+    /// @dev The dollars the core books never exceed the USDC that entered it and the venues, less what the LP took
+    /// out, up to the one unit of rounding the core tolerates: a gain a mark books came from USDC a venue received
+    function invariant_bookedNeverExceedsTheUsdcThatEntered() public view {
+        assertLe(
+            metaVifi.aU() + metaVifi.tU(),
+            LP_SEED + handler.deposited() + handler.gained() - handler.withdrawn() + AYC_ROUNDING_DUST,
+            "the core books more dollars than ever entered it"
+        );
     }
 }
