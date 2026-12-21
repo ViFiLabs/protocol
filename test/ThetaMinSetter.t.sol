@@ -12,6 +12,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice The Curator's setter for a currency's theta floor, against a real core: the role and the delay it
 /// runs behind, the Guardian's cancel, the band, the refusals, the event, and the breach clock across a change.
@@ -113,7 +114,12 @@ contract ThetaMinSetterTest is ForkFixture {
 
         vm.warp(vm.getBlockTimestamp() + CURATOR_DELAY - 1);
         vm.prank(delayedCurator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotReady.selector,
+                keccak256(abi.encode(delayedCurator, calls[0].to, calls[0].data))
+            )
+        );
         governance.execute(calls[0].to, calls[0].data);
 
         vm.warp(vm.getBlockTimestamp() + 1);
@@ -135,7 +141,12 @@ contract ThetaMinSetterTest is ForkFixture {
 
         vm.warp(vm.getBlockTimestamp() + CURATOR_DELAY);
         vm.prank(delayedCurator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotScheduled.selector,
+                keccak256(abi.encode(delayedCurator, calls[0].to, calls[0].data))
+            )
+        );
         governance.execute(calls[0].to, calls[0].data);
         assertEq(meta.thetaMinOf(id), THETA_MIN, "the veto held");
     }

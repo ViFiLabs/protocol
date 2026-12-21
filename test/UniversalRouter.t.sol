@@ -18,6 +18,7 @@ import {PathKey} from "v4-periphery/src/libraries/PathKey.sol";
 import {QuoterRevert} from "v4-periphery/src/libraries/QuoterRevert.sol";
 import {IV4Quoter} from "v4-periphery/src/interfaces/IV4Quoter.sol";
 import {IImmutableState} from "v4-periphery/src/interfaces/IImmutableState.sol";
+import {IV4Router} from "v4-periphery/src/interfaces/IV4Router.sol";
 import {IAllowanceTransfer} from "v4-periphery/lib/permit2/src/interfaces/IAllowanceTransfer.sol";
 
 /// @notice The one entry point of Uniswap's stock Universal Router this suite drives.
@@ -287,7 +288,7 @@ contract UniversalRouterTest is ForkFixture {
         // One unit less than the quote cannot buy the output: the router's `amountInMaximum` refuses.
         (path, cIn, cOut) = _forwardOut();
         uint256 quotedAgain = _quoteOut(cOut, path, CNGN_OUT);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(IV4Router.V4TooMuchRequested.selector, quotedAgain - 1, quotedAgain));
         _executeOut(cIn, path, cOut, CNGN_OUT, quotedAgain - 1);
     }
 

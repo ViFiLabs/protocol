@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {VifiUSDCFixture} from "test/VifiUSDC.t.sol";
+import {VifiUSDCFixture} from "test/vault/VifiUSDCFixture.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
