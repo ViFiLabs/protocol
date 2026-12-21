@@ -17,6 +17,7 @@ import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook, PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 
 /// @notice Termination and what follows it: the loss raise that can force it, the terminal unwind, holders'
@@ -474,22 +475,54 @@ library TerminationLib {
     }
 
     /// @dev MetaVifi._runTermination's body: marks the ledger, then closes id through terminate at the rate
-    /// locked now. Returns the vault's take, the new float, which the caller must write back, and the loss the
-    /// final mark leaves past the vault's claim, which the caller reports once if it is a door and ignores if it is
-    /// the raise
+    /// locked now. With chosen false the rate is the live spot, pR + rho, and lockedD is ignored; with chosen true
+    /// it is lockedD, which must sit in the band lockBand reads and is checked before the mark moves anything.
+    /// Returns the vault's take, the new float, which the caller must write back, and the loss the final mark
+    /// leaves past the vault's claim, which the caller reports once if it is a door and ignores if it is the raise
     function runTermination(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         DataTypes.AycRegistry storage ayc,
         mapping(address => uint256) storage aycMarked,
         DataTypes.CoreContext memory ctx,
-        bytes32 id
+        bytes32 id,
+        uint256 lockedD,
+        bool chosen
     ) public returns (uint256 vaultTake, uint256 newAU, uint256 pastClaim) {
+        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
+        if (chosen) {
+            (uint256 minLockedD, uint256 maxLockedD) = lockBand(ctx.poolManager, c);
+            if (lockedD < minLockedD || lockedD > maxLockedD) {
+                revert Errors.Core__LockedDOutOfBand(lockedD, minLockedD, maxLockedD);
+            }
+        }
         uint256 free;
         (free, pastClaim) = _finalMark(currencies, currencyIds, ayc, aycMarked, ctx);
-        DataTypes.Currency storage c = CoreLib.currency(currencies, id);
-        (vaultTake, newAU) =
-            terminate(ctx.poolManager, c, id, free + ctx.aResU, CoreLib.pR(c) + CoreLib.rho(ctx.poolManager, c));
+        if (!chosen) lockedD = CoreLib.pR(c) + CoreLib.rho(ctx.poolManager, c);
+        (vaultTake, newAU) = terminate(ctx.poolManager, c, id, free + ctx.aResU, lockedD);
+    }
+
+    /// @dev The band a chosen lock rate must sit in, WAD: from the protocol rate up to the average rate an exit of
+    /// all the circulating fiat pays through the vpAMM, the same quantity the NAV prices that fiat by. Without
+    /// circulating fiat, or when the exit buys no redemption token, the top is the live spot pR + rho. The top is
+    /// never below the spot, so the spot lock every other door uses is inside the band
+    function lockBand(IPoolManager poolManager, DataTypes.Currency storage c)
+        private
+        view
+        returns (uint256 minLockedD, uint256 maxLockedD)
+    {
+        minLockedD = CoreLib.pR(c);
+        (uint256 xR, uint256 yF) = CoreLib.curveReserves(poolManager, c);
+        maxLockedD = exitAverageRate(c.ft.totalSupply() - yF - c.zF, xR, yF, minLockedD);
+        if (maxLockedD == 0) maxLockedD = minLockedD + CoreLib.rho(poolManager, c);
+    }
+
+    /// @dev The average rate an exit of wF pays through the vpAMM, WAD: wF over the redemption tokens the exit buys
+    /// and exercises, rounded up so the dollars owed at this rate never exceed the exit value. Zero when pR or wF
+    /// is zero or the exit buys no redemption token. Internal so it can be exercised alone
+    function exitAverageRate(uint256 wF, uint256 xR, uint256 yF, uint256 pR) internal pure returns (uint256) {
+        (, uint256 exitR) = ExitMath.tryOptimalR(wF, xR, yF, pR);
+        return exitR == 0 ? 0 : Math.mulDiv(wF, 1e18, exitR, Math.Rounding.Ceil);
     }
 
     /// @dev The mark before a close. The loss it cannot absorb is not escalated, on purpose: escalating here would
@@ -581,7 +614,7 @@ library TerminationLib {
 
         // The mark inside a forced close reports no loss past the claim: the raise reports once through Realized,
         // whatever the number of closes.
-        (, ctx.aU,) = runTermination(currencies, currencyIds, ayc, aycMarked, ctx, id);
+        (, ctx.aU,) = runTermination(currencies, currencyIds, ayc, aycMarked, ctx, id, 0, false);
     }
 
     /// @dev MetaVifi._impairmentResidual over ctx's float books: the unbooked loss and the vault claim in

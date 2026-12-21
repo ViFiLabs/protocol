@@ -119,6 +119,10 @@ library Errors {
     error Core__ForcedRealizationRequired(uint256 pastVaultClaim, uint256 rent);
     /// @notice declareTermination was called on a currency the Guardian has not co-signed
     error Core__NotCosigned(bytes32 id);
+    /// @notice terminateAt was called while neither the protocol nor the currency is paused
+    error Core__NotPaused(bytes32 id);
+    /// @notice terminateAt was given a lock rate outside the band the pool allows, WAD
+    error Core__LockedDOutOfBand(uint256 lockedD, uint256 minLockedD, uint256 maxLockedD);
     /// @notice A claim was made on a currency that is not terminated; a live currency exits through contraction
     error Core__NotTerminated(bytes32 id);
     /// @notice A claim asks for more dollars than are left in the currency's escrow
@@ -174,7 +178,7 @@ library Errors {
     error Keeper__NotPoolManager();
     /// @notice VifiGovernance does not admit caller at selector right now.
     error Keeper__NotAuthorized(address caller, bytes4 selector);
-    /// @notice declareTermination was called by an address that is not a Curator.
+    /// @notice declareTermination or terminateAt was called by an address that is not a Curator.
     error Keeper__NotCurator(address caller);
     /// @notice A genesis lowered navL by more than the rounding allows.
     error Keeper__GenesisDilutesVault(uint256 navBefore, uint256 navAfter);
