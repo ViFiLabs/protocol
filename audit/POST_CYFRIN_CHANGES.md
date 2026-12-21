@@ -267,3 +267,64 @@ A struck epoch that the float cannot pay at once stays short until a deposit, an
 | `ThetaDrainClose.t.sol` | REMEDIATION, ViFi #432 (already says it) | `ThetaSwapDrain.t.sol`, inverted for the theta redesign | `c601b19b` |
 | `RhoFtFirst.t.sol` | REMEDIATION, Cyfrin #30 (round 2; REMEDIATION already says it is not kept) | Never on `main`: it exists only on the branch `audit/cy2-rho` (`df0e9186`). The crossing was pinned in `lib/CoreLib.t.sol` (`rhoFromSqrtPrice`, since removed) and `ViFiLens.t.sol`; ViFi #510 replaced the sqrt-price reciprocal with the reserve ratio, and the lens tests are now `test_rho_atTheLowestPriceRoundsUpToOneWei_*`. | `df0e9186` (branch) |
 | `AuditOtcClip.t.sol` | REMEDIATION, Cyfrin #4 (defect 3 verification; REMEDIATION already says it is not committed) | Never committed anywhere in this repository. | none |
+
+## Every `src/` change since the mitigation commit
+
+The list covers every pull request merged to `main` after `36cde5ab` (2026-12-03), through PR #548 (`f1989009`), that changes a file under `src/`. `36cde5ab` is the last `src/` commit of the round 2 branch, PR #433 (merge `9955d46a`): `src/` is identical from `36cde5ab` to that merge. It keeps the exit root and the ssAMM Newton step compilable without the IR pipeline, and neither `REMEDIATION.md` nor the entries above name it. Whether Cyfrin read it, or the theta redesign `c601b19b` that sits in the same branch, before its last comment on 2026-12-04 is not known.
+
+A pull request is listed when `git diff --name-only <merge>^1 <merge> -- src/` names a file. There are 48. Changes to `script/`, `config.toml`, `config/`, `certora/` and the tests are not listed.
+
+"Agent audit" means a review by an AI agent run by ViFi, written up as a working note outside this repository. It is not an external audit. "Comments only after" means the merged `src/` patch differs from the audited one only in comment lines. "Human review" means a GitHub review by a person. The only one on any listed pull request is the approval of PR #434, which PR #437 lands. The ten pull requests marked "independent agent audit in progress (2026-12-21)" are under a fresh agent audit now. Its result is not in this log yet.
+
+Three whole-tree scans cover part of this list, by the commit each one read: an Olympix re-run at `629eecb` (merges up to PR #479), and two internal agent scans at `77853251` (merges up to PR #496). PRs #499, #511, #514, #516, #523, #532, #535, #536, #537, #541 and #548 are after every whole-tree scan.
+
+| PR | Merge | Date | What changes in `src/` | Review |
+|---|---|---|---|---|
+| #370 | `a1c904d8` | 2026-12-05 | Claims the ERC-7575 interface id; defines the booked total once in `WaterfallLib`; NatSpec | Agent audit of the rebased branch; merged code equals the audited code |
+| #437 (lands #434) | `d5b404cc` | 2026-12-05 | A venue that answers with fewer than 32 bytes is read as silent | Human review of #434 (approved); no agent audit |
+| #371 | `8caca55f` | 2026-12-05 | Each epoch pays the exit fee it opened with; the depth fee floor holds on each fee | Agent audit, two rounds; comments only after |
+| #381 | `d5048801` | 2026-12-05 | A payout's venue friction is booked on the Vault's stages once the float is gone; adds `ViFiLens.idleUSDC` | Agent audit, merge-ready with conditions; comments only after |
+| #440 | `9b043af6` | 2026-12-06 | Guardian pause: one rule, every door classified | Agent audit and a follow-up; comments only after |
+| #383 | `bd1f1a18` | 2026-12-06 | Curator doors `writeDown`, `forceDelistAdapter`, `recoverRetiredVenue`; Curator delay capped at 3 days; floors on the freeze window and `pauseMax` | Four agent audit reports; comments only after |
+| #442 | `f98aa8df` | 2026-12-06 | An anchor reset beyond the band needs the Guardian's `approveAnchorReset` | Agent audit, merge-ready with conditions |
+| #443 | `a4f321fd` | 2026-12-06 | Curator `setAlphaBps` behind the Curator delay | Agent audit, merge-ready with conditions |
+| #444 | `48192c7d` | 2026-12-06 | vpAMM swaps refused while a v4 protocol fee is set (removed by #511) | Agent audit, merge-ready with conditions |
+| #453 | `ec452b10` | 2026-12-07 | `HookSwap` amounts signed as `IHookEvents` defines | Agent audit, merge-ready |
+| #448 | `9cd4b1eb` | 2026-12-07 | sUSDS as the second venue; `SusdsAdapter` exposes its premium bound | Agent audit, merge-ready after a re-check. A later 9-line commit (`38ebc801`, the rename and the getter) is not named in the report |
+| #446 | `313b5e11` | 2026-12-07 | OTC door prices and capacity bounded in the setters; `addDepth` and `removeDepth` held to the capacity cap | Agent audit with a follow-up section that reads the depth checks, merge-ready with conditions |
+| #451 | `f7d748cc` | 2026-12-07 | Closes a currency when a loss stays pending past a window | Agent audit: earlier rounds not ready, the final section merge-ready with conditions |
+| #457 | `d7dcaf21` | 2026-12-07 | A trailing comment in `VifiGovernance`; the role-delay code is in `script/` | Agent audit; two later script fixes are not named in the report |
+| #461 | `5e286a77` | 2026-12-07 | `AdapterWithdrawn` emitted for each venue a payout withdraws from | Agent audit; comments only after |
+| #459 | `3cce84e8` | 2026-12-07 | Loss socialization: a recovery lands as slack and the owed-loss record is dropped | Agent audit. The removal of the two unwritten `AycLib` storage members (`3cd77408`) came after it; the core has no proxy, so no layout carries over |
+| #464 | `8b074120` | 2026-12-07 | Events on the silent float, fee and registration doors; a zero core in `bindCurrency` and a zero governance in the `VifiKeeper` constructor are refused | Agent audit; after it only an ABI return name changed |
+| #463 | `cbe50043` | 2026-12-07 | Only the core's factory may initialize a hook's pool | Agent audit, time-boxed and read only, at the merged head |
+| #465 | `41633788` | 2026-12-07 | Comment only | None needed |
+| #466 | `2dd0bcdb` | 2026-12-07 | `LiquidityModified` and `CooldownInitiated` from the Guarantor doors | Agent audit |
+| #467 | `631ad48b` | 2026-12-07 | `ShortfallUnbooked` at each mark and termination door | Agent audit: fix first, then re-checked |
+| #468 | `7f71e75b` | 2026-12-08 | A print whose source observation date is missing or older than the currency's maximum age is refused; the date format and age join the proof request (breaking) | Agent audit, three rounds; the last round is docs only |
+| #469 | `62f362b0` | 2026-12-08 | Lint and compiler-warning clean-up | Agent audit; merged code equals the audited code |
+| #471 | `6abd490f` | 2026-12-08 | Gain rate bound per venue; the valuation reads only the gain ceiling; launch gas caps re-derived | Agent audit, two rounds; the second at the PR head |
+| #472 | `32229a54` | 2026-12-08 | Comment only | None needed |
+| #473 | `e8011aed` | 2026-12-08 | `SusdsAdapter` takes its USDC, sUSDS and PSM3 addresses at deployment; `Addresses` leaves `src/` | Agent audit: fix first on a test import, since fixed; comments only after |
+| #477 | `5317ad07` | 2026-12-09 | An rwaFiat leg the token refuses is held, the other leg is paid on exit; adds `claimEscrow` | Two agent audits; merged code equals the audited code |
+| #476 | `fd9683e6` | 2026-12-09 | Moves five core bodies into linked libraries; deletes three deprecated stubs (breaking) | Independent agent audit in progress (2026-12-21); an earlier audit was never finished |
+| #479 | `629eecbf` | 2026-12-09 | Fits `registerCurrency` and `terminationPending` in the stack without via-IR | Independent agent audit in progress (2026-12-21); an earlier audit was never finished |
+| #482 | `f1c00dec` | 2026-12-09 | NatSpec only | None needed |
+| #483 | `bff66bdf` | 2026-12-09 | NatSpec only | None needed |
+| #484 | `ebe47aa6` | 2026-12-10 | Renames `core` identifiers to `metaVifi` (ABI names change); renames the `VARQLib` exit helpers; `ssAMMHook.claimableRent` returns 0 for `address(0)` | Independent agent audit in progress (2026-12-21) |
+| #478 | `98e5746c` | 2026-12-10 | Moves `liquidCapacity` and `realizationShare` from the core to `ViFiLens` | Independent agent audit in progress (2026-12-21) |
+| #490 | `72fcfec2` | 2026-12-10 | Moves every custom error into `Errors.sol` (selectors change) | Independent agent audit in progress (2026-12-21) |
+| #492 | `fa4e05ef` | 2026-12-10 | `IViFiFactory` and `IVifiKeeper` carry the factory's and the keeper's NatSpec | Independent agent audit in progress (2026-12-21) |
+| #494 | `35607bf5` | 2026-12-10 | Caps the registry at 8 live currencies and 4 venues | Independent agent audit in progress (2026-12-21) |
+| #495 | `e0aa6eca` | 2026-12-11 | The VARQ output is paid straight into the PoolManager | Agent audit; comments only after |
+| #499 | `73697458` | 2026-12-11 | Adapter allowances are set through SafeERC20 | Independent agent audit in progress (2026-12-21) |
+| #511 | `ea22cd69` | 2026-12-14 | The vpAMM prices on the hook's own constant-product reserves (breaking) | Agent audit at the last code commit, and two plan reviews |
+| #514 | `eb5bcca2` | 2026-12-14 | Comment only | None needed |
+| #516 | `74bcebb1` | 2026-12-14 | Comment only | None needed |
+| #523 | `36f29401` | 2026-12-15 | Comment only | None needed |
+| #532 | `9adfa16d` | 2026-12-16 | Adds the `VifiUSDC.fundingShortfall()` view | Independent agent audit in progress (2026-12-21) |
+| #535 | `bd9e109f` | 2026-12-16 | The Curator can remove an empty venue whose valuation read fails | Agent audit; comments only after |
+| #537 | `79a57488` | 2026-12-16 | A lapsed pending-loss record closes only on a loss past the vault claim; a forced close skips inside the rounding allowance | Agent audit, ship with changes; comments only after |
+| #536 | `c130a622` | 2026-12-16 | `claimFiat` and `claimRent` refuse while a nonempty venue is frozen | Agent audit, ship with changes; comments only after |
+| #541 | `1481e9f0` | 2026-12-18 | Splits `_lossPastVault` so the coverage build fits the stack | Independent agent audit in progress (2026-12-21) |
+| #548 | `f1989009` | 2026-12-21 | Adds `terminateAt`, `ViFiLens.terminationBand` and the refusals around them | Three agent audit reports; `src/` and `certora/` at the merge equal the last audited head. Not externally audited |
