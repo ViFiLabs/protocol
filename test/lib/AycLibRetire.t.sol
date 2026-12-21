@@ -292,9 +292,7 @@ abstract contract AycLibRetireGiftBound is Test {
         assertEq(metaVifi.markedOf(address(dead)), reserve + 1, "one raw unit of gift takes the watermark past it");
         metaVifi.closeVenue(address(dead));
         vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.AYC__VenueNotEmpty.selector, address(dead), dead.principal(), reserve + 1, 0
-            )
+            abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(dead), dead.principal(), reserve + 1, 0)
         );
         metaVifi.delist(address(dead));
     }
