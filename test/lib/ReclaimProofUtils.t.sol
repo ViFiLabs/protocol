@@ -496,4 +496,63 @@ contract ReclaimProofUtilsTest is Test {
         );
         assertFalse(parser.hasNamedCapture('{"responseMatches":[]}', "date"));
     }
+
+    /// @dev A proof context that uses every part of the grammar the parser reads: nested objects and arrays, all
+    /// three literals, a signed fraction with an exponent, an escape and a four digit escape inside a string, and
+    /// whitespace of each kind between tokens. It ends on its closing brace, so no proper prefix of it is a document
+    function _fullGrammarContext() internal pure returns (string memory) {
+        return string.concat(
+            '{ "flags":[true,false,null,-1.25e+3,2E-2,0,[],{}],\t"note":"quote: \\" slash \\/ \\u0041 end",',
+            '\n"nested":{"inner":{"deep":[1,{"k":"v"}]}},\r"url":"https://api.test/rates",',
+            '"extractedParameters":{"rate":"1530.25","date":"2026-12-04"}}'
+        );
+    }
+
+    /// @dev Every proper prefix of a valid proof context is refused with the one named error: a document cut at any
+    /// offset, inside a key, a string, an escape, a number, a literal or between tokens, never reads a field and never
+    /// panics on an index past its end
+    function test_truncation_everyPrefixOfAValidProofIsRefusedByName() public view {
+        bytes memory full = bytes(_fullGrammarContext());
+        assertEq(parser.top(string(full), "url"), "https://api.test/rates", "the whole document parses");
+        assertEq(parser.nested(string(full), "extractedParameters", "rate"), "1530.25");
+        for (uint256 cut = 0; cut < full.length; cut++) {
+            bytes memory prefix = new bytes(cut);
+            for (uint256 i = 0; i < cut; i++) {
+                prefix[i] = full[i];
+            }
+            try parser.top(string(prefix), "url") returns (string memory) {
+                revert("a prefix of the document was read by the top-level reader");
+            } catch (bytes memory reason) {
+                assertEq(reason, abi.encodeWithSelector(Errors.ReclaimProofUtils__MalformedJson.selector), "top");
+            }
+            try parser.nested(string(prefix), "extractedParameters", "rate") returns (string memory) {
+                revert("a prefix of the document was read by the nested reader");
+            } catch (bytes memory reason) {
+                assertEq(reason, abi.encodeWithSelector(Errors.ReclaimProofUtils__MalformedJson.selector), "nested");
+            }
+        }
+    }
+
+    /// @dev One byte of a valid proof context replaced by any byte, and the document cut at any offset: either reader
+    /// returns a field or refuses with the named error, and never panics
+    function test_fuzz_mutatedProof_isReadOrRefusedByName(uint256 position, uint8 value, uint256 cut) public view {
+        bytes memory doc = bytes(_fullGrammarContext());
+        doc[bound(position, 0, doc.length - 1)] = bytes1(value);
+        bytes memory input = new bytes(bound(cut, 1, doc.length));
+        for (uint256 i = 0; i < input.length; i++) {
+            input[i] = doc[i];
+        }
+        _readsOrRefusesByName(input);
+    }
+
+    function _readsOrRefusesByName(bytes memory input) internal view {
+        try parser.top(string(input), "url") returns (string memory) {}
+        catch (bytes memory reason) {
+            assertEq(reason, abi.encodeWithSelector(Errors.ReclaimProofUtils__MalformedJson.selector), "top");
+        }
+        try parser.nested(string(input), "extractedParameters", "rate") returns (string memory) {}
+        catch (bytes memory reason) {
+            assertEq(reason, abi.encodeWithSelector(Errors.ReclaimProofUtils__MalformedJson.selector), "nested");
+        }
+    }
 }
