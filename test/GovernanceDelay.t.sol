@@ -101,7 +101,9 @@ contract GovernanceDelayTest is ForkFixture {
         governance.schedule(address(meta), data, 0);
 
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerNotReady.selector, _opId(curator, address(meta), data))
+        );
         governance.execute(address(meta), data);
     }
 
@@ -135,7 +137,9 @@ contract GovernanceDelayTest is ForkFixture {
         vm.warp(block.timestamp + CURATOR_DELAY - 1);
 
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerNotReady.selector, _opId(curator, address(meta), data))
+        );
         governance.execute(address(meta), data);
     }
 
@@ -158,7 +162,9 @@ contract GovernanceDelayTest is ForkFixture {
         vm.warp(block.timestamp + CURATOR_DELAY + EXECUTION_WINDOW);
 
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerExpired.selector, _opId(curator, address(meta), data))
+        );
         governance.execute(address(meta), data);
 
         assertEq(meta.adapterCount(), 0, "nothing reached the core");
@@ -197,7 +203,11 @@ contract GovernanceDelayTest is ForkFixture {
         vm.warp(block.timestamp + CURATOR_DELAY);
 
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotScheduled.selector, _opId(curator, address(meta), data)
+            )
+        );
         governance.execute(address(meta), data);
 
         assertEq(meta.adapterCount(), 0, "the veto held");
@@ -219,7 +229,11 @@ contract GovernanceDelayTest is ForkFixture {
         vm.warp(block.timestamp + CURATOR_DELAY);
 
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotScheduled.selector, _opId(curator, address(meta), data)
+            )
+        );
         governance.execute(address(meta), data);
     }
 
@@ -233,8 +247,13 @@ contract GovernanceDelayTest is ForkFixture {
         vm.prank(curator);
         governance.schedule(address(meta), data, 0);
 
-        vm.prank(makeAddr("stranger"));
-        vm.expectRevert();
+        address stranger = makeAddr("stranger");
+        vm.prank(stranger);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerUnauthorizedCancel.selector, stranger, curator, address(meta), bytes4(data)
+            )
+        );
         governance.cancel(curator, address(meta), data);
 
         // And the operation survives the attempt, which is what proves the refusal was the
@@ -293,6 +312,11 @@ contract GovernanceDelayTest is ForkFixture {
         );
     }
 
+    /// @dev The id the queue files an operation under, for the error the queue raises about it.
+    function _opId(address caller, address target, bytes memory data) internal pure returns (bytes32) {
+        return keccak256(abi.encode(caller, target, data));
+    }
+
     function _testAdapter() internal returns (address) {
         return address(new BaseAYCAdapterHarness(address(meta), Addresses.USDC));
     }
@@ -310,7 +334,7 @@ contract GovernanceDelayTest is ForkFixture {
         assertTrue(operationId != bytes32(0));
         assertEq(meta.adapterCount(), 0);
         vm.startPrank(curator);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotReady.selector, operationId));
         governance.execute(calls[0].to, calls[0].data);
         vm.stopPrank();
         vm.warp(block.timestamp + CURATOR_DELAY);
@@ -380,7 +404,14 @@ contract GovernanceDelayTest is ForkFixture {
         address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
-            vm.expectRevert();
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IAccessManager.AccessManagerUnauthorizedCall.selector,
+                    callers[i],
+                    calls[0].to,
+                    bytes4(calls[0].data)
+                )
+            );
             governance.schedule(calls[0].to, calls[0].data, 0);
         }
         vm.prank(curator);
@@ -397,7 +428,11 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + CURATOR_DELAY - 1);
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotReady.selector, _opId(curator, calls[0].to, calls[0].data)
+            )
+        );
         governance.execute(calls[0].to, calls[0].data);
 
         vm.warp(block.timestamp + 1);
@@ -417,7 +452,11 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + CURATOR_DELAY);
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotScheduled.selector, _opId(curator, calls[0].to, calls[0].data)
+            )
+        );
         governance.execute(calls[0].to, calls[0].data);
     }
 
@@ -450,7 +489,11 @@ contract GovernanceDelayTest is ForkFixture {
         address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
-            vm.expectRevert();
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IAccessManager.AccessManagerUnauthorizedCall.selector, callers[i], address(meta), bytes4(data)
+                )
+            );
             governance.schedule(address(meta), data, 0);
         }
         vm.prank(curator);
@@ -467,7 +510,9 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + CURATOR_DELAY - 1);
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerNotReady.selector, _opId(curator, address(meta), data))
+        );
         governance.execute(address(meta), data);
 
         vm.warp(block.timestamp + 1);
@@ -487,7 +532,11 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + CURATOR_DELAY);
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotScheduled.selector, _opId(curator, address(meta), data)
+            )
+        );
         governance.execute(address(meta), data);
     }
 
@@ -534,7 +583,11 @@ contract GovernanceDelayTest is ForkFixture {
         address[4] memory callers = [owner, admin, allocator, makeAddr("stranger")];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
-            vm.expectRevert();
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IAccessManager.AccessManagerUnauthorizedCall.selector, callers[i], address(meta), bytes4(data)
+                )
+            );
             governance.schedule(address(meta), data, 0);
         }
     }
@@ -549,7 +602,9 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + CURATOR_DELAY - 1);
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerNotReady.selector, _opId(curator, address(meta), data))
+        );
         governance.execute(address(meta), data);
 
         vm.warp(block.timestamp + 1);
@@ -573,7 +628,11 @@ contract GovernanceDelayTest is ForkFixture {
 
         vm.warp(block.timestamp + CURATOR_DELAY);
         vm.prank(curator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerNotScheduled.selector, _opId(curator, address(meta), data)
+            )
+        );
         governance.execute(address(meta), data);
         assertEq(meta.admissionParams(venue).readGas, TEST_READ_GAS, "the veto held");
     }

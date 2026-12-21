@@ -807,6 +807,7 @@ contract GovernanceGatesTest is ForkFixture {
     function test_updateAuthority_isInertAgainstTheCore() public {
         address elsewhere = makeAddr("elsewhere");
         vm.prank(admin);
+        // The core has no setAuthority and no fallback, so the call fails with empty revert data
         vm.expectRevert();
         governance.updateAuthority(address(metaVifi), elsewhere);
 
