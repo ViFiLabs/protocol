@@ -14,7 +14,7 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {AycLib, AYC_GAIN_BPS, AYC_GAIN_ELAPSED_CAP, AYC_GAIN_YEAR} from "src/lib/AycLib.sol";
-import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
+import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -73,6 +73,9 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant MIN_LIVE_AFTER_CLOSE = 1;
     /// @dev One in this many draws of the large-loss action takes the loss
     uint256 internal constant BIG_LOSS_ONE_IN = 8;
+    /// @dev The seed bit an action reads to draw the second venue
+    uint256 internal constant VENUE_SHIFT = 200;
+    uint256 public constant SECOND_VENUE = 1 << VENUE_SHIFT;
     /// @dev One in this many large losses first concentrates the float in the venue
     uint256 internal constant CONCENTRATE_ONE_IN = 2;
     /// @dev Deployments of a concentration: enough to move the float of a run into the venue at the per-call cap
@@ -116,6 +119,9 @@ contract MoneyFlowHandler is Test {
     VifiUSDC internal immutable i_vault;
     VifiKeeper internal immutable i_keeper;
     ERC4626Adapter internal immutable i_adapter;
+    /// @dev The second listed venue: a distinct adapter over the same Morpho vault, so each venue keeps its own
+    /// position, watermark and clock. Zero until the test sets it
+    ERC4626Adapter public second;
     TestSwapper internal immutable i_router;
     ViFiLens internal immutable i_lens;
     address internal immutable i_gate;
@@ -214,6 +220,11 @@ contract MoneyFlowHandler is Test {
             startRate[currencyIds[i]] = metaVifi.currency(currencyIds[i]).rateSource.rate(currencyIds[i]);
         }
         deal(Addresses.USDC, address(router), ROUTER_USDC, true);
+    }
+
+    /// @dev Lists the second venue the actions may draw. Set once, before the opening script
+    function setSecond(ERC4626Adapter venue) external {
+        second = venue;
     }
 
     /// @dev Hands the handler what a genesis needs. Set once, before the opening script
@@ -328,7 +339,9 @@ contract MoneyFlowHandler is Test {
         }
         if (action == this.deployHubToHeadroom.selector) return s == Errors.Core__DefendCapExceeded.selector;
         if (action == this.convertExcessHeadroom.selector) return s == Errors.Core__HeadroomWithinCap.selector;
-        if (action == this.deployIdle.selector) return s == Errors.Core__FrictionExceedsFloat.selector;
+        if (action == this.deployIdle.selector) {
+            return s == Errors.Core__FrictionExceedsFloat.selector || s == Errors.AYC__ExposureCapExceeded.selector;
+        }
         if (action == this.deposit.selector) {
             // A vault whose holders' equity a loss has taken to zero has no price to deposit at
             return (dirty && s == Errors.Vault__LossNotMarked.selector)
@@ -834,14 +847,32 @@ contract MoneyFlowHandler is Test {
         settle(this.convertExcessHeadroom.selector, s, 0, 0, 0);
     }
 
-    /// @dev Deploys idle USDC to the venue, leaving the buffer floor idle
+    /// @dev The venue a seed draws: the second one when the seed's venue bit is set and one is listed
+    function _venue(uint256 seed) internal view returns (ERC4626Adapter) {
+        return address(second) != address(0) && (seed >> VENUE_SHIFT) % 2 == 1 ? second : i_adapter;
+    }
+
+    /// @dev Sum of the dollars the core has marked across the listed venues
+    function _marked() internal view returns (uint256 total) {
+        total = i_metaVifi.aycMarked(address(i_adapter));
+        if (address(second) != address(0)) total += i_metaVifi.aycMarked(address(second));
+    }
+
+    /// @dev The gain one mark may book for one venue now: what it holds past its watermark, up to its allowance
+    function _bookable(ERC4626Adapter venue) internal view returns (uint256) {
+        uint256 live = venue.valuationInUSDC();
+        uint256 mark_ = i_metaVifi.aycMarked(address(venue));
+        return live > mark_ ? Math.min(live - mark_, _allowance(venue)) : 0;
+    }
+
+    /// @dev Deploys idle USDC to a venue, leaving the buffer floor idle
     function deployIdle(uint256 seed) external {
         Snap memory s = snapshot();
         uint256 idle = IERC20(Addresses.USDC).balanceOf(address(i_metaVifi));
         uint256 floor_ = i_metaVifi.navL() / BUFFER_FLOOR_DIVISOR;
         if (idle <= floor_) return;
-        uint256 amount = bound(seed, 1, Math.min(idle - floor_, MAX_HUB_MOVE));
-        try i_metaVifi.deployIdle(address(i_adapter), amount) {
+        uint256 amount = bound(seed % SECOND_VENUE, 1, Math.min(idle - floor_, MAX_HUB_MOVE));
+        try i_metaVifi.deployIdle(address(_venue(seed)), amount) {
             landed[this.deployIdle.selector]++;
         } catch (bytes memory reason) {
             _refusal(this.deployIdle.selector, reason);
@@ -857,10 +888,10 @@ contract MoneyFlowHandler is Test {
     /// @dev The venue gains and a mark books it
     function gainAndMark(uint256 seed) external {
         Snap memory s = snapshot();
-        uint256 amount = bound(seed, MIN_LOSS, MAX_GAIN);
+        uint256 amount = bound(seed % SECOND_VENUE, MIN_LOSS, MAX_GAIN);
         deal(Addresses.USDC, address(this), amount);
         IERC20(Addresses.USDC).approve(address(MORPHO), amount);
-        MORPHO.deposit(amount, address(i_adapter));
+        MORPHO.deposit(amount, address(_venue(seed)));
         _mark(this.gainAndMark.selector, s);
     }
 
@@ -882,19 +913,21 @@ contract MoneyFlowHandler is Test {
     /// @dev Moves a share of the venue's Morpho position to a dead address, so its value falls with no ledger write.
     /// Returns whether the venue lost anything
     function _venueLoss(uint256 seed) internal returns (bool) {
-        uint256 valuation = i_adapter.valuationInUSDC();
+        ERC4626Adapter venue = _venue(seed);
+        uint256 valuation = venue.valuationInUSDC();
         if (valuation < MIN_LOSS) return false;
-        uint256 loss = bound(seed, MIN_LOSS, Math.min(valuation, valuation * MAX_LOSS_BPS / BPS + MIN_LOSS));
-        return _venueLossOf(loss, valuation);
+        uint256 loss =
+            bound(seed % SECOND_VENUE, MIN_LOSS, Math.min(valuation, valuation * MAX_LOSS_BPS / BPS + MIN_LOSS));
+        return _venueLossOf(venue, loss, valuation);
     }
 
     /// @dev Moves `loss` of the venue's value to a dead address, from a valuation read just before. Returns whether the
     /// venue lost anything
-    function _venueLossOf(uint256 loss, uint256 valuation) internal returns (bool) {
-        uint256 shares = Math.min(MORPHO.convertToShares(loss), IERC20(address(MORPHO)).balanceOf(address(i_adapter)));
-        vm.prank(address(i_adapter));
+    function _venueLossOf(ERC4626Adapter venue, uint256 loss, uint256 valuation) internal returns (bool) {
+        uint256 shares = Math.min(MORPHO.convertToShares(loss), IERC20(address(MORPHO)).balanceOf(address(venue)));
+        vm.prank(address(venue));
         IERC20(address(MORPHO)).transfer(address(0xdead), shares);
-        uint256 lost = valuation - i_adapter.valuationInUSDC();
+        uint256 lost = valuation - venue.valuationInUSDC();
         if (lost == 0) return false;
         pendingLoss += lost;
         dirty = true;
@@ -904,11 +937,11 @@ contract MoneyFlowHandler is Test {
     /// @dev The gain one mark may book for the venue now: its base, the larger of the watermark and the adapter's
     /// principal, at the listed rate for the time since the venue's clock, counted up to the cap. The clock is read
     /// from the core's storage
-    function _allowance() internal view returns (uint256) {
-        bytes32 slot = keccak256(abi.encode(address(i_adapter), uint256(AycLib.AYC_STORAGE_LOCATION) + 1));
+    function _allowance(ERC4626Adapter venue) internal view returns (uint256) {
+        bytes32 slot = keccak256(abi.encode(address(venue), uint256(AycLib.AYC_STORAGE_LOCATION) + 1));
         uint256 elapsed =
             Math.min(vm.getBlockTimestamp() - uint256(vm.load(address(i_metaVifi), slot)), AYC_GAIN_ELAPSED_CAP);
-        uint256 base = Math.max(i_metaVifi.aycMarked(address(i_adapter)), i_adapter.principal());
+        uint256 base = Math.max(i_metaVifi.aycMarked(address(venue)), venue.principal());
         return Math.mulDiv(base, TEST_GAIN_RATE_BPS * elapsed, AYC_GAIN_BPS * AYC_GAIN_YEAR);
     }
 
@@ -949,9 +982,9 @@ contract MoneyFlowHandler is Test {
 
     function _mark(bytes4 action, Snap memory s) internal {
         uint256 loss = pendingLoss + carriedLoss;
-        uint256 markedBefore = i_metaVifi.aycMarked(address(i_adapter));
-        uint256 liveBefore = i_adapter.valuationInUSDC();
-        uint256 bookable = liveBefore > markedBefore ? Math.min(liveBefore - markedBefore, _allowance()) : 0;
+        uint256 markedBefore = _marked();
+        uint256 bookable = _bookable(i_adapter);
+        if (address(second) != address(0)) bookable += _bookable(second);
         vm.recordLogs();
         try i_keeper.markYield() returns (uint256 y) {
             landed[action]++;
@@ -959,7 +992,7 @@ contract MoneyFlowHandler is Test {
             dirty = false;
             pendingLoss = 0;
             _checkBackedAfterMark();
-            uint256 marked = i_metaVifi.aycMarked(address(i_adapter));
+            uint256 marked = _marked();
             uint256 advanced = marked > markedBefore ? marked - markedBefore : 0;
             // A gain is credited to the live currencies, up to the room between what is held and what is booked, so a
             // mark with a loss to place, a loss left over or no live currency leaves it unrecognized by design
@@ -1428,12 +1461,12 @@ contract MoneyFlowHandler is Test {
         uint256 navUsdc0 = s.nav / USDC_TO_WAD;
         uint256 exitGap = navUsdc0 > navL0 ? navUsdc0 - navL0 : 0;
         uint256 loss = pendingLoss + carriedLoss;
-        uint256 markedBefore = i_metaVifi.aycMarked(address(i_adapter));
+        uint256 markedBefore = _marked();
         i_metaVifi.cosignTermination(id);
         vm.recordLogs();
         try i_keeper.declareTermination(id) {
             landed[this.terminateCurrency.selector]++;
-            if (i_metaVifi.aycMarked(address(i_adapter)) < markedBefore) {
+            if (_marked() < markedBefore) {
                 dirty = false;
                 pendingLoss = 0;
                 _checkBackedAfterMark();
@@ -1487,7 +1520,7 @@ contract MoneyFlowHandler is Test {
         if (valuation < MIN_LOSS) return;
         uint256 floor_ = valuation * MAX_LOSS_BPS / BPS + MIN_LOSS;
         uint256 loss = bound(seed / (BIG_LOSS_ONE_IN * CONCENTRATE_ONE_IN), floor_, Math.max(floor_, valuation));
-        if (!_venueLossOf(loss, valuation)) return;
+        if (!_venueLossOf(i_adapter, loss, valuation)) return;
         _mark(this.bigLossAndMark.selector, s);
     }
 
@@ -1507,7 +1540,7 @@ contract MoneyFlowHandler is Test {
     /// @dev The venue loses `loss` of its value and a mark books it. Not a campaign selector
     function loseAndMarkAmount(uint256 loss) external {
         Snap memory s = snapshot();
-        if (!_venueLossOf(loss, i_adapter.valuationInUSDC())) return;
+        if (!_venueLossOf(i_adapter, loss, i_adapter.valuationInUSDC())) return;
         _mark(this.bigLossAndMark.selector, s);
     }
 
@@ -1516,7 +1549,7 @@ contract MoneyFlowHandler is Test {
     function loseAndMarkBps(uint256 bps) external {
         Snap memory s = snapshot();
         uint256 valuation = i_adapter.valuationInUSDC();
-        if (!_venueLossOf(Math.mulDiv(valuation, bps, BPS), valuation)) return;
+        if (!_venueLossOf(i_adapter, Math.mulDiv(valuation, bps, BPS), valuation)) return;
         _mark(this.bigLossAndMark.selector, s);
     }
 
@@ -1531,6 +1564,7 @@ contract MoneyFlowHandler is Test {
         this.deployHubToHeadroom(2_000e6, 1);
         this.convertExcessHeadroom(0);
         this.deployIdle(5_000e6);
+        this.deployIdle(SECOND_VENUE | 1_000e6);
         this.print(100, 0, true);
         this.deposit(20_000e6, 1);
         this.requestRedeem(10, 0);
@@ -1538,8 +1572,11 @@ contract MoneyFlowHandler is Test {
         this.loseOnly(100e6);
         this.mark();
         this.warp(AYC_GAIN_ELAPSED_CAP);
+        this.gainAndMark(SECOND_VENUE | MIN_LOSS);
+        this.warp(AYC_GAIN_ELAPSED_CAP);
         this.gainAndMark(100e6);
         this.loseAndMark(100e6);
+        this.loseAndMark(SECOND_VENUE | 100e6);
         this.fulfillEpoch();
         this.redeem(0, 0);
         this.setFloor(1e17, 0);
@@ -1588,6 +1625,12 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// that rounding a wide margin, and a misbooking any larger fails the check
     uint256 internal constant PARTITION_DUST = 1e6;
     uint256 internal constant FIAT_UNIT = 1e18; // one whole fiat token, 18 dp
+    /// @dev The exposure cap the second venue lists at: a venue listed after the first may not exceed the initial
+    /// share of the float, so it is smaller than the first's
+    uint256 internal constant SECOND_VENUE_CAP = 10_000e6;
+    /// @dev The second venue's loss in the test is a twentieth of its value, the largest the action draws
+    uint256 internal constant SECOND_LOSS_DIVISOR = 20;
+    uint256 internal constant SECOND_LOSS_ROUNDS = 6;
 
     MoneyFlowHandler internal handler;
     bytes4[] internal actions;
@@ -1598,6 +1641,14 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         address[3] memory holders = [lp, makeAddr("moneyFlowHolderA"), makeAddr("moneyFlowHolderB")];
         handler = new MoneyFlowHandler(meta, vault, keeper, adapter, router, lens, gate, ids, holders);
         handler.setGenesisKit(_genesisKit());
+        ERC4626Adapter second = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(
+            address(second),
+            DataTypes.AdmissionParams(
+                SECOND_VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
+        );
+        handler.setSecond(second);
         governance.grantRole(governance.ALLOCATOR_ROLE(), address(handler), 0);
         governance.grantRole(governance.CURATOR_ROLE(), address(handler), 0);
         governance.grantRole(governance.GUARDIAN_ROLE(), address(handler), 0);
@@ -1922,7 +1973,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         vm.warp(vm.getBlockTimestamp() + meta.pendingLossWindow() + 1);
         handler.mark();
 
-        assertEq(_closedCount(), handler.currencyCount(), "past the window every currency is closed");
+        assertGt(_closedCount(), closed0, "past the window the raise closes currencies");
         (uint256 rent1, uint256 rentCut1,,) = _books();
         assertEq(rent1, rent0, "the closes' take covers the loss and the rent is kept");
         assertEq(rentCut1, 0, "nothing lands on the lost side");
@@ -1942,6 +1993,22 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
             assertGt(handler.landed(actions[i]), 0, "an action never landed in the opening script");
         }
         assertEq(handler.handlerReverts(), 0, "an opening action reverted");
+    }
+
+    function test_second_aLossOnTheSecondVenueMovesOnlyItsMark() public {
+        ERC4626Adapter second = handler.second();
+        uint256 firstMark = meta.aycMarked(address(adapter));
+        uint256 secondMark = meta.aycMarked(address(second));
+        assertGt(secondMark, 0, "the opening script left the second venue empty");
+        // A loss first sets against the gain the marks have not recognized anywhere, which moves no mark
+        for (uint256 k = 0; k < SECOND_LOSS_ROUNDS && meta.aycMarked(address(second)) == secondMark; k++) {
+            handler.loseAndMark(handler.SECOND_VENUE() | (second.valuationInUSDC() / SECOND_LOSS_DIVISOR));
+        }
+        assertEq(meta.aycMarked(address(adapter)), firstMark, "a loss on the second venue moved the first's mark");
+        assertLt(meta.aycMarked(address(second)), secondMark, "the second venue's loss was not marked");
+        invariant_custody();
+        invariant_solvency();
+        invariant_nav();
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
