@@ -17,6 +17,11 @@ contract LambdaHandler is Test {
     ControlledRateSource internal immutable i_source;
     bytes32 internal immutable i_currency;
 
+    /// @dev One draw in this many is below one USDC, down to a single raw unit
+    uint256 internal constant DUST_ONE_IN = 4;
+    uint256 internal constant DUST_USDC = 1e6 - 1;
+    uint256 internal constant DUST_SHIFT = 128;
+
     bool public crossedOracle;
     bool public exceededSubsidy;
     uint256 public expansions;
@@ -38,7 +43,9 @@ contract LambdaHandler is Test {
         uint256 lam = i_lens.lambda(i_currency);
         uint256 supply = c.rt.totalSupply();
         uint256 headroom = i_lens.cU(i_currency) * USDC_TO_WAD;
-        uint256 usdcIn = bound(amountSeed, 1e6, 125_000e6);
+        uint256 usdcIn = (amountSeed >> DUST_SHIFT) % DUST_ONE_IN == 1
+            ? bound(amountSeed, 1, DUST_USDC)
+            : bound(amountSeed, 1e6, 125_000e6);
         i_router.expansion(i_currency, usdcIn, address(this));
         expansions++;
 
@@ -82,7 +89,11 @@ contract LambdaInvariantTest is LambdaFixture {
         assertFalse(handler.exceededSubsidy(), "issuance exceeded its subsidy cap");
     }
 
-    function afterInvariant() public view {
-        assertGt(handler.expansions(), 0, "the handler ran expansions");
+    /// @dev A per-run count would fail on runs that never draw an expansion, so one is driven here
+    function test_handler_expansionLands() public {
+        handler.expand(100, 10_000e6);
+        assertEq(handler.expansions(), 1, "the handler's expansion lands");
+        handler.expand(100, (1 << 128) | 777);
+        assertEq(handler.expansions(), 2, "a dust expansion lands");
     }
 }

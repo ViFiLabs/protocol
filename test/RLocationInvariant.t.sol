@@ -49,6 +49,11 @@ contract RLocationHandler is Test {
     address public governor;
     address public holder;
 
+    /// @dev One draw in this many is below one USDC, down to a single raw unit
+    uint256 internal constant DUST_ONE_IN = 4;
+    uint256 internal constant DUST_USDC = 1e6 - 1;
+    uint256 internal constant DUST_SHIFT = 128;
+
     /// @dev Set when any action reverted with the P step's own error. A writer that forgets `xR`
     /// fails its body's P step rather than the balance invariant below, and a bare `try` would
     /// swallow that, so the refusal is screened instead of discarded.
@@ -85,7 +90,9 @@ contract RLocationHandler is Test {
 
     /// @dev P1 through the router: R minted and swapped into the pool by `VARQLib.swapRForF`.
     function expansion(uint256 usdcSeed) external {
-        uint256 usdcIn = bound(usdcSeed, 1e6, 20_000e6);
+        uint256 usdcIn = (usdcSeed >> DUST_SHIFT) % DUST_ONE_IN == 1
+            ? bound(usdcSeed, 1, DUST_USDC)
+            : bound(usdcSeed, 1e6, 20_000e6);
         deal(Addresses.USDC, address(router), usdcIn, true);
         (uint256 r0, uint256 r1,,) = _reads();
         try router.expansion(id, usdcIn, holder) {
