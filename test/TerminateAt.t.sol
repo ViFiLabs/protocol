@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
+import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";
 import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -420,5 +421,108 @@ contract TerminateAtTest is ForkFixture {
         vm.prank(curator);
         keeper.terminateAt(id, lo);
         vm.snapshotGasLastCall("VifiKeeper.terminateAt");
+    }
+}
+
+/// @notice A close while a loss past the vault's claim stands: the exit-value equity covers it, so only the top of the
+/// band keeps it covered. A lower rate pays the vault less than the equity and leaves the loss standing.
+/// @dev The fixture is `ForcedTermination.t.sol`'s: a real vault, a Morpho venue and two live currencies, one of
+/// them with a holder that expanded. The venue is repriced so the books exceed the backing by the loss the equity
+/// covers less 1,000 USDC, and a mark leaves it pending.
+contract TerminateAtPendingLossTest is ForcedTerminationFixture {
+    bytes32 internal second;
+    address internal guardian = makeAddr("guardian");
+    address internal curator = makeAddr("curator");
+    address internal holder = makeAddr("holder");
+
+    function setUp() public override {
+        super.setUp();
+        fundUSDC(lp, PROVISION);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(vault), PROVISION);
+        vault.deposit(PROVISION, lp);
+        vm.stopPrank();
+        id = _open("NGN");
+        second = _open("NGN2");
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        governance.grantRole(governance.GUARDIAN_ROLE(), guardian, 0);
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+        fundUSDC(address(router), 20_000e6);
+        router.expansion(id, 20_000e6, holder);
+    }
+
+    function _band() internal view returns (uint256 lo, uint256 hi) {
+        DataTypes.Currency memory c = meta.currency(id);
+        lo = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+        (uint256 xR, uint256 yF) = CoreLib.reservesAt(c.vpammKey, c.ftIsCurrency0);
+        uint256 wF = c.ft.totalSupply() - yF - c.zF;
+        hi = Math.mulDiv(wF, 1e18, ExitMath.optimalR(wF, xR, yF, lo), Math.Rounding.Ceil);
+    }
+
+    function _ready() internal {
+        vm.startPrank(guardian);
+        meta.cosignTermination(id);
+        meta.pause(false, id, 7 days);
+        vm.stopPrank();
+    }
+
+    function _pendLoss() internal {
+        _impair(_lossCeiling() - 1_000e6);
+        keeper.markYield();
+        assertFalse(meta.currency(id).terminated, "the equity covers the loss");
+        assertGt(_unbooked(), 0, "a loss is pending");
+    }
+
+    function test_terminateAt_refusesARateBelowTheTopWhileALossIsPending() public {
+        _pendLoss();
+        _ready();
+        (uint256 lo, uint256 hi) = _band();
+        uint256 mid = lo + (hi - lo) / 2;
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__LockedDBelowTopUnderLoss.selector, lo, hi));
+        keeper.terminateAt(id, lo);
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__LockedDBelowTopUnderLoss.selector, mid, hi));
+        keeper.terminateAt(id, mid);
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__LockedDBelowTopUnderLoss.selector, hi - 1, hi));
+        keeper.terminateAt(id, hi - 1);
+    }
+
+    function test_terminateAt_atTheTopWhileALossIsPendingCoversItAndLeavesTheOtherCurrencyLive() public {
+        _pendLoss();
+        _ready();
+        (, uint256 hi) = _band();
+        uint256 unbooked = _unbooked();
+
+        vm.prank(curator);
+        uint256 take = keeper.terminateAt(id, hi);
+
+        assertGt(take, unbooked, "the vault's take covers the pending loss");
+        // The loss is now inside the vault's claim, so the raise has nothing to book and closes nothing
+        vm.expectPartialRevert(Errors.Core__ForcedRealizationNotRequired.selector);
+        keeper.realizeForLoss();
+        assertFalse(meta.currency(second).terminated, "the other currency stays live");
+
+        vm.warp(meta.pausedUntilOf(id));
+        uint256 ft = meta.currency(id).ft.balanceOf(holder);
+        vm.prank(holder);
+        uint256 paid = meta.claimFiat(id, ft);
+        assertEq(paid, Math.mulDiv(ft, 1e18, hi) / 1e12, "the holder is paid at the top of the band");
+    }
+
+    function test_terminateAt_allowsALowerRateOnceTheLossIsGone() public {
+        _pendLoss();
+        vm.clearMockedCalls();
+        keeper.markYield();
+        assertEq(meta.pendingLossSince(), 0, "the record closed with the loss");
+        _ready();
+        (uint256 lo,) = _band();
+        vm.prank(curator);
+        keeper.terminateAt(id, lo);
+        assertEq(meta.currency(id).lockedD, lo, "no loss stands, so any rate in the band is open");
     }
 }

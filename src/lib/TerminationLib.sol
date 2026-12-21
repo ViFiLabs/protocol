@@ -476,8 +476,9 @@ library TerminationLib {
 
     /// @dev MetaVifi._runTermination's body: marks the ledger, then closes id through terminate at the rate
     /// locked now. With chosen false the rate is the live spot, pR + rho, and lockedD is ignored; with chosen true
-    /// it is lockedD, which must sit in the band lockBand reads and is checked before the mark moves anything.
-    /// Returns the vault's take, the new float, which the caller must write back, and the loss the final mark
+    /// it is lockedD, which must sit in the band lockBand reads and is checked before the mark moves anything. While
+    /// the mark leaves a loss past the vault's claim, above the rounding allowance of the claim gates, a chosen
+    /// rate must be the top of the band. Returns the vault's take, the new float, which the caller must write back, and the loss the final mark
     /// leaves past the vault's claim, which the caller reports once if it is a door and ignores if it is the raise
     function runTermination(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
@@ -498,8 +499,16 @@ library TerminationLib {
         }
         uint256 free;
         (free, pastClaim) = _finalMark(currencies, currencyIds, ayc, aycMarked, ctx);
+        if (chosen && pastClaim > _roundingTolerance(currencyIds)) _requireBandTop(ctx.poolManager, c, lockedD);
         if (!chosen) lockedD = CoreLib.pR(c) + CoreLib.rho(ctx.poolManager, c);
         (vaultTake, newAU) = terminate(ctx.poolManager, c, id, free + ctx.aResU, lockedD);
+    }
+
+    /// @dev Reverts unless lockedD is the top of the band. A close below it pays the vault less than the exit-value
+    /// equity the raise reads, and a loss that equity covered can then stand uncovered after the close
+    function _requireBandTop(IPoolManager poolManager, DataTypes.Currency storage c, uint256 lockedD) private view {
+        (, uint256 maxLockedD) = lockBand(poolManager, c);
+        if (lockedD != maxLockedD) revert Errors.Core__LockedDBelowTopUnderLoss(lockedD, maxLockedD);
     }
 
     /// @dev The band a chosen lock rate must sit in, WAD: from the protocol rate up to the average rate an exit of

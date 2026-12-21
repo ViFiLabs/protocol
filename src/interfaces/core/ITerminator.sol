@@ -65,7 +65,8 @@ interface ITerminator {
     /// band the call checks: no lower than the protocol rate and no higher than the average rate an exit of all
     /// the circulating fiat would pay through the vpAMM. With no circulating fiat, or when that exit buys no
     /// redemption token, the upper bound is the live spot, the protocol rate plus the vpAMM premium. A rate
-    /// outside the band reverts with Core__LockedDOutOfBand. The rest of the close is declareTermination's:
+    /// outside the band reverts with Core__LockedDOutOfBand. While a loss past the vault's claim stands, only the
+    /// top of the band is accepted, and any other rate reverts with Core__LockedDBelowTopUnderLoss. The rest of the close is declareTermination's:
     /// it marks the AYC venues first, reverts as a whole if the gas left is below what every venue read of the
     /// mark can use, and reports a loss that mark leaves past the vault's claim by IRealizer.ShortfallUnbooked
     /// @param id The currency to terminate
