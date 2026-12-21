@@ -205,3 +205,125 @@ contract AycLibRetireTest is Test {
         assertTrue(metaVifi.listedOf(address(live)));
     }
 }
+
+/// @notice The first limit of retiring a dead venue: USDC sent to the core before the mark that books the total loss
+/// lifts the backing, the slack absorbs that much of the loss, and that much of the watermark stays, on top of the
+/// rounding reserve. The venue retires only while the watermark that is left stays at or under the rounding reserve
+abstract contract AycLibRetireGiftBound is Test {
+    uint256 internal constant DEAD_CAP = 10e6;
+    // The widest gift the stated bound covers, raw USDC units
+    uint256 internal constant MAX_GIFT = 1_000_000;
+
+    MockUSDC internal usdc;
+    AycMarkOrderHarness internal metaVifi;
+    WipeableVault internal deadVault;
+    ERC4626Adapter internal dead;
+
+    /// @dev The rounding reserve the core carves for the listed venues, raw USDC units
+    function _expectedReserve() internal pure virtual returns (uint256);
+
+    /// @dev Lists the venues and deploys into them, with the dead venue last
+    function _listVenues() internal virtual;
+
+    function setUp() public virtual {
+        vm.warp(1_700_000_000);
+        usdc = new MockUSDC();
+        metaVifi = new AycMarkOrderHarness(IERC20(address(usdc)));
+        deadVault = new WipeableVault(IERC20(address(usdc)));
+        dead = new ERC4626Adapter(address(metaVifi), address(usdc), address(deadVault));
+        usdc.mint(address(metaVifi), 100e6);
+        _listVenues();
+        assertEq(metaVifi.roundingReserve(), _expectedReserve(), "the reserve the listed venues carve");
+    }
+
+    /// @dev Whatever the gift, the slack absorbs that much of the loss, so the watermark left is the gift plus the
+    /// reserve, and the retirement is refused exactly while that watermark passes the reserve. The gift stays with
+    /// the float
+    function test_fuzz_delist_aGiftBeforeTheTotalLossBlocksExactlyWhenItPassesTheRoundingReserve(uint256 giftSeed)
+        public
+    {
+        uint256 gift = bound(giftSeed, 1, MAX_GIFT);
+        uint256 idleBefore = usdc.balanceOf(address(metaVifi));
+        usdc.mint(address(metaVifi), gift);
+        deadVault.realizeTotalLoss();
+        metaVifi.mark();
+
+        uint256 reserve = metaVifi.roundingReserve();
+        uint256 marked = metaVifi.markedOf(address(dead));
+        uint256 principal = dead.principal();
+        assertEq(dead.valuationInUSDC(), 0, "the venue answers zero");
+        assertGt(principal, 0, "its basis stays");
+        assertEq(marked, gift + reserve, "the watermark kept the gift and the unit the reserve took from the float");
+        assertEq(usdc.balanceOf(address(metaVifi)), idleBefore + gift, "the sender's USDC stays with the float");
+
+        metaVifi.closeVenue(address(dead));
+        uint256 venuesBefore = metaVifi.venueCount();
+        if (marked > reserve) {
+            vm.expectRevert(
+                abi.encodeWithSelector(Errors.AYC__VenueNotEmpty.selector, address(dead), principal, marked, 0)
+            );
+            metaVifi.delist(address(dead));
+            assertEq(metaVifi.venueCount(), venuesBefore, "a gift above the reserve keeps the row");
+            assertFalse(metaVifi.retiredOf(address(dead)));
+        } else {
+            metaVifi.delist(address(dead));
+            assertEq(metaVifi.venueCount(), venuesBefore - 1, "a gift inside the reserve leaves the row retirable");
+            assertTrue(metaVifi.retiredOf(address(dead)));
+        }
+    }
+
+    /// @dev No gift leaves a watermark at the reserve, which retires, and the smallest gift, one raw unit, takes it one
+    /// unit past the reserve, which blocks
+    function test_delist_theSmallestGiftThatBlocksIsOneRawUnit() public {
+        uint256 reserve = metaVifi.roundingReserve();
+        uint256 snap = vm.snapshotState();
+
+        deadVault.realizeTotalLoss();
+        metaVifi.mark();
+        assertEq(metaVifi.markedOf(address(dead)), reserve, "with no gift only the reserve stays");
+        metaVifi.closeVenue(address(dead));
+        metaVifi.delist(address(dead));
+        assertTrue(metaVifi.retiredOf(address(dead)), "no gift retires");
+        vm.revertToState(snap);
+
+        usdc.mint(address(metaVifi), 1);
+        deadVault.realizeTotalLoss();
+        metaVifi.mark();
+        assertEq(metaVifi.markedOf(address(dead)), reserve + 1, "one raw unit of gift takes the watermark past it");
+        metaVifi.closeVenue(address(dead));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.AYC__VenueNotEmpty.selector, address(dead), dead.principal(), reserve + 1, 0
+            )
+        );
+        metaVifi.delist(address(dead));
+    }
+}
+
+/// @notice One listed venue: the reserve is nothing, so one raw unit of gift blocks the retirement
+contract AycLibRetireGiftOneVenueTest is AycLibRetireGiftBound {
+    function _expectedReserve() internal pure override returns (uint256) {
+        return 0;
+    }
+
+    function _listVenues() internal override {
+        metaVifi.list(address(dead), DEAD_CAP);
+        metaVifi.deploy(address(dead), DEAD_CAP);
+    }
+}
+
+/// @notice Two listed venues: the reserve is one raw unit, so a gift of two blocks the retirement
+contract AycLibRetireGiftTwoVenuesTest is AycLibRetireGiftBound {
+    function _expectedReserve() internal pure override returns (uint256) {
+        return 1;
+    }
+
+    function _listVenues() internal override {
+        WipeableVault liveVault = new WipeableVault(IERC20(address(usdc)));
+        ERC4626Adapter live = new ERC4626Adapter(address(metaVifi), address(usdc), address(liveVault));
+        metaVifi.list(address(live), 90e6);
+        metaVifi.list(address(dead), DEAD_CAP);
+        metaVifi.deploy(address(live), 85e6);
+        metaVifi.deploy(address(dead), DEAD_CAP);
+    }
+}
