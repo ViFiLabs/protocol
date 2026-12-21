@@ -1,0 +1,11 @@
+forge Version: 1.8.1
+wt <worktree> at f1989009; file test/OracleZk.t.sol; match test_publishRate_refusesAClaimSignedForARetiredEpoch|test_publishRate_aRejectedPrintDoesNotBlockAnOlderProof|test_latestPrint_readsAsNoPrintOnceTheEpochRotates; extra: -vv
+Compiling 1 files with Solc 0.8.30
+Solc 0.8.30 finished in 69.18s
+Compiler run successful!
+Ran 3 tests for test/OracleZk.t.sol:OracleZkTest
+[PASS] test_latestPrint_readsAsNoPrintOnceTheEpochRotates() (gas: 1874734)
+[PASS] test_publishRate_aRejectedPrintDoesNotBlockAnOlderProof() (gas: 5120647)
+[PASS] test_publishRate_refusesAClaimSignedForARetiredEpoch() (gas: 5097363)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 112.60ms (127.75ms CPU time)
+Ran 1 test suite in 114.27ms (112.60ms CPU time): 3 tests passed, 0 failed, 0 skipped (3 total tests)
