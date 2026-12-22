@@ -649,6 +649,44 @@ contract ForcedTerminationTwoCurrenciesTest is ForcedTerminationFixture {
         keeper.declareTermination(cid);
     }
 
+    // Float reserved for a struck epoch: a priced redemption, funded, whose dollars stay in the float
+    function _reserve() internal {
+        uint256 queued = vault.balanceOf(lp) / 20;
+        vm.prank(lp);
+        vault.requestRedeem(queued, lp, lp);
+        (, uint64 eligible,,,,) = vault.epochAt(1);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        vault.fund();
+    }
+
+    // The view asks each currency for what the raise asks of it while float is reserved. The loss is below the
+    // reserved float, so a view that counted the reservation in the claim would find no loss and revert
+    function test_realizationShare_isTheRaisesDemandWhileFloatIsReserved() public {
+        _reserve();
+        uint256 pastClaim = 5_000e6;
+        assertGt(meta.aResU(), pastClaim, "the reservation is larger than the loss");
+        _impair(_vaultClaimAll() - meta.aResU() + pastClaim);
+
+        uint256 shareFirst = lens.realizationShare(id);
+        uint256 shareSecond = lens.realizationShare(second);
+        assertGt(shareFirst, 0, "the first currency is asked for something");
+        assertGt(shareSecond, 0, "and so is the second");
+        uint256 sweep = pastClaim - shareFirst - shareSecond;
+        assertLt(sweep, 3, "what the shares leave is rounding dust");
+
+        uint256 supplyFirst = meta.currency(id).rt.totalSupply();
+        uint256 supplySecond = meta.currency(second).rt.totalSupply();
+        (uint256 realized, uint256 unmet) = keeper.realizeForLoss();
+
+        assertEq(realized, pastClaim, "the raise places the loss");
+        assertEq(unmet, 0, "with nothing left over");
+        assertEq((supplySecond - meta.currency(second).rt.totalSupply()) / USDC_TO_WAD, shareSecond, "second share");
+        assertEq(
+            (supplyFirst - meta.currency(id).rt.totalSupply()) / USDC_TO_WAD, shareFirst + sweep, "first share + dust"
+        );
+    }
+
     // A loss past one currency's equity and the float, but inside both currencies' equity, closes neither
     function test_markYield_aLossPastOneEquityButInsideBothClosesNothing() public {
         // Past what the pools can raise, so that a close would follow if the equity did not cover it

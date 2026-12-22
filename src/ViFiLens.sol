@@ -134,12 +134,13 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
 
     /// @inheritdoc IViFiLens
     /// @dev Mirrors the core's realization split: the loss past the vault claim over the live currencies'
-    /// total capacity. TerminationLib computes the same split inline; change the two together.
+    /// total capacity. The claim leaves out the float reserved for a struck epoch, which no loss is written
+    /// against. TerminationLib computes the same split inline; change the two together.
     function realizationShare(bytes32 id) external view returns (uint256) {
         DataTypes.Currency memory target = i_metaVifi.currency(id); // reverts for an unregistered id
         uint256 n = i_metaVifi.currencyCount();
         uint256 booked = i_metaVifi.aU() + i_metaVifi.tU();
-        uint256 vaultClaim = i_metaVifi.aU();
+        uint256 vaultClaim = i_metaVifi.aU() - i_metaVifi.aResU();
         uint256 capacityTotal;
         for (uint256 i = 0; i < n; i++) {
             DataTypes.Currency memory c = i_metaVifi.currency(i_metaVifi.currencyIds(i));
