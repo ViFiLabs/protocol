@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import { MetaVifi } from "src/MetaVifi.sol";
+import { AirlockLib } from "src/lib/AirlockLib.sol";
 import { CoreLib } from "src/lib/CoreLib.sol";
 import { DataTypes } from "src/utils/DataTypes.sol";
 import { TransientSlot } from "@openzeppelin/contracts/utils/TransientSlot.sol";
@@ -46,6 +47,19 @@ contract MetaVifiHarness is MetaVifi {
         DataTypes.Currency storage c = currencies[id];
         if (address(c.ft) == address(0)) return 0;
         (xR,) = CoreLib.reserves(poolManager, c);
+    }
+
+    // The liquid capacity reads left the core for the lens; the library answers them on the core's own storage, so a
+    // rule reads a currency's capacity, and the registry's sum, as the core's raise does.
+    function liquidCapacity(bytes32 id) public view returns (uint256) {
+        return AirlockLib.liquidCapacity(currencies, poolManager, id);
+    }
+
+    function liquidCapacityTotal() external view returns (uint256 total) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            total += liquidCapacity(currencyIds[i]);
+        }
     }
 
     // The funding rate is internal; rate is the reference rate the door would read.

@@ -38,8 +38,7 @@ methods {
     function _MetaVifi.deployHubToHeadroom(bytes32, uint256) external => NONDET DELETE;
     function _MetaVifi.convertExcessHeadroom(bytes32) external returns (uint256) => NONDET DELETE;
 
-    // UNSAFE: setOtcPremiumLimit and setOtcFloors leave this scene; the baseline keeps them.
-    function _MetaVifi.setOtcPremiumLimit(bytes32, uint256) external => NONDET DELETE;
+    // UNSAFE: setOtcFloors leaves this scene; the baseline keeps it.
     function _MetaVifi.setOtcFloors(bytes32, uint256, uint256) external => NONDET DELETE;
 
     // UNSAFE: registerCurrency leaves this scene; the registry is a pre state of at most two currencies

@@ -102,20 +102,6 @@ rule rvMvDelistAdapterRefusesACallerTheGovernanceDoesNotAllow(env e, address ven
     assert(notAllowed => reverted, "only a caller the governance allows delists a venue");
 }
 
-// MV-RV-11: an OTC premium limit change is refused for a caller the governance does not allow at once.
-rule rvMvSetOtcPremiumLimitRefusesACallerTheGovernanceDoesNotAllow(env e, bytes32 ccy, uint256 premiumLimit) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool notAllowed = !mvGovernanceAllows(e.msg.sender, sig:setOtcPremiumLimit(bytes32, uint256).selector);
-
-    _MetaVifi.setOtcPremiumLimit@withrevert(e, ccy, premiumLimit);
-    bool reverted = lastReverted;
-
-    assert(notAllowed => reverted, "only a caller the governance allows sets the premium limit");
-}
-
 // MV-RV-12: an OTC floors change is refused for a caller the governance does not allow at once.
 rule rvMvSetOtcFloorsRefusesACallerTheGovernanceDoesNotAllow(env e, bytes32 ccy, uint256 floorZF, uint256 floorZR) {
     setupMetaVifi(e);
@@ -639,20 +625,6 @@ rule rvMvConvertExcessHeadroomRefusesATerminatedCurrency(env e, bytes32 id) {
     assert(terminated => reverted, "a closed currency's escrow is not converted to its hub");
 }
 
-// MV-RV-58: a desk premium limit is refused for a terminated currency.
-rule rvMvSetOtcPremiumLimitRefusesATerminatedCurrency(env e, bytes32 ccy, uint256 premiumLimit) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool terminated = MV_TERMINATED(ccy);
-
-    _MetaVifi.setOtcPremiumLimit@withrevert(e, ccy, premiumLimit);
-    bool reverted = lastReverted;
-
-    assert(terminated => reverted, "a closed currency's desk premium limit stays as it closed");
-}
-
 // MV-RV-59: desk floors are refused for a terminated currency.
 rule rvMvSetOtcFloorsRefusesATerminatedCurrency(env e, bytes32 ccy, uint256 floorZF, uint256 floorZR) {
     setupMetaVifi(e);
@@ -733,30 +705,6 @@ rule utMvAPauseOfZeroReleasesAtOnce(env e, bool isGlobal, bytes32 ccy) {
     mathint deadline = isGlobal ? ghostMvPausedUntil256 : ghostMvOnePausedUntilOf256;
     assert(deadline == to_mathint(e.block.timestamp),
         "a pause of zero sets its scope's deadline to the block's own time");
-}
-
-// MV-RV-65: a zero desk premium limit is refused.
-rule rvMvSetOtcPremiumLimitRefusesAZeroLimit(env e, bytes32 ccy, uint256 premiumLimit) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    _MetaVifi.setOtcPremiumLimit@withrevert(e, ccy, premiumLimit);
-    bool reverted = lastReverted;
-
-    assert(premiumLimit == 0 => reverted, "the desk premium limit is never set to zero");
-}
-
-// MV-RV-66: a desk premium limit wider than its 128 bit slot is refused.
-rule rvMvSetOtcPremiumLimitRefusesALimitAboveItsSlot(env e, bytes32 ccy, uint256 premiumLimit) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    _MetaVifi.setOtcPremiumLimit@withrevert(e, ccy, premiumLimit);
-    bool reverted = lastReverted;
-
-    assert(to_mathint(premiumLimit) > max_uint128 => reverted, "no desk premium limit is cut to fit its slot");
 }
 
 // MV-RV-67: a fiat floor above the compiled ceiling is refused.

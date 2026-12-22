@@ -202,7 +202,7 @@ Cyfrin's last comment on the finding (2026-12-04) asked to narrow two sentences 
 
 ## Cyfrin #54, item 3: the vault under a global pause
 
-At the review this item was acknowledged, to be done after the audit in the Guardian pause work. It is fixed ([ViFi #378](https://github.com/ViFiLabs/protocol/issues/378) part 4): under a global pause `setFees` and `clearDust` revert `ProtocolPaused`, like every other mutating vault entry a user can call. Tests: [`VifiUSDCPause.t.sol`](../test/vault/VifiUSDCPause.t.sol) (`test_setFees_followsTheGlobalPause`, `test_clearDust_followsTheGlobalPause`, `test_refusedEntries_changeNoState`). Commits `05fc1422` (fix) and `de75230b` (test).
+At the review this item was acknowledged, to be done after the audit in the Guardian pause work. It is fixed ([ViFi #378](https://github.com/ViFiLabs/protocol/issues/378) part 4): under a global pause `setFees` and `clearDust` revert `Vault__ProtocolPaused`, like every other mutating vault entry a user can call. Tests: [`VifiUSDCPause.t.sol`](../test/vault/VifiUSDCPause.t.sol) (`test_setFees_followsTheGlobalPause`, `test_clearDust_followsTheGlobalPause`, `test_refusedEntries_changeNoState`). Commits `05fc1422` (fix) and `de75230b` (test).
 
 ## The vault's funding shortfall view (ViFi #529)
 

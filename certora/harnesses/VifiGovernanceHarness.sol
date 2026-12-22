@@ -123,10 +123,6 @@ contract VifiGovernanceHarness is VifiGovernance {
         return MetaVifi.deployHubToHeadroom.selector;
     }
 
-    function selMvSetOtcPremiumLimit() external pure returns (bytes4) {
-        return MetaVifi.setOtcPremiumLimit.selector;
-    }
-
     function selMvPause() external pure returns (bytes4) {
         return MetaVifi.pause.selector;
     }

@@ -36,7 +36,6 @@ methods {
     function selMvPullFromHub() external returns (bytes4) envfree;
     function selMvDeployIdle() external returns (bytes4) envfree;
     function selMvDeployHubToHeadroom() external returns (bytes4) envfree;
-    function selMvSetOtcPremiumLimit() external returns (bytes4) envfree;
     function selMvPause() external returns (bytes4) envfree;
     function selMvCosignTermination() external returns (bytes4) envfree;
     function selVkCreateCurrency() external returns (bytes4) envfree;
