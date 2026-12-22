@@ -1,0 +1,30 @@
+forge Version: 1.8.1
+wt <worktree> at b32f2245; file test/HolderCutPriority.t.sol; match ALL; extra: -vv
+Compiling 210 files with Solc 0.8.30
+Solc 0.8.30 finished in 157.58s
+Compiler run successful with warnings:
+Ran 8 tests for test/HolderCutPriority.t.sol:HolderCutPriorityTest
+[FAIL: the raise booked the holders' cut: 0 !~= 20000000000 (max delta: 3, real delta: 20000000000)] test_claimFiat_aRecoveryAfterTheCutDoesNotChangeTheShare() (block: 50753601) (gas: 23084958)
+[FAIL: the raise booked the holders' cut: 0 !~= 20000000000 (max delta: 3, real delta: 20000000000)] test_claimFiat_twoHoldersAreCutTheSameShareAtOnceAndHalfAYearLater() (block: 50753601) (gas: 23488650)
+[FAIL: a loss inside the claims leaves the reservation covered: 128575223328 < 148575223328] test_collectManagerFee_isPaidInsideTheClaimsAndWaitsPastThem() (block: 50753601) (gas: 23359074)
+[FAIL: every holder's claim was cut whole: 30376512624 != 0] test_deepTail_twoRedeemersOfOneEpochAreFrozenInEitherOrderAndTheHoldersGetNothing() (block: 50753601) (gas: 21639728)
+[FAIL: the redeemer can claim all it was owed: 0 != 99050148885] test_poc_theRedeemerIsPaidAtOnceAndTheVfiatHolderBearsTheCut() (block: 50753601) (gas: 23565890)
+[FAIL: the holders bore it: 0 !~= 20000000000 (max delta: 3, real delta: 20000000000)] test_raise_aPartlyClaimedEpochIsPaidItsRemainderAtOnce() (block: 50753601) (gas: 24575328)
+[FAIL: the first cut: 0 !~= 10000000000 (max delta: 3, real delta: 10000000000)] test_raise_aSecondLossAddsToTheCutAndNeverReducesIt() (block: 50753601) (gas: 23319397)
+[FAIL: and booked the cut: 0 !~= 20000000000 (max delta: 3, real delta: 20000000000)] test_raise_theRedeemerIsClaimableInTheBlockOfTheRaise() (block: 50753601) (gas: 22849794)
+Suite result: FAILED. 0 passed; 8 failed; 0 skipped; finished in 6.62s (10.06s CPU time)
+Ran 1 test suite in 6.65s (6.62s CPU time): 0 tests passed, 8 failed, 0 skipped (8 total tests)
+Failing tests:
+Encountered 8 failing tests in test/HolderCutPriority.t.sol:HolderCutPriorityTest
+[FAIL: the raise booked the holders' cut: 0 !~= 20000000000 (max delta: 3, real delta: 20000000000)] test_claimFiat_aRecoveryAfterTheCutDoesNotChangeTheShare() (block: 50753601) (gas: 23084958)
+[FAIL: the raise booked the holders' cut: 0 !~= 20000000000 (max delta: 3, real delta: 20000000000)] test_claimFiat_twoHoldersAreCutTheSameShareAtOnceAndHalfAYearLater() (block: 50753601) (gas: 23488650)
+[FAIL: a loss inside the claims leaves the reservation covered: 128575223328 < 148575223328] test_collectManagerFee_isPaidInsideTheClaimsAndWaitsPastThem() (block: 50753601) (gas: 23359074)
+[FAIL: every holder's claim was cut whole: 30376512624 != 0] test_deepTail_twoRedeemersOfOneEpochAreFrozenInEitherOrderAndTheHoldersGetNothing() (block: 50753601) (gas: 21639728)
+[FAIL: the redeemer can claim all it was owed: 0 != 99050148885] test_poc_theRedeemerIsPaidAtOnceAndTheVfiatHolderBearsTheCut() (block: 50753601) (gas: 23565890)
+[FAIL: the holders bore it: 0 !~= 20000000000 (max delta: 3, real delta: 20000000000)] test_raise_aPartlyClaimedEpochIsPaidItsRemainderAtOnce() (block: 50753601) (gas: 24575328)
+[FAIL: the first cut: 0 !~= 10000000000 (max delta: 3, real delta: 10000000000)] test_raise_aSecondLossAddsToTheCutAndNeverReducesIt() (block: 50753601) (gas: 23319397)
+[FAIL: and booked the cut: 0 !~= 20000000000 (max delta: 3, real delta: 20000000000)] test_raise_theRedeemerIsClaimableInTheBlockOfTheRaise() (block: 50753601) (gas: 22849794)
+Encountered a total of 8 failing tests, 0 tests succeeded
+Tip: Run `forge test --rerun` to retry only the 8 failed tests
+Tip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger
+forge exit 1

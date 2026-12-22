@@ -1,0 +1,16 @@
+forge Version: 1.8.1
+wt <worktree> at f1989009; file test/OracleGate.t.sol; match test_resetAnchor_recoversAStepBeyondTheWidestBand|test_publishRate_aPublisherCannotPriceItsOwnTransactionAtAnOlderPrint|test_registerCurrency_refusesRatesOutsideTheAdmittedRange|test_fuzz_registerCurrency_admitsExactlyTheOpenRange|test_poke_refusesAPrintOutsideTheAdmittedRange|test_poke_doesNotJudgeAPrintOfARetiredEpochAfterTheWindowRolls|test_poke_aRetunedBandDoesNotRevivePrintOfARetiredEpoch|test_resetAnchor_cannotAdoptAPrintOfARetiredEpoch; extra: -vv
+Compiling 1 files with Solc 0.8.30
+Solc 0.8.30 finished in 109.64s
+Compiler run successful with warnings:
+Ran 8 tests for test/OracleGate.t.sol:OracleGateTest
+[PASS] test_fuzz_registerCurrency_admitsExactlyTheOpenRange(uint256) (runs: 10000, μ: 54757, ~: 50006)
+[PASS] test_poke_aRetunedBandDoesNotRevivePrintOfARetiredEpoch() (gas: 1912333)
+[PASS] test_poke_doesNotJudgeAPrintOfARetiredEpochAfterTheWindowRolls() (gas: 6692285)
+[PASS] test_poke_refusesAPrintOutsideTheAdmittedRange() (gas: 469627)
+[PASS] test_publishRate_aPublisherCannotPriceItsOwnTransactionAtAnOlderPrint() (gas: 4799195)
+[PASS] test_registerCurrency_refusesRatesOutsideTheAdmittedRange() (gas: 646794)
+[PASS] test_resetAnchor_cannotAdoptAPrintOfARetiredEpoch() (gas: 3753121)
+[PASS] test_resetAnchor_recoversAStepBeyondTheWidestBand() (gas: 8531154)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 416.31ms (556.94ms CPU time)
+Ran 1 test suite in 420.02ms (416.31ms CPU time): 8 tests passed, 0 failed, 0 skipped (8 total tests)
