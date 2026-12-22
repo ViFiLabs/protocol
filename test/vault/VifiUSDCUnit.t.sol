@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test, console} from "@forge-std/Test.sol";
+import {Test} from "@forge-std/Test.sol";
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
@@ -1054,12 +1054,16 @@ contract VifiUSDCIntrospectionTest is VifiUSDCFixture {
         assertEq(vault.share(), address(vault), "share token is not this contract");
     }
 
-    /// @dev The ids are worth printing once: they are what an integrator hardcodes, and nothing
-    /// else in the suite would show them changing.
-    function test_interfaceIds_areRecorded() public pure {
-        console.log("IERC165        ", vm.toString(type(IERC165).interfaceId));
-        console.log("IERC4626       ", vm.toString(type(IERC4626).interfaceId));
-        console.log("IERC7540Operator", vm.toString(type(IERC7540Operator).interfaceId));
-        console.log("IERC7540Redeem ", vm.toString(type(IERC7540Redeem).interfaceId));
+    /// @dev The ids an integrator hardcodes, as the standards publish them: ERC-165, the ERC-4626 selectors'
+    /// XOR, and ERC-7540's operator and asynchronous-redeem interfaces. A change to an interface the vault
+    /// claims moves its id and fails here
+    function test_interfaceIds_matchTheStandards() public view {
+        assertEq(type(IERC165).interfaceId, bytes4(0x01ffc9a7), "ERC-165 id drifted");
+        assertEq(type(IERC4626).interfaceId, bytes4(0x87dfe5a0), "ERC-4626 id drifted");
+        assertEq(type(IERC7540Operator).interfaceId, bytes4(0xe3bc4e65), "ERC-7540 operator id drifted");
+        assertEq(type(IERC7540Redeem).interfaceId, bytes4(0x620ee8e4), "ERC-7540 redeem id drifted");
+        assertTrue(vault.supportsInterface(0x87dfe5a0), "the vault answers for the ERC-4626 id");
+        assertTrue(vault.supportsInterface(0xe3bc4e65), "the vault answers for the ERC-7540 operator id");
+        assertTrue(vault.supportsInterface(0x620ee8e4), "the vault answers for the ERC-7540 redeem id");
     }
 }

@@ -91,6 +91,10 @@ contract TerminationLockBoundTest is ForkFixture {
     // The relative band a pinned loss must stay in, 1%: it holds the order of the effect, not a rounding unit
     uint256 internal constant LOSS_BAND = 0.01e18;
 
+    // The rate the expansion may move by, as a share of 1e18: the supplies it mints round, so a small expansion moves
+    // the rate by a few wei of a rate near 1e21, far under a millionth of a millionth
+    uint256 internal constant PR_DRIFT_REL = 1e6;
+
     // The pure rate transfer reaches this share of the ceiling at the peak sizes: the lock cannot fall below pR
     uint256 internal constant TIGHT_PCT = 90;
 
@@ -304,8 +308,8 @@ contract TerminationLockBoundTest is ForkFixture {
     }
 
     // The vault's take falls by no more than the ceiling, and the pure rate transfer stays under it too
-    function _assertBounded(Res memory r) internal pure {
-        assertEq(r.pR1, r.pR0, "the expansion leaves the protocol rate alone at parity");
+    function _assertBounded(Res memory r, uint256 pRDriftRel) internal pure {
+        assertApproxEqRel(r.pR1, r.pR0, pRDriftRel, "the expansion leaves the protocol rate alone at parity");
         assertLe(_pureTransfer(r), _ceiling(r), "the rate transfer exceeds rho / (pR + rho) of the claims");
         assertLe(_loss(r), int256(_ceiling(r)), "the vault's take falls by more than rho / (pR + rho) of the claims");
     }
@@ -338,7 +342,7 @@ contract TerminationLockBoundTest is ForkFixture {
         uint256 s0 = vm.snapshotState();
         for (uint256 i = 0; i < sizes.length; i++) {
             out[i] = _run(s, sizes[i]);
-            _assertBounded(out[i]);
+            _assertBounded(out[i], 0);
             vm.revertToState(s0);
             s0 = vm.snapshotState();
         }
@@ -452,5 +456,38 @@ contract TerminationLockBoundTest is ForkFixture {
         _assertPeak(out, 4);
         assertApproxEqRel(_loss(out[3]), 18_344_917_594, LOSS_BAND, "loss at 2M");
         _assertTight(out[4]);
+    }
+
+    /*  (c) the bound over the whole range, fuzzed  */
+
+    /// @dev For any fee rate from 1 to 50 bps, any expansion from a hundredth of the provision to four and a half
+    /// times it, either door, with or without a covering raise first and with or without a bystander holder: the
+    /// vault's take falls by no more than rho / (pR + rho) of the claims, the rate transfer stays under it too, and
+    /// every holder claims at the one locked rate
+    /// @dev A run opens a currency, two closes and three claims on the fork; 128 runs took 35 seconds, so the pr and
+    /// ci profiles are capped there.
+    /// forge-config: default.fuzz.runs = 32
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 128
+    /// forge-config: nightly.fuzz.runs = 512
+    function test_fuzz_vaultTake_isBoundedOverTheFeeAndTheExpansionSize(
+        uint256 gammaSeed,
+        uint256 sizeSeed,
+        bool raise,
+        bool govern,
+        bool withBystander
+    ) public {
+        Scenario memory s = _fixture(bound(gammaSeed, 0.0001e18, 0.005e18));
+        s.raise = raise;
+        s.door = govern ? Door.Govern : Door.Enforce;
+        s.bystander = withBystander;
+        uint256 usdcIn = bound(sizeSeed, PROVISION / 100, 450_000e6);
+
+        Res memory r = _run(s, usdcIn);
+
+        _assertBounded(r, PR_DRIFT_REL);
+        assertEq(r.d1, r.pR1 + r.rho1, "the attack rate is pR + rho at the close");
+        if (r.ftAttacker != 0) _assertPerFt(r.ftAttacker, r.usdcAttacker, r.d1, "attacker");
+        if (r.ftBystander != 0) _assertPerFt(r.ftBystander, r.usdcBystander, r.d1, "bystander");
     }
 }
