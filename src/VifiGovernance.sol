@@ -220,8 +220,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @dev Grants the keeper nothing. The core and the factory admit it by the address MetaVifi.setKeeper
     /// binds once, so no lever here can take its functions away.
     /// @dev The keeper's other entries stay unmapped. realizeForLoss, markYield, enforceTermination and the
-    /// Guarantor entries are ungated; declareTermination and terminateAt check isCurator themselves, because
-    /// termination is not a timelocked action.
+    /// Guarantor entries are ungated; declareTermination checks isCurator itself, because termination is not
+    /// a timelocked action.
     /// @param keeper The VifiKeeper.
     function bindKeeper(address keeper) external onlyAuthorized {
         if (keeperBound) revert Errors.Governance__AlreadyBound();
