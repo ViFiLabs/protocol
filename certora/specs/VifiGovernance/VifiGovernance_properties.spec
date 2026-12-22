@@ -72,7 +72,7 @@ filtered { f -> !EXCLUDED_FUNCTION_GV(f) } {
 
 // --- unit_tests ---
 
-// GV-UT-01: binding the protocol sets its flag and maps each of its fifteen functions to its role.
+// GV-UT-01: binding the protocol sets its flag and maps each of its fourteen functions to its role.
 rule utGvTheCoresBinderWritesItsTable(env e, address target) {
     setupVifiGovernance(e);
     setupGvBinderCall(e, to_bytes4(sig:bindMetaVifi(address).selector), target);
@@ -94,9 +94,8 @@ rule utGvTheCoresBinderWritesItsTable(env e, address target) {
     assert(getTargetFunctionRole(target, selMvPushToHub()) == ALLOCATOR_ROLE()
         && getTargetFunctionRole(target, selMvPullFromHub()) == ALLOCATOR_ROLE()
         && getTargetFunctionRole(target, selMvDeployIdle()) == ALLOCATOR_ROLE()
-        && getTargetFunctionRole(target, selMvDeployHubToHeadroom()) == ALLOCATOR_ROLE()
-        && getTargetFunctionRole(target, selMvSetOtcPremiumLimit()) == ALLOCATOR_ROLE(),
-        "the hub, idle, defend and premium limit doors are the Allocator's");
+        && getTargetFunctionRole(target, selMvDeployHubToHeadroom()) == ALLOCATOR_ROLE(),
+        "the hub, idle and defend doors are the Allocator's");
     assert(getTargetFunctionRole(target, selMvPause()) == GUARDIAN_ROLE()
         && getTargetFunctionRole(target, selMvCosignTermination()) == GUARDIAN_ROLE(),
         "pause and co-sign are the Guardian's");

@@ -28,5 +28,4 @@ so a caller is not denied a legitimate operation.
 - `MetaVifi_reverts_declare_cosign_lapse.spec`: a declared termination is refused once its co-sign is seven days old, in the same scene.
 - `MetaVifi_reverts_nav_inside_door.spec`: the protocol's NAV cannot be read while a protocol function is running.
 - `MetaVifi_reverts_otc_zero_fee.spec`: a nonzero OTC price is refused while the currency's fee is zero, and can be stored at a fee above zero.
-- `MetaVifi_reverts_premium_setter_deprecated.spec`: the deprecated OTC premium limit setter reverts for every caller and argument.
 - `MetaVifi_reverts_registration_keys.spec`: the key check refuses malformed vpAMM, stable pool and VARQ keys, and no well-formed set.
