@@ -66,7 +66,7 @@ function requireMvCoreVenueAsAdmitted(env e, address v) {
 function requireMvCoreRoundingAsKept() {
     require(ghostMvCoreAycRoundingLiability <= AYC_MAX_VENUES_CVL() * AYC_ROUNDING_UNIT_CVL()
         && ghostMvCoreAycRoundingReserve <= AYC_MAX_VENUES_CVL() * AYC_ROUNDING_UNIT_CVL(),
-        "SAFE: delistAdapter and deployIdle keep the liability a sum of five bounds at most, the reserve its peak");
+        "SAFE: delistAdapter and deployIdle keep the liability a sum of four bounds at most, the reserve its peak");
 }
 
 // A list of one venue as listAdapter pushes it: listed, and one mark over it fits a transaction.

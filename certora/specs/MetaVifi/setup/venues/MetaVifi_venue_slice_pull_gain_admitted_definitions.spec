@@ -128,7 +128,7 @@ function requireWfMarkVenueAsAdmitted(env e, address v) {
 function requireWfMarkRoundingAsKept() {
     require(ghostWfMarkAycRoundingLiability <= AYC_MAX_VENUES_CVL() * AYC_ROUNDING_UNIT_CVL()
         && ghostWfMarkAycRoundingReserve <= AYC_MAX_VENUES_CVL() * AYC_ROUNDING_UNIT_CVL(),
-        "SAFE: delistAdapter and deployIdle keep the liability a sum of five bounds at most, the reserve its peak");
+        "SAFE: delistAdapter and deployIdle keep the liability a sum of four bounds at most, the reserve its peak");
 }
 
 // A listed venue is a contract the deployment wires; a precompile (address 255 or below) is none, and a call into

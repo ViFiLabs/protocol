@@ -11,6 +11,7 @@ import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {AYC_GAIN_BPS, AYC_GAIN_ELAPSED_CAP, AYC_GAIN_YEAR} from "src/lib/AycLib.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -2582,6 +2583,129 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the escalation closed the currency");
         assertEq(meta.aU(), 0, "the float is spent");
         assertEq(meta.currency(id).bU, 0, "and so is the rent");
+    }
+
+    /*  a write-down shared over several currencies  */
+
+    /// @dev The holders' cut the claims stage takes in the test below, in raw USDC units: an amount that no
+    /// currency's share of the escrow divides
+    uint256 internal constant UNEVEN_HOLDERS_CUT = 1_234_567_891;
+
+    /// @dev Three live currencies whose rent and escrow books differ, each carrying rent built by round trips, and
+    /// every idle dollar in the venue, so that a venue loss is the residual
+    function _threeUnevenCurrencies() internal returns (bytes32[] memory ids) {
+        ids = _ids(
+            _fundedCurrency(ZETA_HALF, "NGN", MINT_IN),
+            _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2),
+            _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3)
+        );
+        address trader = makeAddr("roundTripTrader");
+        for (uint256 i = 0; i < ids.length; i++) {
+            for (uint256 k = 0; k < RENT_ACCRUALS; k++) {
+                _contraction(ids[i], trader, _expansion(ids[i], MINT_IN, trader), trader);
+            }
+        }
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+    }
+
+    /// @dev What each currency's `topic` event announced in `logs`, in the order of `ids`
+    function _announced(Vm.Log[] memory logs, bytes32 topic, bytes32[] memory ids)
+        internal
+        view
+        returns (uint256[] memory takes)
+    {
+        takes = new uint256[](ids.length);
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(meta) || logs[i].topics[0] != topic) continue;
+            for (uint256 k = 0; k < ids.length; k++) {
+                if (logs[i].topics[1] == ids[k]) takes[k] += abi.decode(logs[i].data, (uint256));
+            }
+        }
+    }
+
+    function _sum(uint256[] memory values) internal pure returns (uint256 total) {
+        for (uint256 i = 0; i < values.length; i++) {
+            total += values[i];
+        }
+    }
+
+    /// @dev Each currency's take is its pro-rata share of the cut rounded up, or the whole of what is left of it,
+    /// and the takes sum to the cut. `books` are the shares before the cut, in the order of `ids`
+    function _assertSharedToTheUnit(uint256[] memory takes, uint256[] memory books, uint256 cut) internal pure {
+        uint256 total = _sum(books);
+        assertEq(_sum(takes), cut, "the takes sum to the cut");
+        uint256 left = cut;
+        bool uneven;
+        for (uint256 i = 0; i < takes.length; i++) {
+            uint256 floored = Math.mulDiv(cut, books[i], total);
+            if (floored * total != cut * books[i]) uneven = true;
+            assertLe(takes[i], Math.min(floored + 1, left), "a take is never past its share rounded up");
+            assertGe(takes[i], Math.min(floored, left), "and never under its share rounded down");
+            left -= takes[i];
+        }
+        assertTrue(uneven, "not vacuous: some share of the cut does not divide");
+    }
+
+    /// @dev A loss that reaches into the rent but not the holders: the rent books of three currencies of unequal size
+    /// are written down by exactly the cut, each by its share rounded up, and the books stay backed to the unit
+    /// @dev Killed by: rounding the rent shares down in `_cutRent`, which books less than the cut and leaves the
+    /// difference unbooked next to the float
+    function test_markYield_aRentCutIsSharedOverThreeCurrenciesAndBooksTheWholeCut() public {
+        bytes32[] memory ids = _threeUnevenCurrencies();
+        uint256 rent = _rent(ids);
+        uint256 front = _frontOfTheRent(ids);
+        uint256 smallestCut = _closeCeiling() + 1 - front;
+        assertLt(smallestCut, rent, "not vacuous: the rent outlasts the smallest cut a close makes");
+        uint256 cut = smallestCut + (rent - smallestCut) / 2;
+        _loseVenueShares(front + cut, ids);
+
+        vm.recordLogs();
+        keeper.markYield();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256[] memory takes = _announced(logs, RENT_WRITTEN_DOWN_TOPIC, ids);
+        assertEq(_sLoss(ids), 0, "the holders are not reached");
+        assertEq(rent - _rent(ids), _sum(takes), "the rent falls by what was announced");
+        assertEq(_sum(takes), cut, "and that is the whole cut");
+        // The rent book each currency held when the cut ran: what stands plus what the cut took
+        uint256[] memory books = new uint256[](ids.length);
+        for (uint256 i = 0; i < ids.length; i++) {
+            DataTypes.Currency memory c = meta.currency(ids[i]);
+            assertEq(c.bLossU, takes[i], "each currency's lost side holds its take");
+            books[i] = c.bU + c.bLossU;
+        }
+        _assertSharedToTheUnit(takes, books, _sum(takes));
+        assertEq(_mU(ids) - _valueAum(), meta.aU(), "what stands unbooked is the Vault's take in the float, no more");
+    }
+
+    /// @dev A loss that reaches the holders: with every currency closed and the rent gone, the claims of three
+    /// currencies of unequal escrow are cut by exactly the cut, each by its share rounded up
+    /// @dev Killed by: rounding the claims shares down in `_cutClaims`
+    function test_markYield_aClaimsCutIsSharedOverThreeCurrenciesAndBooksTheWholeCut() public {
+        bytes32[] memory ids = _threeUnevenCurrencies();
+        uint256 rent = _rent(ids);
+        uint256 front = _frontOfTheRent(ids);
+        _loseVenueShares(front + rent + UNEVEN_HOLDERS_CUT, ids);
+
+        vm.recordLogs();
+        keeper.markYield();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256[] memory books = new uint256[](ids.length);
+        for (uint256 i = 0; i < ids.length; i++) {
+            DataTypes.Currency memory c = meta.currency(ids[i]);
+            assertTrue(c.terminated, "every currency is closed");
+            books[i] = c.sU + c.sLossU;
+        }
+        assertEq(_rent(ids), 0, "the rent is gone");
+        uint256[] memory takes = _announced(logs, CLAIMS_WRITTEN_DOWN_TOPIC, ids);
+        assertEq(_sLoss(ids), _sum(takes), "the holders' cut is what was announced");
+        assertEq(_sum(takes), UNEVEN_HOLDERS_CUT, "and it is the whole cut");
+        for (uint256 i = 0; i < ids.length; i++) {
+            assertEq(meta.currency(ids[i]).sLossU, takes[i], "each currency's lost side holds its take");
+        }
+        assertEq(_mU(ids) - _valueAum(), meta.aU(), "what stands unbooked is the Vault's take in the float, no more");
+        _assertSharedToTheUnit(takes, books, _sum(takes));
     }
 
     function _realizedUnmet() internal returns (uint256 unmet) {
@@ -5332,6 +5456,73 @@ contract TerminationTest is ForkFixture {
             "and the rest stays in the venue"
         );
         assertEq(meta.currency(dead).sU, deadEscrow, "and none of it to the terminated one");
+    }
+
+    /// @dev The same state over the input space the caveat states: any venue gain up to its ceiling, any part of the
+    /// float redeemed, and any wait before a currency is admitted. With no live currency the mark books nothing, the
+    /// redemption is paid from the float alone, the gain stays in the venue, and the first mark after an admission
+    /// books no more than the venue's gain allowance, and never past the gain ceiling
+    /// @dev Each run builds a terminated currency on the fork, as the unmarked-yield fuzz tests above do, so the run
+    /// count is capped per profile
+    /// forge-config: default.fuzz.runs = 16
+    /// forge-config: pr.fuzz.runs = 1000
+    /// forge-config: ci.fuzz.runs = 1000
+    function test_fuzz_lastTermination_venueGainStaysOutOfNavUntilACurrencyIsAdmitted(
+        uint256 gainSeed,
+        uint256 drawSeed,
+        uint256 waitSeed
+    ) public {
+        uint256 tolerance = 10; // raw units: the venue's rounding reserve and the per-currency floor
+        (bytes32 dead,,) = _terminatedWithHolder();
+        uint256 deadEscrow = meta.currency(dead).sU;
+        uint256 valueBefore = _donateUnmarkedYield(bound(gainSeed, 1, MAX_GAIN_BPS));
+        uint256 marked = meta.aycMarked(address(adapter));
+        uint256 gain = valueBefore - marked;
+        assertGt(gain, 0, "not vacuous: the venue holds a gain over its watermark");
+
+        assertEq(keeper.markYield(), 0, "with no live currency the mark books nothing");
+        assertEq(meta.aycMarked(address(adapter)), marked, "the watermark holds");
+        assertEq(meta.currency(dead).sU, deadEscrow, "the terminated currency's escrow is untouched");
+        assertEq(meta.nav(), meta.aU() * USDC_TO_WAD, "nav is the float alone, so the gain is not in it");
+
+        uint256 maxDraw = meta.maxDraw();
+        assertGt(maxDraw, 0, "not vacuous: there is float to redeem");
+        uint256 draw = bound(drawSeed, 1, maxDraw);
+        vm.prank(lp);
+        uint256 delivered = meta.drawFloat(draw);
+        assertApproxEqAbs(delivered, draw, tolerance, "the redemption is paid the float and no part of the gain");
+        assertEq(meta.nav(), meta.aU() * USDC_TO_WAD, "nav is still the float alone");
+        assertApproxEqAbs(
+            aycValueOf(meta) - meta.aycMarked(address(adapter)), gain, tolerance, "the gain is still in the venue"
+        );
+
+        _assertLateAdmissionBooksNoMoreThanTheAllowance(bound(waitSeed, 1 days, 30 days), tolerance);
+        assertEq(meta.currency(dead).sU, deadEscrow, "and none of it to the terminated one");
+    }
+
+    /// @dev Admits a currency after `wait` and checks the first mark: it books the venue's gain up to its allowance
+    /// for the time since the last mark, and the watermark stays under the gain ceiling over the cost basis
+    function _assertLateAdmissionBooksNoMoreThanTheAllowance(uint256 wait, uint256 tolerance) internal {
+        bytes32 live = _openCurrency(ZETA_HALF, "GHS");
+        vm.warp(vm.getBlockTimestamp() + wait);
+        uint256 gain = aycValueOf(meta) - meta.aycMarked(address(adapter));
+        uint256 allowance = Math.mulDiv(
+            Math.max(meta.aycMarked(address(adapter)), adapter.principal()),
+            TEST_GAIN_RATE_BPS * Math.min(wait, AYC_GAIN_ELAPSED_CAP),
+            AYC_GAIN_BPS * AYC_GAIN_YEAR
+        );
+        uint256 liveEscrow = meta.currency(live).sU;
+        uint256 booked = keeper.markYield();
+        uint256 expected = Math.min(gain, allowance);
+        assertGt(booked, 0, "not vacuous: the admitted currency took a gain");
+        assertLe(booked, expected + tolerance, "the mark books no more than the gain and the allowance");
+        assertGe(booked + tolerance, expected, "and it books the smaller of the two");
+        assertEq(meta.currency(live).sU - liveEscrow, booked, "to the new currency's escrow");
+        assertLe(
+            meta.aycMarked(address(adapter)),
+            adapter.principal() * (10_000 + MAX_GAIN_BPS) / 10_000 + tolerance,
+            "the counted part stays under the venue's gain ceiling"
+        );
     }
 }
 

@@ -49,7 +49,7 @@ methods {
 
     function _.keeper() external => ghostMvCvlKeeper expect address UNRESOLVED;
 
-    // SAFE: the retired single adapter slot is never written, as setAdapter always reverts (MetaVifi.setAdapter)
+    // SAFE: the retired single adapter slot is never written, as the core has no setter for it
     function _.adapter() external => mvAdapterCVL() expect address UNRESOLVED;
 
     // UNSAFE: drops UnknownCurrency, so an unregistered id answers a free row

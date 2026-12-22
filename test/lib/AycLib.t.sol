@@ -7,6 +7,8 @@ import {Test} from "@forge-std/Test.sol";
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 import {Errors} from "src/utils/Errors.sol";
@@ -87,6 +89,81 @@ contract AycLibTest is Test {
         metaVifi.lowerWatermarksForRaise(40e6);
         assertEq(metaVifi.aycMarked(address(first)), 70e6);
         assertEq(metaVifi.aycMarked(address(second)), CAP, "other losses do not lower a healthy venue");
+    }
+
+    /// @dev Three venues listed, funded and made to lose the given raw amounts
+    function _threeVenuesLosing(uint256 lossFirst, uint256 lossSecond, uint256 lossThird)
+        internal
+        returns (FaultyAYCAdapter third)
+    {
+        third = new FaultyAYCAdapter(address(metaVifi), address(asset));
+        asset.mint(address(metaVifi), CAP);
+        _listLight(first);
+        _listLight(second);
+        _listLight(third);
+        metaVifi.deployIdle(address(first), CAP);
+        metaVifi.deployIdle(address(second), CAP);
+        metaVifi.deployIdle(address(third), CAP);
+        first.lose(lossFirst);
+        second.lose(lossSecond);
+        third.lose(lossThird);
+    }
+
+    /// @dev Three venues that each lose one raw unit share a write-down of two: shares round up, so the first two
+    /// take one each and the third none.
+    /// Killed by: rounding the shares down, which assigns nothing and leaves both units on the marks.
+    function test_lowerWatermarksForRaise_threeEqualLossesShareAnOddWriteDownWithoutLosingAUnit() public {
+        FaultyAYCAdapter third = _threeVenuesLosing(1, 1, 1);
+
+        metaVifi.lowerWatermarksForRaise(2);
+
+        assertEq(metaVifi.aycMarked(address(first)), CAP - 1, "the first venue takes its rounded-up share");
+        assertEq(metaVifi.aycMarked(address(second)), CAP - 1, "the second takes the unit left");
+        assertEq(metaVifi.aycMarked(address(third)), CAP, "the third finds nothing left to take");
+    }
+
+    /// @dev Losses of 10, 20 and 35 raw units and a write-down of 40: the exact shares are 6.15, 12.31 and 21.54.
+    /// The first two round up to 7 and 13 and the third is capped by what is left, 20, so the marks fall by 40 in all.
+    function test_lowerWatermarksForRaise_unevenLossesAreAssignedToTheUnit() public {
+        FaultyAYCAdapter third = _threeVenuesLosing(10, 20, 35);
+
+        metaVifi.lowerWatermarksForRaise(40);
+
+        assertEq(metaVifi.aycMarked(address(first)), CAP - 7, "ceil(40 * 10 / 65)");
+        assertEq(metaVifi.aycMarked(address(second)), CAP - 13, "ceil(40 * 20 / 65)");
+        assertEq(metaVifi.aycMarked(address(third)), CAP - 20, "the rest, under its own ceil(40 * 35 / 65) = 22");
+    }
+
+    /// @dev For any three losses and any write-down, the marks fall by exactly the write-down (or by the whole loss
+    /// when it is smaller), and no venue's mark falls by more than its rounded-up share or by more than its own
+    /// loss.
+    function test_fuzz_lowerWatermarksForRaise_theMarksFallByTheWholeAssignedAmount(
+        uint256 lossFirst,
+        uint256 lossSecond,
+        uint256 lossThird,
+        uint256 realized
+    ) public {
+        lossFirst = bound(lossFirst, 1, CAP - 1);
+        lossSecond = bound(lossSecond, 1, CAP - 1);
+        lossThird = bound(lossThird, 1, CAP - 1);
+        FaultyAYCAdapter third = _threeVenuesLosing(lossFirst, lossSecond, lossThird);
+        uint256 totalLoss = lossFirst + lossSecond + lossThird;
+        realized = bound(realized, 1, totalLoss + 1e6);
+        uint256 assigned = Math.min(realized, totalLoss);
+
+        metaVifi.lowerWatermarksForRaise(realized);
+
+        uint256 fellFirst = CAP - metaVifi.aycMarked(address(first));
+        uint256 fellSecond = CAP - metaVifi.aycMarked(address(second));
+        uint256 fellThird = CAP - metaVifi.aycMarked(address(third));
+        assertEq(fellFirst + fellSecond + fellThird, assigned, "the marks fall by the whole assigned amount");
+        assertGe(fellFirst, Math.mulDiv(assigned, lossFirst, totalLoss), "first: at least its floored share");
+        assertLe(fellFirst, lossFirst, "first: never past its own loss");
+        assertLe(fellFirst, Math.mulDiv(assigned, lossFirst, totalLoss, Math.Rounding.Ceil), "first: at most ceil");
+        assertLe(fellSecond, lossSecond, "second: never past its own loss");
+        assertLe(fellSecond, Math.mulDiv(assigned, lossSecond, totalLoss, Math.Rounding.Ceil), "second: at most ceil");
+        assertLe(fellThird, lossThird, "third: never past its own loss");
+        assertLe(fellThird, Math.mulDiv(assigned, lossThird, totalLoss, Math.Rounding.Ceil), "third: at most ceil");
     }
 
     function test_listAdapter_storesAndEmitsFixedAdmissionRows() public {

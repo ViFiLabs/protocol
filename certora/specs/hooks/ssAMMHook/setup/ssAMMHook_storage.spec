@@ -176,11 +176,11 @@ persistent ghost address ghostSsCore {
     init_state axiom ghostSsCore == 0;
 }
 
-hook Sload address val _ssAMMHook.core {
+hook Sload address val _ssAMMHook.metaVifi {
     require(ghostSsCore == val, "SAFE: binds the read to the core the hook is bound to");
 }
 
-hook Sstore _ssAMMHook.core address val {
+hook Sstore _ssAMMHook.metaVifi address val {
     ghostSsCore = val;
 }
 

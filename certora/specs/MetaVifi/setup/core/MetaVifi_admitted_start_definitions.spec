@@ -16,15 +16,15 @@ definition MV_START_CORE_LIBRARY(address a) returns bool =
     a == _MvStartAirlockLib || a == _MvStartAycLib || a == _MvStartGuarantorLib || a == _MvStartMintLib
     || a == _MvStartOtcLib || a == _MvStartTerminationLib || a == _MvStartVARQLib || a == _MvStartWaterfallLib;
 
-// AycLib's AYC_MAX_VENUES, and the reserve's ceiling: five venues' rounding bounds of one unit, less the dust of one.
-definition MV_START_MAX_VENUES_CVL() returns mathint = 5;
-definition MV_START_RESERVE_MAX_CVL() returns mathint = 4;
+// AycLib's AYC_MAX_VENUES, and the reserve's ceiling: four venues' rounding bounds of one unit, less the dust of one.
+definition MV_START_MAX_VENUES_CVL() returns mathint = 4;
+definition MV_START_RESERVE_MAX_CVL() returns mathint = 3;
 
 // The fixed listing's bounds no invariant states: the list's length, a listed stand-in's gas caps and the
 // rounding reserve, the one rounding book the core's liquidity and mark read.
 function requireMvStartListingBounds() {
     require(ghostMvAycVenuesLength <= MV_START_MAX_VENUES_CVL(),
-        "SAFE: listAdapter refuses a sixth venue, and only delistAdapter pops one");
+        "SAFE: listAdapter refuses a fifth venue, and only delistAdapter pops one");
     if (ghostMvAycListed[_AycVenueA]) {
         requireMvVenueGasCapsAsListed(_AycVenueA);
     }
@@ -32,7 +32,7 @@ function requireMvStartListingBounds() {
         requireMvVenueGasCapsAsListed(_AycVenueB);
     }
     require(currentContract.ayc.roundingReserve <= MV_START_RESERVE_MAX_CVL(),
-        "SAFE: deployIdle sets the reserve only to the funded bounds' sum less the dust: five bounds of 1, less 1");
+        "SAFE: deployIdle sets the reserve only to the funded bounds' sum less the dust: four bounds of 1, less 1");
 }
 
 // The venue list and its rows as listAdapter, delistAdapter, the cap steps and the mark write them.
