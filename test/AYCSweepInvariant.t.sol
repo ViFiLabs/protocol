@@ -136,6 +136,8 @@ contract AYCSweepHandler is Test {
 /// forge-config: pr.invariant.depth = 100
 /// forge-config: ci.invariant.runs = 300
 /// forge-config: ci.invariant.depth = 100
+/// forge-config: nightly.invariant.runs = 300
+/// forge-config: nightly.invariant.depth = 100
 contract AYCSweepInvariantTest is Test {
     uint256 internal constant CORE_SEED = 200e6;
     uint256 internal constant BPS = 10_000;

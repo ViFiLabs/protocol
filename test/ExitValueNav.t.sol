@@ -209,7 +209,7 @@ contract ExitValueNavBracketTest is ExitValueNavFixture {
         assertLe(exitProceeds, DEPOSIT_IN + swapCost, "the combined bracket profits after fees");
     }
 
-    function test_depositBracket_extractsFromVaultHolders() public {
+    function test_depositBracket_doesNotExtractFromVaultHolders() public {
         _depositBracket(0, false);
     }
 
