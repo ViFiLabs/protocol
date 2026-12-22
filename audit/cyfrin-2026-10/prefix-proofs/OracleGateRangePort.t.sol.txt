@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {OracleFixture} from "test/utils/OracleFixture.sol";
+import {IOracleZk} from "src/interfaces/IOracleZk.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+
+/// @notice Port of three regressions of `test/OracleGate.t.sol` at 976798f (Cyfrin #4, defect 2: the admitted rate
+/// range) to its parent 317c2c4, where `OracleGate` admits any nonzero rate that fits `uint128`.
+/// @dev The bounds are the literals the committed test uses. `RejectReason.OUT_OF_RANGE` does not exist at the
+/// parent, so the poke test compares the returned reason with its value 7 and drops the `PrintRejected` emit check
+/// (converting 7 to the old enum would panic). Every other line is that of 976798f.
+contract OracleGateRangePortTest is OracleFixture {
+    uint256 internal constant RATE_FLOOR_WAD = 1e18;
+    uint256 internal constant RATE_CEILING_WAD = 100_000e18;
+    uint256 internal constant OUT_OF_RANGE_REASON = 7;
+
+    uint64 internal delay;
+
+    function setUp() public {
+        deployOracle();
+        delay = gate.ACTIVATION_DELAY();
+    }
+
+    function test_registerCurrency_refusesRatesOutsideTheAdmittedRange() public {
+        uint256 floor = RATE_FLOOR_WAD;
+        uint256 ceiling = RATE_CEILING_WAD;
+        bytes32 id = keccak256("EDGE");
+        uint256[5] memory refused =
+            [uint256(1_000), floor, ceiling, 340_000_000_000_000_000_000_000_000_000_000_000_000, type(uint256).max];
+        for (uint256 i = 0; i < refused.length; i++) {
+            vm.expectRevert(Errors.OracleGate__BadGenesisRate.selector);
+            gate.registerCurrency(id, refused[i], guard);
+        }
+        gate.registerCurrency(id, floor + 1, guard);
+        assertEq(gate.rate(id), floor + 1, "one wei above the floor registers");
+        gate.registerCurrency(keccak256("EDGE_HI"), ceiling - 1, guard);
+        assertEq(gate.rate(keccak256("EDGE_HI")), ceiling - 1, "one wei below the ceiling registers");
+        gate.registerCurrency(keccak256("EDGE_TENK"), 10_000e18, guard);
+        assertEq(gate.rate(keccak256("EDGE_TENK")), 10_000e18, "10,000 fiat per USD registers");
+    }
+
+    function test_fuzz_registerCurrency_admitsExactlyTheOpenRange(uint256 rateWad) public {
+        bytes32 id = keccak256("FUZZ");
+        if (rateWad > RATE_FLOOR_WAD && rateWad < RATE_CEILING_WAD) {
+            gate.registerCurrency(id, rateWad, guard);
+            assertEq(gate.rate(id), rateWad);
+        } else {
+            vm.expectRevert(Errors.OracleGate__BadGenesisRate.selector);
+            gate.registerCurrency(id, rateWad, guard);
+        }
+    }
+
+    function test_poke_refusesAPrintOutsideTheAdmittedRange() public {
+        uint256 floor = RATE_FLOOR_WAD;
+        uint256 ceiling = RATE_CEILING_WAD;
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.bandBps = gate.BAND_BPS_MAX();
+        limits.moveBudgetBps = gate.MOVE_BPS_MAX();
+        bytes32 hiId = keccak256("EDGE_HI");
+        bytes32 loId = keccak256("EDGE_LO");
+        gate.registerCurrency(hiId, ceiling - 1, limits);
+        gate.registerCurrency(loId, floor + 1, limits);
+        uint256[2] memory offered = [ceiling, floor];
+        bytes32[2] memory ids = [hiId, loId];
+        for (uint256 i = 0; i < 2; i++) {
+            vm.mockCall(
+                address(oracle),
+                abi.encodeCall(IOracleZk.latestPrint, (ids[i])),
+                abi.encode(offered[i], uint64(vm.getBlockTimestamp()))
+            );
+            (bool accepted, uint256 newRate, DataTypes.RejectReason reason) = gate.poke(ids[i]);
+            assertFalse(accepted, "an out-of-range print is refused");
+            assertEq(newRate, 0);
+            assertEq(uint256(reason), OUT_OF_RANGE_REASON);
+            assertFalse(gate.isPending(ids[i]), "and never pending");
+            assertEq(gate.currencyState(ids[i]).pendingRate, 0);
+        }
+        vm.warp(vm.getBlockTimestamp() + delay + 1);
+        assertEq(gate.rate(hiId), ceiling - 1, "the live rate did not move");
+        assertEq(gate.rate(loId), floor + 1, "the live rate did not move");
+        vm.warp(vm.getBlockTimestamp() + limits.tauStale);
+        assertTrue(gate.isStale(hiId), "the live rate ages like any rate with no accepted print");
+    }
+}

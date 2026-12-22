@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {OracleFixture} from "test/utils/OracleFixture.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+
+/// @notice Port of `test_resetAnchor_recoversAStepBeyondTheWidestBand` (Cyfrin #5) of `test/OracleGate.t.sol` at
+/// a26e615 to its parent f88a040, where `OracleGate` has no `resetAnchor`.
+/// @dev The reset is called by its raw selector and must succeed; the `AnchorReset` event check is dropped because
+/// the event does not exist at the parent. Every other line is that of a26e615. The steps before the reset pass on
+/// the old code: they are the finding itself.
+contract OracleGateResetPortTest is OracleFixture {
+    uint64 internal delay;
+
+    function setUp() public {
+        deployOracle();
+        delay = gate.ACTIVATION_DELAY();
+    }
+
+    function _state() internal view returns (DataTypes.OracleGateState memory) {
+        return gate.currencyState(CCY);
+    }
+
+    function test_resetAnchor_recoversAStepBeyondTheWidestBand() public {
+        uint64 t0 = uint64(vm.getBlockTimestamp());
+        uint256 newLevel = at(16_600);
+        uint64 t1 = t0 + 1 hours;
+        vm.warp(t1);
+        assertFalse(publish(CCY, newLevel, t1));
+        DataTypes.OracleGuardParams memory limits = guard;
+        limits.bandBps = gate.BAND_BPS_MAX();
+        limits.moveBudgetBps = gate.MOVE_BPS_MAX();
+        gate.setGuard(CCY, limits);
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.DEVIATION));
+        uint64 last;
+        for (uint256 i = 1; i <= 4; i++) {
+            last = t1 + uint64(i) * 1 days;
+            vm.warp(last);
+            assertFalse(publish(CCY, newLevel, last));
+        }
+        assertEq(gate.rate(CCY), genesisRate, "the finding: the gate keeps the pre-step rate");
+        assertTrue(gate.isStale(CCY), "and the currency is stale");
+
+        (bool ok, bytes memory ret) = address(gate)
+            .call(abi.encodeWithSelector(bytes4(keccak256("resetAnchor(bytes32,uint256,uint256)")), CCY, at(16_000), at(17_000)));
+        assertTrue(ok, "the Curator has a call that re-anchors the gate");
+        emit log_named_bytes("resetAnchor revert data", ret);
+        assertTrue(gate.isPending(CCY));
+        assertEq(gate.rate(CCY), genesisRate, "the reset waits its delay");
+        vm.warp(last + delay);
+        assertEq(gate.rate(CCY), newLevel, "the gate serves the proven print");
+        assertFalse(gate.isStale(CCY), "and the currency is fresh again");
+        gate.poke(CCY);
+        DataTypes.OracleGateState memory state = _state();
+        assertEq(state.acceptedRate, newLevel);
+        assertEq(state.acceptedAt, last + delay);
+        assertEq(state.acceptedPublishedAt, last);
+        assertEq(state.moveAccumBps, limits.moveBudgetBps, "the reset holds the window's whole budget");
+        assertFalse(gate.isPending(CCY));
+    }
+}
