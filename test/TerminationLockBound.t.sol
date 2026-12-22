@@ -14,6 +14,8 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {BackingBound} from "test/BackingBound.sol";
+import {VpammReads} from "test/utils/VpammReads.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -435,6 +437,84 @@ contract TerminationLockBoundTest is ForkFixture {
         _assertPeak(out, 1);
         assertApproxEqRel(_loss(out[1]), 810_964_141, LOSS_BAND, "loss at 60k after a raise");
         _assertTight(out[1]);
+    }
+
+    /*  (b2) what the spot lock costs the vault at every close, with nobody attacking  */
+
+    // The most a close costs the vault, in bps of the closing currency's provision: the largest measured is 2.88%, at a
+    // provision of 100,000 with 1,000,000 USDC of vFiat bought before the close
+    uint256 internal constant CLOSE_COST_PROVISION_BPS = 300;
+
+    // The most USDC an outside holder buys vFiat with before the close, the largest size measured
+    uint256 internal constant MAX_HOLDER_BUY = 1_000_000e6;
+
+    uint256 internal constant BPS = 10_000;
+
+    // Provision, entry volume and hub push scale together, as the two measured shapes do
+    uint256 internal constant COST_MINT_DIVISOR = 10;
+    uint256 internal constant COST_HUB_PUSH_PER_MILLE = 4;
+    uint256 internal constant PER_MILLE = 1_000;
+
+    // Raw USDC units that cover the rounding of the two claims and of the mark
+    uint256 internal constant COST_ROUNDING = 6;
+
+    struct CloseCost {
+        uint256 navBefore; // nav() just before the close, USDC 6 dp
+        uint256 navAfter; // nav() just after it, USDC 6 dp
+        uint256 spotClaim; // what the circulating fiat claims at the locked rate, USDC 6 dp
+        uint256 exitValue; // what nav() marked the same fiat at before the close, USDC 6 dp
+    }
+
+    // One close with an outside holder who bought `usdcIn` of vFiat before it, reading the NAV on both sides
+    function _closeCost(Scenario memory s, uint256 usdcIn) internal returns (CloseCost memory k) {
+        _prepare(s);
+        if (usdcIn != 0) {
+            fundUSDC(address(router), usdcIn);
+            router.expansion(idA, usdcIn, attacker);
+        }
+        DataTypes.Currency memory c = meta.currency(idA);
+        (uint256 xR, uint256 yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        uint256 wF = c.ft.totalSupply() - yF - c.zF;
+        uint256 pR = _pR(meta, idA);
+        k.spotClaim = Math.mulDiv(wF, 1e6, pR + _rho(meta, idA), Math.Rounding.Ceil);
+        k.exitValue = Math.ceilDiv(ExitMath.optimalR(wF, xR, yF, pR), 1e12);
+        k.navBefore = meta.nav() / 1e12;
+        _close(s.door);
+        k.navAfter = meta.nav() / 1e12;
+    }
+
+    /// @dev For any provision from 100,000 to 1,000,000 USDC, one or two live currencies, a fee of 20 to 30 bps, either
+    /// door and any holder purchase up to 1,000,000 USDC (at most ten times the provision), a close at the spot lock
+    /// costs the vault no more than the gap between what the circulating fiat claims at the lock and what nav()
+    /// marked it at, and that stays under 3% of the provision. A governed close costs the whole gap
+    /// @dev A run opens one or two currencies and closes one: 128 runs took 16 seconds, so the run count is capped
+    /// per profile
+    /// forge-config: default.fuzz.runs = 32
+    /// forge-config: pr.fuzz.runs = 1000
+    /// forge-config: ci.fuzz.runs = 1000
+    /// forge-config: nightly.fuzz.runs = 5000
+    function test_fuzz_closeCost_staysInsideTheStatedBoundAtTheSpotLock(
+        uint256 provisionSeed,
+        uint256 gammaSeed,
+        uint256 buySeed,
+        bool govern,
+        bool twoCurrencies
+    ) public {
+        Scenario memory s = _fixture(bound(gammaSeed, GAMMA_20_BPS, GAMMA_30_BPS));
+        s.provision = bound(provisionSeed, PROVISION, LAUNCH_PROVISION);
+        s.mintIn = s.provision / COST_MINT_DIVISOR;
+        s.hubPush = s.provision * COST_HUB_PUSH_PER_MILLE / PER_MILLE;
+        s.currencies = twoCurrencies ? 2 : 1;
+        s.door = govern ? Door.Govern : Door.Enforce;
+        uint256 usdcIn = bound(buySeed, 0, Math.min(MAX_HOLDER_BUY, s.provision * 10));
+
+        CloseCost memory k = _closeCost(s, usdcIn);
+
+        uint256 cost = k.navBefore > k.navAfter ? k.navBefore - k.navAfter : 0;
+        uint256 gap = k.spotClaim - Math.min(k.spotClaim, k.exitValue);
+        assertLe(cost, gap + COST_ROUNDING, "the cost exceeds the gap");
+        if (govern) assertGe(cost + COST_ROUNDING, gap, "a governed close costs the whole gap");
+        assertLe(cost * BPS, s.provision * CLOSE_COST_PROVISION_BPS, "the close costs more than 3% of the provision");
     }
 
     // Launch size: 1,000,000 per VFE, two live currencies, 20 bps, 5% premium
