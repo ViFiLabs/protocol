@@ -70,6 +70,8 @@ contract MoneyFlowHandler is Test {
     uint256 internal constant MIN_THETA_AFTER = 1e15;
     /// @dev The share of its ssAMM shares the Issuer withdraws to take theta under the floor, bps
     uint256 internal constant ISSUER_EXIT_BPS = 9_500;
+    /// @dev The wei the protocol rate may move from flooring it before and after a contraction
+    uint256 internal constant RATE_FLOOR_WEI = 2;
     IERC4626 internal constant MORPHO = IERC4626(Addresses.MORPHO_PRIME_USDC);
     uint256 internal constant MAX_GAIN = 5_000e6; // a gain the venue's 20% ceiling over principal can show
     uint256 internal constant MIN_LOSS = 1e6;
@@ -209,6 +211,12 @@ contract MoneyFlowHandler is Test {
     /// @dev Depth removals that left the pool holding fewer redemption tokens than an exit of all circulating fiat
     /// bought before the removal
     uint256 public removalBreaches;
+    /// @dev Contractions after which the protocol rate moved by more than the exit's rounding explains, the largest
+    /// move seen in WAD of fiat per redemption token, and the supplies read before the call being measured
+    uint256 public repricedContractions;
+    uint256 public maxContractionDrift;
+    uint256 internal stashedFt;
+    uint256 internal stashedRt;
     /// @dev Closes the theta door was due to make after a full grace window under the floor, and did not
     uint256 public thetaCloseMisses;
     /// @dev The top of the band the Curator may set the theta floor in, WAD, and the grace window a breach must run
@@ -765,6 +773,7 @@ contract MoneyFlowHandler is Test {
         DataTypes.Currency memory c0 = i_metaVifi.currency(id);
         uint256 fiat = Math.mulDiv(c0.ft.balanceOf(address(i_router)), bound(seed, 1, 100), 100);
         if (fiat == 0) return;
+        stashSupplies(id);
         vm.recordLogs();
         uint256 target; // the USDC an exact-out call asks for, zero for an exact-in one
         bool ok;
@@ -797,8 +806,36 @@ contract MoneyFlowHandler is Test {
             deskFills++;
             deskReverseFills++;
         }
-        if (ok) _checkExitBooks(id, c0.sU, c0.qU + c0.bU, target, deskFiat, deskFee, deskRate);
+        if (ok) {
+            _checkExitBooks(id, c0.sU, c0.qU + c0.bU, target, deskFiat, deskFee, deskRate);
+            checkNoReprice(id);
+        }
         settle(this.contraction.selector, s, channel, 0, 0);
+    }
+
+    /// @dev Records a currency's fiat and redemption supplies before a contraction. Public, so a test can measure a
+    /// contraction it makes itself
+    function stashSupplies(bytes32 id) public {
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
+        stashedFt = c.ft.totalSupply();
+        stashedRt = c.rt.totalSupply();
+    }
+
+    /// @dev Checks that a contraction left the protocol rate where it was. The exercise burns the fiat and the
+    /// redemption tokens at the rate, floored to a wei, so each exercised redemption token leaves under a wei of fiat
+    /// unburned. That sits over the redemption tokens left, plus the floor of the rate before and after. A larger move
+    /// is a reprice
+    function checkNoReprice(bytes32 id) public {
+        DataTypes.Currency memory c = i_metaVifi.currency(id);
+        uint256 ft1 = c.ft.totalSupply();
+        uint256 rt1 = c.rt.totalSupply();
+        if (rt1 == 0) return;
+        uint256 rate0 = Math.mulDiv(stashedFt, 1e18, stashedRt);
+        uint256 rate1 = Math.mulDiv(ft1, 1e18, rt1);
+        uint256 drift = rate0 > rate1 ? rate0 - rate1 : rate1 - rate0;
+        if (drift > maxContractionDrift) maxContractionDrift = drift;
+        uint256 exercised = stashedRt > rt1 ? stashedRt - rt1 : 0;
+        if (drift > Math.ceilDiv(exercised + 1e18, rt1) + RATE_FLOOR_WEI) repricedContractions++;
     }
 
     /// @dev Checks the fee books of a contraction that landed. The vault's and the Guarantors' books rise by the
@@ -1867,6 +1904,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         emit log_named_uint("largest fall past fees, losses and headroom spent, USDC raw units", handler.maxFallUnits());
         emit log_named_uint("venue gain the marks booked, USDC 6 dp", handler.yieldMarked());
         emit log_named_uint("largest spot NAV gain across a close, USDC raw units", handler.maxCloseGain());
+        emit log_named_uint("largest protocol-rate move across a contraction, WAD wei", handler.maxContractionDrift());
         emit log_named_uint("OTC desk fills", handler.deskFills());
         emit log_named_uint("OTC desk reverse fills", handler.deskReverseFills());
         emit log_named_uint("max redemption-supply gap over the escrow, wei", handler.maxCanonGap());
@@ -2088,6 +2126,12 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     /// not made counts as a miss
     function invariant_thetaClose() public view {
         assertEq(handler.thetaCloseMisses(), 0, "a close fell due and the theta door did not make it");
+    }
+
+    /// @dev Contraction never reprices: every contraction that lands leaves the protocol rate, the fiat supply over the
+    /// redemption supply, where it was, to the rounding of the exercise
+    function invariant_contractionNeverReprices() public view {
+        assertEq(handler.repricedContractions(), 0, "a contraction moved the protocol rate past the exit's rounding");
     }
 
     /// @dev The Guardian's pause and its lifting move no book and no price
@@ -2852,6 +2896,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         invariant_closedCurrencies();
         invariant_removalBound();
         invariant_thetaClose();
+        invariant_contractionNeverReprices();
         invariant_pauseMovesNothing();
         invariant_noHandlerCallReverts();
     }
@@ -2878,6 +2923,36 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         handler.fulfillEpoch();
         handler.redeem(0, 1);
         _allInvariants();
+    }
+
+    /// @dev A contraction that lands leaves the protocol rate within the exit's rounding
+    function test_contraction_leavesTheProtocolRateWhereItWas() public {
+        uint256 landedBefore = handler.landed(MoneyFlowHandler.contraction.selector);
+        handler.contraction(50, 0, false);
+        assertEq(handler.landed(MoneyFlowHandler.contraction.selector), landedBefore + 1, "the contraction landed");
+        assertEq(handler.repricedContractions(), 0, "it did not reprice");
+        emit log_named_uint("largest protocol-rate move, WAD wei", handler.maxContractionDrift());
+        this.invariant_contractionNeverReprices();
+    }
+
+    /// @dev Fiat burned from the parked book with no redemption token behind it: the protocol rate moves by far more
+    /// than any exit's rounding
+    function test_mutant_contractionNeverReprices_aBurnOfParkedFiatWithNoRedemptionTokens() public {
+        bytes32 id = ids[0];
+        DataTypes.Currency memory c = meta.currency(id);
+        handler.stashSupplies(id);
+        handler.checkNoReprice(id);
+        this.invariant_contractionNeverReprices();
+
+        uint256 burned = c.zF / 2;
+        assertGt(burned, 0, "the core parks fiat to burn");
+        vm.prank(address(meta));
+        c.ft.burn(address(meta), burned);
+        handler.checkNoReprice(id);
+
+        assertEq(handler.repricedContractions(), 1, "the move is counted");
+        vm.expectRevert(_failedCheck("a contraction moved the protocol rate past the exit's rounding", 1, " != ", 0));
+        this.invariant_contractionNeverReprices();
     }
 
     /// @dev A door that reports a breach still curing after a full grace window: the close it was due to make is
