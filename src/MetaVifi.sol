@@ -367,20 +367,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (block.timestamp < until) revert Errors.Core__CurrencyPaused(id, until);
     }
 
-    /// @dev The inverse of _whenNotPaused: reverts unless the protocol or id is paused at this instant
-    function _requirePaused(bytes32 id) internal view {
-        if (block.timestamp >= pausedUntil && block.timestamp >= pausedUntilOf[id]) {
-            revert Errors.Core__NotPaused(id);
-        }
-    }
-
-    /// @dev The Guardian's co-sign of id must be on record and younger than COSIGN_LAPSE
-    function _requireCosigned(bytes32 id) internal view {
-        uint256 cosignedAt = cosignedAtOf[id];
-        if (cosignedAt == 0) revert Errors.Core__NotCosigned(id);
-        if (block.timestamp - cosignedAt >= COSIGN_LAPSE) revert Errors.Core__CosignExpired(id);
-    }
-
     /// @notice Refuses expansion and contraction unless the caller already holds a v4 lock
     /// @dev A swap checks its own balance around varqCallback, so nothing that can raise that balance may run
     /// inside the callback. VifiKeeper's functions run only inside a lock VifiKeeper opens, and
@@ -884,23 +870,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         onlyKeeper
         returns (uint256 vaultTake)
     {
-        _requireCosigned(id);
-        return _runTermination(id, 0, false);
-    }
-
-    /// @inheritdoc ITerminator
-    /// @dev Checks the band inside the library, before the mark moves anything, and writes the float back
-    /// through the same _runTermination as the other doors
-    function terminateAt(bytes32 id, uint256 lockedD)
-        external
-        nonReentrant
-        notTerminated(id)
-        onlyKeeper
-        returns (uint256 vaultTake)
-    {
-        _requireCosigned(id);
-        _requirePaused(id);
-        return _runTermination(id, lockedD, true);
+        uint256 cosignedAt = cosignedAtOf[id];
+        if (cosignedAt == 0) revert Errors.Core__NotCosigned(id);
+        if (block.timestamp - cosignedAt >= COSIGN_LAPSE) revert Errors.Core__CosignExpired(id);
+        return _runTermination(id);
     }
 
     /// @inheritdoc ITerminator
@@ -985,7 +958,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake)
     {
         outcome = _syncTheta(id);
-        if (outcome == DataTypes.ThetaOutcome.Closed) vaultTake = _runTermination(id, 0, false);
+        if (outcome == DataTypes.ThetaOutcome.Closed) vaultTake = _runTermination(id);
     }
 
     /// @inheritdoc IThetaSync
@@ -1027,19 +1000,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice Terminates id: marks the ledger, locks the rate, unwinds the vpAMM position, exercises the parked
     /// books and splits the escrow. The escrow keeps what circulating fiat tokens are owed at the locked rate,
     /// the rent book stays, and the vault's share goes to the float
-    /// @dev declareTermination, enforceTermination and terminateAt run through here so the float the library
-    /// returns is written back in one place; a dropped write-back would strand the vault's whole take. The loss the
-    /// final mark leaves past the vault's claim is reported here once and left unbooked. The forced terminations
-    /// inside _raise reach TerminationLib.runTermination directly, come back with _raise's float and report nothing
-    /// of their own
+    /// @dev declareTermination and enforceTermination run through here so the float the library returns is
+    /// written back in one place; a dropped write-back would strand the vault's whole take. The loss the final mark
+    /// leaves past the vault's claim is reported here once and left unbooked. The forced terminations inside _raise reach
+    /// TerminationLib.runTermination directly, come back with _raise's float and report nothing of their own
     /// @param id The currency the calling path decided to close
-    /// @param lockedD The rate to lock, WAD, read only when chosen is true
-    /// @param chosen False locks the live spot, the protocol rate plus the vpAMM premium
     /// @return vaultTake The dollars the vault's share paid to the float, USDC 6 dp
-    function _runTermination(bytes32 id, uint256 lockedD, bool chosen) internal returns (uint256 vaultTake) {
+    function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
         uint256 pastClaim;
         (vaultTake, aU, pastClaim) =
-            TerminationLib.runTermination(currencies, currencyIds, ayc, aycMarked, _coreContext(), id, lockedD, chosen);
+            TerminationLib.runTermination(currencies, currencyIds, ayc, aycMarked, _coreContext(), id);
         // One report for the door's mark, whatever the number of venues or currencies.
         if (pastClaim != 0) emit IRealizer.ShortfallUnbooked(pastClaim);
     }

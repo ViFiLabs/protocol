@@ -56,8 +56,7 @@ contract VifiKeeper is IVifiKeeper {
         ClaimBook,
         SweepssAMM,
         WriteDown,
-        ClaimEscrow,
-        TerminateAt
+        ClaimEscrow
     }
 
     /// @notice The Issuer's signed consent to fund one currency's genesis: a Permit2 batch witness transfer of
@@ -206,14 +205,6 @@ contract VifiKeeper is IVifiKeeper {
     }
 
     /// @inheritdoc IVifiKeeper
-    /// @dev Checks isCurator rather than canCall, as declareTermination does.
-    function terminateAt(bytes32 id, uint256 lockedD) external returns (uint256 vaultTake) {
-        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert Errors.Keeper__NotCurator(msg.sender);
-        emit ITerminator.TerminationRateDeclared(id, msg.sender, lockedD);
-        vaultTake = abi.decode(_run(Op.TerminateAt, abi.encode(id, lockedD)), (uint256));
-    }
-
-    /// @inheritdoc IVifiKeeper
     function enforceTermination(bytes32 id) external returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake) {
         (outcome, vaultTake) =
             abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (DataTypes.ThetaOutcome, uint256));
@@ -322,10 +313,6 @@ contract VifiKeeper is IVifiKeeper {
             return abi.encode(ftOut, fiatOut);
         }
         if (op == Op.DeclareTermination) return abi.encode(metaVifi.declareTermination(abi.decode(args, (bytes32))));
-        if (op == Op.TerminateAt) {
-            (bytes32 id, uint256 lockedD) = abi.decode(args, (bytes32, uint256));
-            return abi.encode(metaVifi.terminateAt(id, lockedD));
-        }
         (DataTypes.ThetaOutcome outcome, uint256 vaultTake) = metaVifi.enforceTermination(abi.decode(args, (bytes32)));
         return abi.encode(outcome, vaultTake);
     }

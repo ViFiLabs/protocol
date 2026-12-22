@@ -15,12 +15,6 @@ interface ITerminator {
     /// @param curator The Curator that called
     event TerminationDeclared(bytes32 indexed id, address indexed curator);
 
-    /// @notice Emitted by VifiKeeper when the Curator closes a paused currency at a lock rate it chose
-    /// @param id The currency
-    /// @param curator The Curator that called
-    /// @param lockedD The rate the Curator asked every claim to be settled at, WAD
-    event TerminationRateDeclared(bytes32 indexed id, address indexed curator, uint256 lockedD);
-
     /// @notice Emitted when a currency is terminated: its vpAMM reserves are withdrawn, its parked books
     /// are cancelled and its rate is locked
     /// @param id The currency
@@ -57,23 +51,6 @@ interface ITerminator {
     /// @param id The currency to terminate
     /// @return vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
     function declareTermination(bytes32 id) external returns (uint256 vaultTake);
-
-    /// @notice Terminates a co-signed, paused currency at a lock rate the Curator chose
-    /// @dev VifiKeeper only. Needs the same valid Guardian co-sign as declareTermination, and reverts with
-    /// Core__NotPaused unless the protocol or id is paused. lockedD is the rate every holder is paid at, fiat
-    /// per redemption token, WAD, so a claim pays its fiat divided by lockedD. The Curator chooses it, inside a
-    /// band the call checks: no lower than the protocol rate and no higher than the average rate an exit of all
-    /// the circulating fiat would pay through the vpAMM. With no circulating fiat, or when that exit buys no
-    /// redemption token, the upper bound is the live spot, the protocol rate plus the vpAMM premium. A rate
-    /// outside the band reverts with Core__LockedDOutOfBand. At any rate it also reverts, with
-    /// Core__TerminateAtLossStands, while a loss past the vault's claim stands, and, with Core__TerminateAtVenueSilent,
-    /// while a venue that holds value does not answer. The rest of the close is declareTermination's:
-    /// it marks the AYC venues first, reverts as a whole if the gas left is below what every venue read of the
-    /// mark can use, and reports a loss that mark leaves past the vault's claim by IRealizer.ShortfallUnbooked
-    /// @param id The currency to terminate
-    /// @param lockedD The rate to lock, fiat per redemption token, WAD
-    /// @return vaultTake The amount the Vault's share was paid to the float, in USDC 6 dp
-    function terminateAt(bytes32 id, uint256 lockedD) external returns (uint256 vaultTake);
 
     /// @notice Whether a live currency is close enough to termination to hold vault share pricing
     /// @dev True for a valid Guardian co-sign, theta below its floor now, or net breach time at least

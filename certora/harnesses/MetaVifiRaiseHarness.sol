@@ -36,7 +36,7 @@ contract MetaVifiRaiseHarness is MetaVifiHarness {
         if (currencies[id].terminated) return;
         (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
         if (residual <= vaultClaim) return;
-        _runTermination(id, 0, false);
+        _runTermination(id);
     }
 
     // Zero past the end of the registry, so a read of an empty slot never reverts.
