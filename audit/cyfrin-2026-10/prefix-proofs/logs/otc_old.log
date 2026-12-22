@@ -1,0 +1,31 @@
+forge Version: 1.8.1
+wt <worktree> at 674780c1; file test/OtcPricingPort.t.sol; match ALL; extra: -vv
+Compiling 199 files with Solc 0.8.30
+Solc 0.8.30 finished in 99.62s
+Compiler run successful with warnings:
+Ran 4 tests for test/OtcPricingPort.t.sol:OtcPricingPortTest
+[FAIL: the mint and the sale return no more than was paid in: 1043302771 > 1000000000] test_cyfrin3_mintThenSellToTheDeskReturnsNoMoreThanPaid() (block: 50753601) (gas: 1337859)
+Logs:
+  usdIn: 1000000000
+  usdOut: 1043302771
+[FAIL: no worse than the mint path less one band: 135030738329467594443909800000 < 138441121046587365214275670140] test_cyfrin6_routedBuyerGetsAtLeastTheMintPathLessTau() (block: 50753601) (gas: 1968460)
+Logs:
+  mint path FT: 13857970074733469991418986
+  desk FT: 13503073832946759444390980
+[FAIL: a trip returns no more than it paid: 2065194623 > 2000000000] test_cyfrin7_stalePostLoopEndsAtOrBelowZero() (block: 50753601) (gas: 2163908)
+[FAIL: a wrong print does not open the reverse door: 29171024945 != 40000000000] test_cyfrin9_wrongPrintDoesNotOpenTheReverseDoor() (block: 50753601) (gas: 2045255)
+Logs:
+  hub before: 40000000000
+  hub after: 29171024945
+Suite result: FAILED. 0 passed; 4 failed; 0 skipped; finished in 1.41s (27.21ms CPU time)
+Ran 1 test suite in 1.43s (1.41s CPU time): 0 tests passed, 4 failed, 0 skipped (4 total tests)
+Failing tests:
+Encountered 4 failing tests in test/OtcPricingPort.t.sol:OtcPricingPortTest
+[FAIL: the mint and the sale return no more than was paid in: 1043302771 > 1000000000] test_cyfrin3_mintThenSellToTheDeskReturnsNoMoreThanPaid() (block: 50753601) (gas: 1337859)
+[FAIL: no worse than the mint path less one band: 135030738329467594443909800000 < 138441121046587365214275670140] test_cyfrin6_routedBuyerGetsAtLeastTheMintPathLessTau() (block: 50753601) (gas: 1968460)
+[FAIL: a trip returns no more than it paid: 2065194623 > 2000000000] test_cyfrin7_stalePostLoopEndsAtOrBelowZero() (block: 50753601) (gas: 2163908)
+[FAIL: a wrong print does not open the reverse door: 29171024945 != 40000000000] test_cyfrin9_wrongPrintDoesNotOpenTheReverseDoor() (block: 50753601) (gas: 2045255)
+Encountered a total of 4 failing tests, 0 tests succeeded
+Tip: Run `forge test --rerun` to retry only the 4 failed tests
+Tip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger
+forge exit 1

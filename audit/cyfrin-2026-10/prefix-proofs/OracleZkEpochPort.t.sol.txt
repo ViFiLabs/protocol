@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {OracleFixture} from "test/utils/OracleFixture.sol";
+import {Reclaim} from "@reclaim/Reclaim.sol";
+import {Claims} from "@reclaim/Claims.sol";
+import {StringUtils} from "@reclaim/StringUtils.sol";
+
+/// @notice Port of `test_publishRate_refusesAClaimSignedForARetiredEpoch` (Cyfrin #11, round 1) of
+/// `test/OracleZk.t.sol` at c9798ff to its parent 2a1798c, where `OracleZk` does not compare a claim's epoch with
+/// the verifier's current epoch.
+/// @dev The expected error does not exist at the parent, so it is matched by the exact bytes of its signature,
+/// `bytes4(keccak256("OracleZk__ClaimEpochNotCurrent(uint32,uint32)"))`. The test body and the `_proofAtEpoch`
+/// helper are those of c9798ff.
+contract OracleZkEpochPortTest is OracleFixture {
+    uint256 internal constant REPLACEMENT_KEY = 0xB0B;
+    bytes4 internal constant CLAIM_EPOCH_NOT_CURRENT = bytes4(keccak256("OracleZk__ClaimEpochNotCurrent(uint32,uint32)"));
+
+    function setUp() public {
+        deployOracle();
+    }
+
+    function test_publishRate_refusesAClaimSignedForARetiredEpoch() public {
+        uint32 retiredEpoch = verifier.currentEpoch();
+        Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
+        witnesses[0] = Reclaim.Witness(vm.addr(REPLACEMENT_KEY), "replacement");
+        verifier.addNewEpoch(witnesses, 1);
+        uint32 newEpoch = verifier.currentEpoch();
+        assertEq(newEpoch, retiredEpoch + 1);
+
+        uint32 timestamp = uint32(vm.getBlockTimestamp());
+        string memory text = rateText(at(11_000));
+        bytes32 stateBefore = keccak256(abi.encode(gate.currencyState(CCY)));
+
+        bytes memory retired = abi.encode(_proofAtEpoch(text, timestamp, retiredEpoch, WITNESS_KEY));
+        vm.expectRevert(abi.encodeWithSelector(CLAIM_EPOCH_NOT_CURRENT, retiredEpoch, newEpoch));
+        oracle.publishRate(CCY, retired);
+        (uint256 stored, uint64 storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, 0, "nothing is stored");
+        assertEq(storedAt, 0, "the ordering is untouched");
+        assertEq(keccak256(abi.encode(gate.currencyState(CCY))), stateBefore, "the gate state is untouched");
+        assertEq(gate.rate(CCY), genesisRate, "the rate is unchanged");
+
+        // The retired key cannot sign for the epoch that replaced it.
+        vm.expectRevert(bytes("Signature not appropriate"));
+        oracle.publishRate(CCY, abi.encode(_proofAtEpoch(text, timestamp, newEpoch, WITNESS_KEY)));
+
+        // A claim the current witness signs for the current epoch publishes.
+        oracle.publishRate(CCY, abi.encode(_proofAtEpoch(text, timestamp, newEpoch, REPLACEMENT_KEY)));
+        (stored, storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, at(11_000));
+        assertEq(storedAt, timestamp);
+    }
+
+    function _proofAtEpoch(string memory rate, uint32 timestamp, uint32 epoch, uint256 key)
+        internal
+        view
+        returns (Reclaim.Proof memory proof)
+    {
+        proof = proofFor(rate, timestamp);
+        proof.signedClaim.claim.epoch = epoch;
+        bytes memory content = Claims.serialise(proof.signedClaim.claim);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n", StringUtils.uint2str(content.length), content)
+        );
+        (uint8 v, bytes32 r, bytes32 sig) = vm.sign(key, digest);
+        proof.signedClaim.signatures[0] = abi.encodePacked(r, sig, v);
+    }
+}

@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {OracleFixture} from "test/utils/OracleFixture.sol";
+import {Reclaim} from "@reclaim/Reclaim.sol";
+import {Claims} from "@reclaim/Claims.sol";
+import {StringUtils} from "@reclaim/StringUtils.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+
+/// @notice Port of four regressions at 9c861d2 (Cyfrin #11, mitigation review: a stored print is judged only under
+/// the epoch that signed it) to its parent 976798f, where `OracleZk.latestPrint` serves a stored print whatever the
+/// verifier's current epoch is. The tests are
+/// `test_poke_doesNotJudgeAPrintOfARetiredEpochAfterTheWindowRolls`,
+/// `test_poke_aRetunedBandDoesNotRevivePrintOfARetiredEpoch` and `test_resetAnchor_cannotAdoptAPrintOfARetiredEpoch`
+/// of `test/OracleGate.t.sol`, and `test_latestPrint_readsAsNoPrintOnceTheEpochRotates` of `test/OracleZk.t.sol`.
+/// @dev Test bodies and the helpers `_rotate`, `_proofSignedBy` and `_storeABudgetRefusedPrint` are those of
+/// 9c861d2. Every symbol they use exists at the parent.
+contract OracleEpochRotationPortTest is OracleFixture {
+    uint256 internal constant REPLACEMENT_KEY = 0xB0B;
+
+    uint64 internal delay;
+
+    function setUp() public {
+        deployOracle();
+        delay = gate.ACTIVATION_DELAY();
+    }
+
+    function _state() internal view returns (DataTypes.OracleGateState memory) {
+        return gate.currencyState(CCY);
+    }
+
+    function test_poke_doesNotJudgeAPrintOfARetiredEpochAfterTheWindowRolls() public {
+        (uint64 windowEnd,, uint256 before, uint256 offered, bytes memory oldProof, uint32 oldEpoch) =
+            _storeABudgetRefusedPrint();
+        uint32 newEpoch = _rotate();
+        assertEq(newEpoch, oldEpoch + 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ClaimEpochNotCurrent.selector, oldEpoch, newEpoch));
+        oracle.publishRate(CCY, oldProof);
+
+        vm.warp(windowEnd);
+        vm.prank(makeAddr("permissionless poker"));
+        (bool accepted, uint256 newRate, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted, "a print of a retired epoch must not be accepted");
+        assertEq(newRate, 0);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        assertEq(_state().pendingRate, 0, "nothing is pending");
+        vm.warp(windowEnd + delay);
+        assertEq(gate.rate(CCY), before, "the rate stays");
+        assertTrue(offered != before);
+    }
+
+    function test_poke_aRetunedBandDoesNotRevivePrintOfARetiredEpoch() public {
+        assertFalse(publish(CCY, at(11_500), uint64(vm.getBlockTimestamp())));
+        _rotate();
+        gate.setBandBps(CCY, 2_000);
+        (bool accepted,, DataTypes.RejectReason reason) = gate.poke(CCY);
+        assertFalse(accepted);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        assertEq(_state().pendingRate, 0);
+    }
+
+    function test_resetAnchor_cannotAdoptAPrintOfARetiredEpoch() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp()) + 10;
+        vm.warp(signedAt);
+        uint256 step = at(15_000); // outside the band of the live rate: refused and stored
+        assertFalse(publish(CCY, step, signedAt));
+        (uint256 stored,) = oracle.latestPrint(CCY);
+        assertEq(stored, step, "stored before the rotation");
+
+        _rotate();
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__ResetNoPrint.selector, CCY));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        assertEq(_state().pendingRate, 0);
+
+        vm.warp(signedAt + 1);
+        oracle.publishRate(CCY, abi.encode(_proofSignedBy(REPLACEMENT_KEY, step, uint32(signedAt + 1))));
+        gate.resetAnchor(CCY, 0, type(uint256).max);
+        assertEq(_state().pendingRate, step);
+        assertTrue(_state().pendingReset);
+    }
+
+    function test_latestPrint_readsAsNoPrintOnceTheEpochRotates() public {
+        uint64 signedAt = uint64(vm.getBlockTimestamp());
+        assertFalse(publish(CCY, at(11_500), signedAt), "out of band: stored and refused");
+        (uint256 stored, uint64 storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, at(11_500));
+        assertEq(storedAt, signedAt);
+        bytes32 stateBefore = keccak256(abi.encode(gate.currencyState(CCY)));
+
+        _rotate();
+
+        (uint256 rate, uint64 publishedAt) = oracle.latestPrint(CCY);
+        assertEq(rate, 0, "a retired-epoch print reads as no print");
+        assertEq(publishedAt, 0);
+        assertEq(keccak256(abi.encode(gate.currencyState(CCY))), stateBefore, "the gate state is untouched");
+    }
+
+    function _rotate() internal returns (uint32 newEpoch) {
+        Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
+        witnesses[0] = Reclaim.Witness(vm.addr(REPLACEMENT_KEY), "replacement");
+        verifier.addNewEpoch(witnesses, 1);
+        return verifier.currentEpoch();
+    }
+
+    function _proofSignedBy(uint256 key, uint256 rate, uint32 timestamp)
+        internal
+        view
+        returns (Reclaim.Proof memory proof)
+    {
+        proof = proofFor(rateText(rate), timestamp);
+        bytes memory content = Claims.serialise(proof.signedClaim.claim);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n", StringUtils.uint2str(content.length), content)
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, digest);
+        proof.signedClaim.signatures[0] = abi.encodePacked(r, s, v);
+    }
+
+    function _storeABudgetRefusedPrint()
+        internal
+        returns (uint64 windowEnd, uint64 signedAt, uint256 before, uint256 offered, bytes memory proof, uint32 epoch)
+    {
+        windowEnd = _state().windowEnd;
+        uint64 t0 = uint64(vm.getBlockTimestamp());
+        epoch = verifier.currentEpoch();
+        vm.warp(t0 + 1);
+        assertTrue(publishLive(CCY, at(11_000), t0 + 1));
+        uint256 first = gate.rate(CCY);
+        vm.warp(vm.getBlockTimestamp() + 1);
+        assertTrue(publishLive(CCY, first * 11_000 / 10_000, uint64(vm.getBlockTimestamp())));
+        before = gate.rate(CCY);
+        assertEq(_state().moveAccumBps, 2_000);
+
+        vm.warp(windowEnd - 100);
+        signedAt = uint64(vm.getBlockTimestamp());
+        offered = before * 11_000 / 10_000;
+        proof = abi.encode(proofFor(rateText(offered), uint32(signedAt)));
+        oracle.publishRate(CCY, proof);
+        (uint256 stored,) = oracle.latestPrint(CCY);
+        assertEq(stored, offered, "stored before the rotation");
+        assertEq(_state().pendingRate, 0, "refused, so nothing is pending");
+        assertTrue(gate.lastAcceptedPublishedAt(CCY) != signedAt, "and it is not the accepted ordering key");
+    }
+}

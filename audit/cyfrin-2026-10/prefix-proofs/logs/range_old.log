@@ -1,0 +1,21 @@
+forge Version: 1.8.1
+wt <worktree> at 317c2c4d; file test/OracleGateRangePort.t.sol; match ALL; extra: -vv
+Compiling 214 files with Solc 0.8.30
+Solc 0.8.30 finished in 116.55s
+Compiler run successful with warnings:
+Ran 3 tests for test/OracleGateRangePort.t.sol:OracleGateRangePortTest
+[FAIL: next call did not revert as expected; counterexample: calldata=0x5ee1a7dc0000000000000000000000000000000000000000000000000000000000ed4e00 args=[15552000 [1.555e7]]] test_fuzz_registerCurrency_admitsExactlyTheOpenRange(uint256) (runs: 0, μ: 0, ~: 0)
+[FAIL: an out-of-range print is refused] test_poke_refusesAPrintOutsideTheAdmittedRange() (gas: 361169)
+[FAIL: Error != expected error: vm.expectRevert: you must call another function prior to expecting a second revert != OracleGate__BadGenesisRate()] test_registerCurrency_refusesRatesOutsideTheAdmittedRange() (gas: 148596)
+Suite result: FAILED. 0 passed; 3 failed; 0 skipped; finished in 15.43ms (11.19ms CPU time)
+Ran 1 test suite in 25.85ms (15.43ms CPU time): 0 tests passed, 3 failed, 0 skipped (3 total tests)
+Failing tests:
+Encountered 3 failing tests in test/OracleGateRangePort.t.sol:OracleGateRangePortTest
+[FAIL: next call did not revert as expected; counterexample: calldata=0x5ee1a7dc0000000000000000000000000000000000000000000000000000000000ed4e00 args=[15552000 [1.555e7]]] test_fuzz_registerCurrency_admitsExactlyTheOpenRange(uint256) (runs: 0, μ: 0, ~: 0)
+[FAIL: an out-of-range print is refused] test_poke_refusesAPrintOutsideTheAdmittedRange() (gas: 361169)
+[FAIL: Error != expected error: vm.expectRevert: you must call another function prior to expecting a second revert != OracleGate__BadGenesisRate()] test_registerCurrency_refusesRatesOutsideTheAdmittedRange() (gas: 148596)
+Encountered a total of 3 failing tests, 0 tests succeeded
+Tip: Run `forge test --rerun` to retry only the 3 failed tests
+Tip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger
+Fuzz seed: 0x5649 (use `--fuzz-seed` to reproduce)
+forge exit 1

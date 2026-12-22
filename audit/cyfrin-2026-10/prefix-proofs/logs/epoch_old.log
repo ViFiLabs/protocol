@@ -1,0 +1,16 @@
+forge Version: 1.8.1
+wt <worktree> at 2a1798c6; file test/OracleZkEpochPort.t.sol; match ALL; extra: -vv
+Compiling 198 files with Solc 0.8.30
+Solc 0.8.30 finished in 129.45s
+Compiler run successful with warnings:
+Ran 1 test for test/OracleZkEpochPort.t.sol:OracleZkEpochPortTest
+[FAIL: Error != expected error: nothing is stored: 141900000000000000000 != 0 != custom error 0x026a1bd9: ] test_publishRate_refusesAClaimSignedForARetiredEpoch() (gas: 1614004)
+Suite result: FAILED. 0 passed; 1 failed; 0 skipped; finished in 58.86ms (39.11ms CPU time)
+Ran 1 test suite in 73.11ms (58.86ms CPU time): 0 tests passed, 1 failed, 0 skipped (1 total tests)
+Failing tests:
+Encountered 1 failing test in test/OracleZkEpochPort.t.sol:OracleZkEpochPortTest
+[FAIL: Error != expected error: nothing is stored: 141900000000000000000 != 0 != custom error 0x026a1bd9: ] test_publishRate_refusesAClaimSignedForARetiredEpoch() (gas: 1614004)
+Encountered a total of 1 failing tests, 0 tests succeeded
+Tip: Run `forge test --rerun` to retry only the 1 failed test
+Tip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger
+forge exit 1

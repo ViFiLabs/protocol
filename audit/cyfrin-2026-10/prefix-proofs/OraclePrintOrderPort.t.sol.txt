@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {OracleFixture} from "test/utils/OracleFixture.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {Errors} from "src/utils/Errors.sol";
+
+/// @notice Publishes two genuine proofs and reads the gate's rate after each, all in one call, the way a trade
+/// inside the publisher's own transaction would see it. Same contract as in `test/OracleGate.t.sol` at 9be844d.
+contract SelectivePublisherProbe {
+    function publishTwiceAndRead(
+        OracleZk zk,
+        IRateSource source,
+        bytes32 id,
+        bytes calldata older,
+        bytes calldata newer
+    ) external returns (uint256 afterOlder, uint256 afterNewer) {
+        zk.publishRate(id, older);
+        afterOlder = source.rate(id);
+        zk.publishRate(id, newer);
+        afterNewer = source.rate(id);
+    }
+}
+
+/// @notice Ports of two regressions at 9be844d to its parent c9798ff, where the gate serves an accepted print
+/// at once and `OracleZk` orders proofs against its last stored print:
+/// `test_publishRate_aPublisherCannotPriceItsOwnTransactionAtAnOlderPrint` (Cyfrin #25, `test/OracleGate.t.sol`) and
+/// `test_publishRate_aRejectedPrintDoesNotBlockAnOlderProof` (Cyfrin #26, `test/OracleZk.t.sol`).
+/// @dev Dropped lines name what the parent does not have: the pending-print fields, `ACTIVATION_DELAY` (a literal
+/// one hour stands in), `gate.lastAcceptedPublishedAt` (the live `acceptedPublishedAt` stands in) and `activate`,
+/// which has nothing to commit at the parent. Every other line is that of 9be844d.
+contract OraclePrintOrderPortTest is OracleFixture {
+    uint64 internal constant DELAY = 1 hours;
+
+    function setUp() public {
+        deployOracle();
+    }
+
+    function test_publishRate_aPublisherCannotPriceItsOwnTransactionAtAnOlderPrint() public {
+        uint32 t0 = uint32(vm.getBlockTimestamp());
+        vm.warp(t0 + 10);
+        bytes memory older = abi.encode(proofFor(rateText(at(11_000)), t0 + 1));
+        bytes memory newer = abi.encode(proofFor(rateText(genesisRate + 1), t0 + 5));
+        SelectivePublisherProbe probe = new SelectivePublisherProbe();
+        (uint256 afterOlder, uint256 afterNewer) = probe.publishTwiceAndRead(oracle, gate, CCY, older, newer);
+        emit log_named_uint("rate after the older print", afterOlder);
+        emit log_named_uint("rate after the newer print", afterNewer);
+        assertEq(afterOlder, genesisRate, "the older print does not price the transaction");
+        assertEq(afterNewer, genesisRate, "nor does the newer one");
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, t0 + 1, t0 + 5));
+        oracle.publishRate(CCY, older);
+        vm.warp(t0 + 10 + DELAY);
+        assertEq(gate.rate(CCY), genesisRate + 1);
+    }
+
+    function test_publishRate_aRejectedPrintDoesNotBlockAnOlderProof() public {
+        uint32 t0 = uint32(vm.getBlockTimestamp());
+        uint32 t1 = t0 + 1 hours; // the older proof: 5% above genesis
+        uint32 t2 = t0 + 2 hours; // the newer proof: 12% above genesis
+        uint256 rate1 = at(10_500);
+        uint256 rate2 = at(11_200);
+        vm.warp(t2);
+
+        assertFalse(publish(CCY, rate2, t2), "12% print rejected against the genesis rate");
+        (uint256 stored, uint64 storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, rate2, "the rejected print is stored");
+        assertEq(storedAt, t2);
+        assertEq(gate.currencyState(CCY).acceptedPublishedAt, 0, "but it does not set the ordering floor");
+
+        assertTrue(publish(CCY, rate1, t1), "the older, in-band proof still publishes");
+        (stored, storedAt) = oracle.latestPrint(CCY);
+        assertEq(stored, rate1, "the stored print moves back to the older proof");
+        assertEq(storedAt, t1);
+        assertEq(gate.rate(CCY), rate1);
+
+        assertTrue(publish(CCY, rate2, t2), "the 12% print is in band of the 5% step");
+        assertEq(gate.rate(CCY), rate2, "the gate reaches the source rate");
+        assertFalse(gate.isStale(CCY));
+    }
+}

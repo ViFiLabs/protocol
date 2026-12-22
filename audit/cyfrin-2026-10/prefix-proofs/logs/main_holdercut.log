@@ -1,0 +1,18 @@
+forge Version: 1.8.1
+wt <worktree> at f1989009; file test/HolderCutPriority.t.sol; match ALL; extra: -vv
+Compiling 1 files with Solc 0.8.30
+Solc 0.8.30 finished in 99.57s
+Compiler run successful with warnings:
+Ran 10 tests for test/HolderCutPriority.t.sol:HolderCutPriorityTest
+[PASS] test_claimFiat_aRecoveryAfterTheCutDoesNotChangeTheShare() (gas: 25101159)
+[PASS] test_claimFiat_twoHoldersAreCutTheSameShareAtOnceAndHalfAYearLater() (gas: 27117694)
+[PASS] test_claimRent_aClaimAheadOfTheRaiseWaitsAndTheHoldersCutIsUnchanged() (gas: 25855534)
+[PASS] test_collectManagerFee_isPaidInsideTheClaimsAndWaitsPastThem() (gas: 25980986)
+[PASS] test_deepTail_twoRedeemersOfOneEpochAreFrozenInEitherOrderAndTheHoldersGetNothing() (gas: 28741117)
+[PASS] test_fuzz_claimRent_aClaimAheadOfTheRaiseWaitsAndMovesNothingOntoTheHolders(uint256,uint256,uint256) (runs: 40, μ: 25302752, ~: 25484403)
+[PASS] test_poc_theRedeemerIsPaidAtOnceAndTheVfiatHolderBearsTheCut() (gas: 27924624)
+[PASS] test_raise_aPartlyClaimedEpochIsPaidItsRemainderAtOnce() (gas: 25545895)
+[PASS] test_raise_aSecondLossAddsToTheCutAndNeverReducesIt() (gas: 24936212)
+[PASS] test_raise_theRedeemerIsClaimableInTheBlockOfTheRaise() (gas: 24524159)
+Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 6.83s (7.40s CPU time)
+Ran 1 test suite in 6.87s (6.83s CPU time): 10 tests passed, 0 failed, 0 skipped (10 total tests)
