@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "test/ForkFixture.sol";
+import {TestSwapper} from "test/TestSwapper.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Vm} from "@forge-std/Vm.sol";
+
+/// @notice Port of the Cyfrin #3, #6, #7 and #9 regressions of `test/OtcPricing.t.sol` (commit 722ded0) to the
+/// desk of its parent 674780c, which has one Allocator premium over the oracle rate and no `setOtcPrices`.
+/// @dev The fixture is the one of `test/utils/OtcDeskFixture.sol` at 722ded0 without `setOtcPrices`.
+/// `_post(pFwd, pRev)` is mapped to the old single premium: the posted price less the oracle rate at the time of
+/// the post. Test bodies and assertions are those of 722ded0, with the lines that name the new two-door model
+/// (the doors being off, the clearing price) dropped; each drop is marked.
+contract OtcPricingPortTest is ForkFixture {
+    struct Fill {
+        bool forward;
+        uint256 fmr;
+        uint256 amountIn;
+        uint256 filled;
+        uint256 moved;
+        uint256 fee;
+    }
+
+    bytes32 internal constant OTC_FILLED_TOPIC =
+        keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
+
+    MetaVifi internal meta;
+    ViFiFactory internal factory;
+    TestSwapper internal router;
+    ssAMMHook internal hook;
+    address internal rateSource;
+
+    uint256 internal constant GENESIS_FLOAT = 200_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant HUB = 40_000e6;
+    uint256 internal constant BUFFER = 0.5e18;
+    uint256 internal constant PREMIUM = 66650670505745287797;
+    uint256 internal constant SSAMM_A = 1_000;
+    uint256 internal constant SSAMM_FEE = 0;
+    uint24 internal constant VPAMM_FEE = 0;
+    int24 internal constant VPAMM_TICK_SPACING = 60;
+    uint256 internal constant GAMMA_20BPS = 0.002e18;
+    uint256 internal constant TAU_BPS = 10;
+
+    bytes32 internal id;
+    uint256 internal s0;
+    uint256 internal oR0;
+
+    function setUp() public override {
+        super.setUp();
+        rateSource = _gateFor("NGN");
+        meta = _deployGovernedCore(RR_MAX);
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        meta.setVault(lp);
+        factory = _deployFactory(meta);
+        meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
+        _fillFloat(GENESIS_FLOAT);
+        id = _createCurrency("NGN", PROVISION, GAMMA_20BPS, ALPHA_BPS);
+        meta.pushToHub(id, HUB);
+        s0 = _street(id);
+        oR0 = _oR(meta, id);
+    }
+
+    function _fillFloat(uint256 amount) internal {
+        fundUSDC(lp, amount);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), amount);
+        meta.putFloat(amount);
+        vm.stopPrank();
+    }
+
+    function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma, uint256 alphaBps)
+        internal
+        returns (bytes32)
+    {
+        hook = _deployHookFor(SSAMM_A);
+        return _admit(
+            ViFiFactory.CurrencyParams({
+                currencyName: currencyName,
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: provision,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                gamma: gamma,
+                alphaBps: alphaBps,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING,
+                thetaMin: THETA_MIN
+            })
+        );
+    }
+
+    function _street(bytes32 ccy) internal view returns (uint256) {
+        return _pR(meta, ccy) + _rho(meta, ccy);
+    }
+
+    function _hU(bytes32 ccy) internal view returns (uint256) {
+        return meta.currency(ccy).hU;
+    }
+
+    function _nextBlock() internal {
+        vm.roll(block.number + 1);
+        vm.warp(vm.getBlockTimestamp() + 2);
+    }
+
+    /// @dev The old desk has one premium over the oracle rate. A post of one door's price becomes the premium that
+    /// puts the old fill price, the oracle rate plus the premium, at that price.
+    function _post(uint256 pFwd, uint256 pRev) internal {
+        uint256 price = pFwd != 0 ? pFwd : pRev;
+        meta.setOtcPremiumLimit(id, price - _oR(meta, id));
+    }
+
+    function _buy(uint256 usdIn) internal returns (uint256 fiat) {
+        fundUSDC(address(router), usdIn);
+        fiat = router.expansion(id, usdIn, address(router));
+    }
+
+    function _sell(uint256 fiatIn) internal returns (uint256 usdc) {
+        usdc = router.contraction(id, fiatIn, address(router));
+    }
+
+    function _fills(Vm.Log[] memory logs) internal pure returns (Fill[] memory out) {
+        uint256 n;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == OTC_FILLED_TOPIC) n++;
+        }
+        out = new Fill[](n);
+        uint256 k;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == OTC_FILLED_TOPIC) {
+                out[k].forward = uint256(logs[i].topics[2]) != 0;
+                (out[k].fmr, out[k].amountIn, out[k].filled, out[k].moved, out[k].fee) =
+                    abi.decode(logs[i].data, (uint256, uint256, uint256, uint256, uint256));
+                k++;
+            }
+        }
+    }
+
+    function _buyFills(uint256 usdIn) internal returns (uint256 fiat, Fill[] memory f) {
+        vm.recordLogs();
+        fiat = _buy(usdIn);
+        f = _fills(vm.getRecordedLogs());
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                              The ports
+    //////////////////////////////////////////////////////////////*/
+
+    function test_cyfrin7_stalePostLoopEndsAtOrBelowZero() public {
+        _buy(50_000e6);
+        _nextBlock();
+        assertLt(_street(id), s0, "not vacuous: issuance lowered the street price");
+        _post(s0, 0);
+
+        int256 total;
+        for (uint256 i = 0; i < 18; i++) {
+            _nextBlock();
+            uint256 usdIn = 2_000e6;
+            uint256 fiat = _buy(usdIn);
+            uint256 usdOut = 0;
+            try router.contraction(id, fiat, address(router)) returns (uint256 out) {
+                usdOut = out;
+            } catch {
+                // an exit the core refuses leaves the trader holding the fiat, which is not a profit
+            }
+            if (usdOut != 0) {
+                assertLe(usdOut, usdIn, "a trip returns no more than it paid");
+                total += int256(usdOut) - int256(usdIn);
+            }
+        }
+        assertLe(total, 0, "the loop never pays");
+    }
+
+    function test_cyfrin6_routedBuyerGetsAtLeastTheMintPathLessTau() public {
+        uint256 usdIn = 10_000e6;
+        uint256 snap = vm.snapshotState();
+        uint256 mintPath = _buy(usdIn);
+        assertEq(_hU(id), HUB, "the desk is off, so the expansion minted");
+        vm.revertToState(snap);
+
+        _post(oR0 + 20e18, 0);
+        (uint256 desk, Fill[] memory f) = _buyFills(usdIn);
+        assertEq(f.length, 1, "the desk filled");
+        assertGt(_hU(id), HUB, "the whole expansion went to the desk");
+        emit log_named_uint("mint path FT", mintPath);
+        emit log_named_uint("desk FT", desk);
+        assertGe(desk * 10_000, mintPath * (10_000 - TAU_BPS), "no worse than the mint path less one band");
+        assertGe(desk, mintPath, "at parity the marginal price is above the average the mint path gets");
+    }
+
+    function test_cyfrin3_mintThenSellToTheDeskReturnsNoMoreThanPaid() public {
+        _post(0, oR0 + 5e18);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(1_300e18));
+
+        uint256 usdIn = 1_000e6;
+        uint256 fiat = _buy(usdIn);
+        _nextBlock();
+        uint256 usdOut = _sell(fiat);
+        emit log_named_uint("usdIn", usdIn);
+        emit log_named_uint("usdOut", usdOut);
+        assertLe(usdOut, usdIn, "the mint and the sale return no more than was paid in");
+    }
+
+    function test_cyfrin9_wrongPrintDoesNotOpenTheReverseDoor() public {
+        uint256 fiat = _buy(10_000e6);
+        _nextBlock();
+        _post(0, oR0 + 80e18);
+        uint256 snap = vm.snapshotState();
+        uint256 honest = _sell(fiat);
+        assertEq(_hU(id), HUB, "at the accepted rate the desk fills nothing");
+        vm.revertToState(snap);
+
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(oR0 * 9 / 10));
+        uint256 hUBefore = _hU(id);
+        uint256 out = _sell(fiat);
+        emit log_named_uint("hub before", hUBefore);
+        emit log_named_uint("hub after", _hU(id));
+        assertEq(_hU(id), hUBefore, "a wrong print does not open the reverse door");
+        assertLe(out, honest, "the holder gets no more than at the accepted rate");
+    }
+}

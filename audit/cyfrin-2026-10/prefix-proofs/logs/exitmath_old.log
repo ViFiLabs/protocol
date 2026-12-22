@@ -1,0 +1,49 @@
+forge Version: 1.8.1
+wt <worktree> at 317c2c4d; file test/ExitMath.t.sol; match ALL; extra: -vv
+Compiling 214 files with Solc 0.8.30
+Solc 0.8.30 finished in 112.53s
+Compiler run successful with warnings:
+Ran 24 tests for test/ExitMath.t.sol:ExitMathTest
+[PASS] test_differential_optimalR() (gas: 34266)
+[FAIL: never above the exact root: 72154853779660199762293101 > 72154853779660199762293100; counterexample: calldata=0x6563695f0000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000cbebc33315000000000000000000000000000007d8d758e8c42e5cfaf557b07047cfcce23a000000000000000000000000000000000000ea07b357b51cdfff841b09a230f7 args=[2, 875833799445 [8.758e11], 683573238439523839228689767556971215249978 [6.835e41], 4746693948240676039805162374705399 [4.746e33]]] test_fuzz_optimalR_matchesTheExactRootAtGenesisShapes(uint256,uint256,uint256,uint256) (runs: 106, μ: 80750, ~: 83697)
+[FAIL: never above the exact root: 119901664064952766351729 > 119901664064952766351728; counterexample: calldata=0x20b8f5e3589777e50eb969df238afeb4a6c26864855212aa08dec42637287436cbd9f8fa0000000000000000000000000000000000000000000069e10de76676d08000000000000000000000000000000000000000000000000000000000000000014a3400000000000000000000000000000000000000000000000014d1120d7b160000 args=[40071152065302679863502572886101631350327526951606315628915565766830638889210 [4.007e76], 500000000000000000000000 [5e23], 84532 [8.453e4], 1500000000000000000 [1.5e18]]] test_fuzz_optimalR_matchesTheExactRootOverTheAdmittedRates(uint256,uint256,uint256,uint256) (runs: 7, μ: 81491, ~: 83014)
+[FAIL: never above the exact root; counterexample: calldata=0xd74172510000000007d8ceea879ec1c1f843829eceaca5104796d5c24e3ab2d6bea81f0c000000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000000000000000000000000000007a3000031c723e6da29d2d3f315d458d5cc71e17c5c3f098954b61a7adc7c1662720000000000000000000000000000000000000000000000000000000000000000 args=[826375789179565120738273987784617586279954556555774539833687940876 [8.263e65], 3, 1955, 343554381276796072679685610507124722031821461944288323617989379984089714 [3.435e71], false]] test_fuzz_optimalR_neverAboveTheExactRootWhenTermsAreShifted(uint256,uint256,uint256,uint256,bool) (runs: 20, μ: 5193, ~: 5125)
+[PASS] test_fuzz_tryOptimalR_aNonzeroRateAlwaysSizes(uint256,uint256,uint256,uint256) (runs: 10000, μ: 4410, ~: 4563)
+[PASS] test_fuzz_tryOptimalR_agreesWithOptimalR(uint256,uint256,uint256,uint256) (runs: 10000, μ: 10226, ~: 10549)
+[PASS] test_fuzz_tryOptimalR_matchesOptimalROverTheAdmittedRates(uint256,uint256,uint256,uint256) (runs: 10000, μ: 6686, ~: 6679)
+[PASS] test_optimalR_aTermRoundsUpWitness() (gas: 6653)
+[PASS] test_optimalR_denominatorOnlyOverflowReverts() (gas: 27971)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_optimalR_highRateWitnessSizes() (gas: 1835)
+[PASS] test_optimalR_isMonotoneInTheCommittedFiat() (gas: 7098)
+[PASS] test_optimalR_isZeroForZeroExit() (gas: 842)
+[FAIL: never above the exact root: 425000000000000000000000 > 63579192629975992412796] test_optimalR_lowRateWitnessIsExact() (gas: 58241)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_optimalR_neverAboveTheExactRootAtAHugeReserveAtARateOf1333() (gas: 1295)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_optimalR_neverAboveTheExactRootAtAHugeReserveAtARateOf5() (gas: 1310)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_optimalR_neverAboveTheExactRootAtAHugeReserveWithAnUnalignedExit() (gas: 1621)
+[PASS] test_optimalR_neverAboveTheExactRootAtARateOf1333WithAHundredMillionTokens() (gas: 2748)
+[PASS] test_optimalR_neverAboveTheExactRootAtARateOf5WithABillionTokens() (gas: 3074)
+[PASS] test_optimalR_neverReachesThePoolsReserve() (gas: 2887)
+[PASS] test_optimalR_refusesAZeroRate() (gas: 3948)
+[PASS] test_optimalR_settlesAtTheEdgesOfTheAdmittedRange() (gas: 10769)
+[PASS] test_optimalR_splitsTheCommittedFiatExactly() (gas: 6152)
+[FAIL: one wei short of the reserve: 1000000000000000000000 != 999999999999999999999] test_optimalR_stopsOneWeiShortOfTheWholeReserve() (gas: 5706)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_tryOptimalR_sizesWhereTheOldRootOverflowedAndRevertsOnlyAtTheScaledLimit() (gas: 2557)
+Suite result: FAILED. 14 passed; 10 failed; 0 skipped; finished in 1.25s (1.87s CPU time)
+Ran 1 test suite in 1.25s (1.25s CPU time): 14 tests passed, 10 failed, 0 skipped (24 total tests)
+Failing tests:
+Encountered 10 failing tests in test/ExitMath.t.sol:ExitMathTest
+[FAIL: never above the exact root: 72154853779660199762293101 > 72154853779660199762293100; counterexample: calldata=0x6563695f0000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000cbebc33315000000000000000000000000000007d8d758e8c42e5cfaf557b07047cfcce23a000000000000000000000000000000000000ea07b357b51cdfff841b09a230f7 args=[2, 875833799445 [8.758e11], 683573238439523839228689767556971215249978 [6.835e41], 4746693948240676039805162374705399 [4.746e33]]] test_fuzz_optimalR_matchesTheExactRootAtGenesisShapes(uint256,uint256,uint256,uint256) (runs: 106, μ: 80750, ~: 83697)
+[FAIL: never above the exact root: 119901664064952766351729 > 119901664064952766351728; counterexample: calldata=0x20b8f5e3589777e50eb969df238afeb4a6c26864855212aa08dec42637287436cbd9f8fa0000000000000000000000000000000000000000000069e10de76676d08000000000000000000000000000000000000000000000000000000000000000014a3400000000000000000000000000000000000000000000000014d1120d7b160000 args=[40071152065302679863502572886101631350327526951606315628915565766830638889210 [4.007e76], 500000000000000000000000 [5e23], 84532 [8.453e4], 1500000000000000000 [1.5e18]]] test_fuzz_optimalR_matchesTheExactRootOverTheAdmittedRates(uint256,uint256,uint256,uint256) (runs: 7, μ: 81491, ~: 83014)
+[FAIL: never above the exact root; counterexample: calldata=0xd74172510000000007d8ceea879ec1c1f843829eceaca5104796d5c24e3ab2d6bea81f0c000000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000000000000000000000000000007a3000031c723e6da29d2d3f315d458d5cc71e17c5c3f098954b61a7adc7c1662720000000000000000000000000000000000000000000000000000000000000000 args=[826375789179565120738273987784617586279954556555774539833687940876 [8.263e65], 3, 1955, 343554381276796072679685610507124722031821461944288323617989379984089714 [3.435e71], false]] test_fuzz_optimalR_neverAboveTheExactRootWhenTermsAreShifted(uint256,uint256,uint256,uint256,bool) (runs: 20, μ: 5193, ~: 5125)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_optimalR_highRateWitnessSizes() (gas: 1835)
+[FAIL: never above the exact root: 425000000000000000000000 > 63579192629975992412796] test_optimalR_lowRateWitnessIsExact() (gas: 58241)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_optimalR_neverAboveTheExactRootAtAHugeReserveAtARateOf1333() (gas: 1295)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_optimalR_neverAboveTheExactRootAtAHugeReserveAtARateOf5() (gas: 1310)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_optimalR_neverAboveTheExactRootAtAHugeReserveWithAnUnalignedExit() (gas: 1621)
+[FAIL: one wei short of the reserve: 1000000000000000000000 != 999999999999999999999] test_optimalR_stopsOneWeiShortOfTheWholeReserve() (gas: 5706)
+[FAIL: panic: arithmetic underflow or overflow (0x11)] test_tryOptimalR_sizesWhereTheOldRootOverflowedAndRevertsOnlyAtTheScaledLimit() (gas: 2557)
+Encountered a total of 10 failing tests, 14 tests succeeded
+Tip: Run `forge test --rerun` to retry only the 10 failed tests
+Tip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger
+Fuzz seed: 0x5649 (use `--fuzz-seed` to reproduce)
+forge exit 1
