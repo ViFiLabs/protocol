@@ -10,7 +10,7 @@ definition MAX_PAUSE_DURATION_CVL() returns mathint = 604800;
 
 // AYC_ROUNDING_UNIT, the most raw USDC a venue's quote may lose to rounding; AYC_MAX_VENUES, the venue limit.
 definition AYC_ROUNDING_UNIT_CVL() returns mathint = 1;
-definition AYC_MAX_VENUES_CVL() returns mathint = 5;
+definition AYC_MAX_VENUES_CVL() returns mathint = 4;
 
 // AycLib._withReserve: the gas a path holds to forward x, each call keeping 1/64 back, rounded up.
 definition AYC_WITH_RESERVE_CVL(mathint x) returns mathint = (x * 64 + 62) / 63;

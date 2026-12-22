@@ -23,7 +23,7 @@ override function setupMvVenueSlice(env e) {
     requireWfMarkListAsPushed(e);
 }
 
-// The venue list as listAdapter pushes it, whichever venues it names: at most five, each entry as listAdapter admits
+// The venue list as listAdapter pushes it, whichever venues it names: at most four, each entry as listAdapter admits
 // it, no venue twice, and one mark over the whole list within a transaction.
 function requireWfMarkListAsPushed(env e) {
     uint256 n = _WaterfallMark.venueCount();
@@ -32,7 +32,7 @@ function requireWfMarkListAsPushed(env e) {
     address v2 = _WaterfallMark.venueAt(2);
     address v3 = _WaterfallMark.venueAt(3);
     address v4 = _WaterfallMark.venueAt(4);
-    require(n <= AYC_MAX_VENUES_CVL(), "SAFE: listAdapter lists at most five venues");
+    require(n <= AYC_MAX_VENUES_CVL(), "SAFE: listAdapter lists at most four venues");
     requireWfMarkEntryAsPushed(e, n > 0, v0);
     requireWfMarkEntryAsPushed(e, n > 1, v1);
     requireWfMarkEntryAsPushed(e, n > 2, v2);
