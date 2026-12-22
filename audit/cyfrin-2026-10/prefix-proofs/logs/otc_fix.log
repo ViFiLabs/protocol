@@ -1,0 +1,12 @@
+forge Version: 1.8.1
+wt <worktree> at 722ded05; file test/OtcPricing.t.sol; match test_cyfrin3_mintThenSellToTheDeskReturnsNoMoreThanPaid|test_cyfrin6_routedBuyerGetsAtLeastTheMintPathLessTau|test_cyfrin7_stalePostLoopEndsAtOrBelowZero|test_cyfrin9_wrongPrintDoesNotOpenTheReverseDoor; extra: -vv
+Compiling 201 files with Solc 0.8.30
+Solc 0.8.30 finished in 176.11s
+Compiler run successful with warnings:
+Ran 4 tests for test/OtcPricing.t.sol:OtcPricingTest
+[PASS] test_cyfrin3_mintThenSellToTheDeskReturnsNoMoreThanPaid() (gas: 1437561)
+[PASS] test_cyfrin6_routedBuyerGetsAtLeastTheMintPathLessTau() (gas: 1659768)
+[PASS] test_cyfrin7_stalePostLoopEndsAtOrBelowZero() (gas: 15666927)
+[PASS] test_cyfrin9_wrongPrintDoesNotOpenTheReverseDoor() (gas: 1792639)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 1.60s (118.97ms CPU time)
+Ran 1 test suite in 1.65s (1.60s CPU time): 4 tests passed, 0 failed, 0 skipped (4 total tests)

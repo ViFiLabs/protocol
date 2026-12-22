@@ -1,0 +1,21 @@
+forge Version: 1.8.1
+wt <worktree> at c9798ff4; file test/OraclePrintOrderPort.t.sol; match ALL; extra: -vv
+Compiling 198 files with Solc 0.8.30
+Solc 0.8.30 finished in 85.92s
+Compiler run successful with warnings:
+Ran 2 tests for test/OraclePrintOrderPort.t.sol:OraclePrintOrderPortTest
+[FAIL: the older print does not price the transaction: 141900000000000000000 != 129000000000000000000] test_publishRate_aPublisherCannotPriceItsOwnTransactionAtAnOlderPrint() (gas: 2899584)
+Logs:
+  rate after the older print: 141900000000000000000
+  rate after the newer print: 129000000000000000001
+[FAIL: OracleZk__ProofNotNewer(1700003600 [1.7e9], 1700007200 [1.7e9])] test_publishRate_aRejectedPrintDoesNotBlockAnOlderProof() (gas: 2565937)
+Suite result: FAILED. 0 passed; 2 failed; 0 skipped; finished in 34.03ms (47.57ms CPU time)
+Ran 1 test suite in 35.51ms (34.03ms CPU time): 0 tests passed, 2 failed, 0 skipped (2 total tests)
+Failing tests:
+Encountered 2 failing tests in test/OraclePrintOrderPort.t.sol:OraclePrintOrderPortTest
+[FAIL: the older print does not price the transaction: 141900000000000000000 != 129000000000000000000] test_publishRate_aPublisherCannotPriceItsOwnTransactionAtAnOlderPrint() (gas: 2899584)
+[FAIL: OracleZk__ProofNotNewer(1700003600 [1.7e9], 1700007200 [1.7e9])] test_publishRate_aRejectedPrintDoesNotBlockAnOlderProof() (gas: 2565937)
+Encountered a total of 2 failing tests, 0 tests succeeded
+Tip: Run `forge test --rerun` to retry only the 2 failed tests
+Tip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger
+forge exit 1

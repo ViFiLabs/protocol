@@ -1,0 +1,13 @@
+forge Version: 1.8.1
+wt <worktree> at c652b5c2; file test/ssAMMLiquidity.t.sol; match test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes|invariant_terminatedBookRejectsSwapsAndPreservesReserves; extra: -vv
+Compiling 200 files with Solc 0.8.30
+Solc 0.8.30 finished in 205.35s
+Compiler run successful with warnings:
+Ran 2 tests for test/ssAMMLiquidity.t.sol:ssAMMSwapTerminationTest
+[PASS] invariant_terminatedBookRejectsSwapsAndPreservesReserves() (runs: 30, calls: 1500, reverts: 0)
+╭------------------------+----------+-------+---------+----------╮
++================================================================+
+╰------------------------+----------+-------+---------+----------╯
+[PASS] test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes() (gas: 461973)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 7.05s (1.22s CPU time)
+Ran 1 test suite in 7.09s (7.05s CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

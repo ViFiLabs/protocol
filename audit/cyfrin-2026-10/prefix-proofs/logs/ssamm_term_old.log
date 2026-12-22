@@ -1,0 +1,22 @@
+forge Version: 1.8.1
+wt <worktree> at 4f82b47e; file test/ssAMMLiquidity.t.sol; match test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes|invariant_terminatedBookRejectsSwapsAndPreservesReserves; extra: -vv
+Compiling 200 files with Solc 0.8.30
+Solc 0.8.30 finished in 177.64s
+Compiler run successful with warnings:
+{"timestamp":1797860188,"event":"failure","invariant":"invariant_terminatedBookRejectsSwapsAndPreservesReserves","target":"test/ssAMMLiquidity.t.sol:ssAMMSwapTerminationTest","reason":"swap must revert with the wrapped termination error"}
+Ran 2 tests for test/ssAMMLiquidity.t.sol:ssAMMSwapTerminationTest
+[FAIL: swap must revert with the wrapped termination error] invariant_terminatedBookRejectsSwapsAndPreservesReserves() (block: 50753601) (runs: 1, calls: 1, reverts: 0)
+╭------------------------+----------+-------+---------+----------╮
++================================================================+
+╰------------------------+----------+-------+---------+----------╯
+[FAIL: all swaps revert with the wrapped termination error: 0 != 4] test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes() (block: 50753601) (gas: 823304)
+Suite result: FAILED. 0 passed; 2 failed; 0 skipped; finished in 6.14s (1.31s CPU time)
+Ran 1 test suite in 6.18s (6.14s CPU time): 0 tests passed, 2 failed, 0 skipped (2 total tests)
+Failing tests:
+Encountered 2 failing tests in test/ssAMMLiquidity.t.sol:ssAMMSwapTerminationTest
+[FAIL: swap must revert with the wrapped termination error] invariant_terminatedBookRejectsSwapsAndPreservesReserves() (block: 50753601) (runs: 1, calls: 1, reverts: 0)
+[FAIL: all swaps revert with the wrapped termination error: 0 != 4] test_swap_refusesTerminatedCurrencyInBothDirectionsAndModes() (block: 50753601) (gas: 823304)
+Encountered a total of 2 failing tests, 0 tests succeeded
+Tip: Run `forge test --rerun` to retry only the 2 failed tests
+Fuzz seed: 0x5649 (use `--fuzz-seed` to reproduce)
+forge exit 1

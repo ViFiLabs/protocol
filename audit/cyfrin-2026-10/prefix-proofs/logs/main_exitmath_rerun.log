@@ -1,0 +1,15 @@
+forge Version: 1.8.1
+wt <worktree> at f1989009; file test/ExitMath.t.sol; match test_fuzz_optimalR_matchesTheExactRootOverTheAdmittedRates; extra: -vv
+No files changed, compilation skipped
+Ran 1 test for test/ExitMath.t.sol:ExitMathTest
+[FAIL: and at most one wei below it: 99999998999958607181115331 < 99999998999958607181115512; counterexample: calldata=0x20b8f5e300000000000000000000000000000000000000000052b7d2dcc80cd2e400000000000000000000000000000000000000000000000000000000000001223c343b0000000000000000000000000000000000000000000000000000000000000db0000000000000000000000000000000000000314dc6448d9338c15b0a00000000 args=[100000000000000000000000000 [1e26], 4869338171 [4.869e9], 3504, 1000000000000000000000000000000000 [1e33]]] test_fuzz_optimalR_matchesTheExactRootOverTheAdmittedRates(uint256,uint256,uint256,uint256) (runs: 3, μ: 84846, ~: 85026)
+Suite result: FAILED. 0 passed; 1 failed; 0 skipped; finished in 24.84ms (16.87ms CPU time)
+Ran 1 test suite in 45.31ms (24.84ms CPU time): 0 tests passed, 1 failed, 0 skipped (1 total tests)
+Failing tests:
+Encountered 1 failing test in test/ExitMath.t.sol:ExitMathTest
+[FAIL: and at most one wei below it: 99999998999958607181115331 < 99999998999958607181115512; counterexample: calldata=0x20b8f5e300000000000000000000000000000000000000000052b7d2dcc80cd2e400000000000000000000000000000000000000000000000000000000000001223c343b0000000000000000000000000000000000000000000000000000000000000db0000000000000000000000000000000000000314dc6448d9338c15b0a00000000 args=[100000000000000000000000000 [1e26], 4869338171 [4.869e9], 3504, 1000000000000000000000000000000000 [1e33]]] test_fuzz_optimalR_matchesTheExactRootOverTheAdmittedRates(uint256,uint256,uint256,uint256) (runs: 3, μ: 84846, ~: 85026)
+Encountered a total of 1 failing tests, 0 tests succeeded
+Tip: Run `forge test --rerun` to retry only the 1 failed test
+Tip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger
+Fuzz seed: 0x5649 (use `--fuzz-seed` to reproduce)
+forge exit 1
