@@ -1,0 +1,16 @@
+forge Version: 1.8.1
+wt <worktree> at c0012725; file test/HolderCutPriority.t.sol; match ALL; extra: -vv
+Compiling 210 files with Solc 0.8.30
+Solc 0.8.30 finished in 183.59s
+Compiler run successful with warnings:
+Ran 8 tests for test/HolderCutPriority.t.sol:HolderCutPriorityTest
+[PASS] test_claimFiat_aRecoveryAfterTheCutDoesNotChangeTheShare() (gas: 23998287)
+[PASS] test_claimFiat_twoHoldersAreCutTheSameShareAtOnceAndHalfAYearLater() (gas: 26005707)
+[PASS] test_collectManagerFee_isPaidInsideTheClaimsAndWaitsPastThem() (gas: 25036081)
+[PASS] test_deepTail_twoRedeemersOfOneEpochAreFrozenInEitherOrderAndTheHoldersGetNothing() (gas: 27608750)
+[PASS] test_poc_theRedeemerIsPaidAtOnceAndTheVfiatHolderBearsTheCut() (gas: 26598240)
+[PASS] test_raise_aPartlyClaimedEpochIsPaidItsRemainderAtOnce() (gas: 24577174)
+[PASS] test_raise_aSecondLossAddsToTheCutAndNeverReducesIt() (gas: 23849493)
+[PASS] test_raise_theRedeemerIsClaimableInTheBlockOfTheRaise() (gas: 23509097)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 6.61s (9.81s CPU time)
+Ran 1 test suite in 6.65s (6.61s CPU time): 8 tests passed, 0 failed, 0 skipped (8 total tests)
