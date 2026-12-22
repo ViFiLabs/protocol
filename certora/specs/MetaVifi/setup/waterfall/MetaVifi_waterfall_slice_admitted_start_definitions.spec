@@ -21,9 +21,9 @@ definition WF_START_READ_GAS_MAX_CVL() returns mathint = 1200000;
 definition WF_START_WRITE_GAS_MIN_CVL() returns mathint = 150000;
 definition WF_START_WRITE_GAS_MAX_CVL() returns mathint = 3000000;
 
-// AycLib's AYC_MAX_VENUES, and the reserve's ceiling: five venues' rounding bounds of one unit, less the dust of one.
-definition WF_START_MAX_VENUES_CVL() returns mathint = 5;
-definition WF_START_RESERVE_MAX_CVL() returns mathint = 4;
+// AycLib's AYC_MAX_VENUES, and the reserve's ceiling: four venues' rounding bounds of one unit, less the dust of one.
+definition WF_START_MAX_VENUES_CVL() returns mathint = 4;
+definition WF_START_RESERVE_MAX_CVL() returns mathint = 3;
 
 // The scene's own contracts but the venue stand-in: the harness that stands in for the core and the core's eight
 // external libraries, which the mark's two libraries bring into the scene with the core's code.
@@ -53,7 +53,7 @@ function requireWfStartListAsHeld() {
     address v0 = _WaterfallMark.venueAt(0);
     address v1 = _WaterfallMark.venueAt(1);
     address v2 = _WaterfallMark.venueAt(2);
-    require(m <= WF_START_MAX_VENUES_CVL(), "SAFE: listAdapter refuses a sixth venue, and only delistAdapter pops one");
+    require(m <= WF_START_MAX_VENUES_CVL(), "SAFE: listAdapter refuses a fifth venue, and only delistAdapter pops one");
     if (m > 0) {
         requireWfStartVenueAsListed(v0);
     }
@@ -70,7 +70,7 @@ function requireWfStartListAsHeld() {
 // The reserve the mark takes off a gain's backing, the one rounding book it loads.
 function requireWfStartReserveAsHeld() {
     require(currentContract.ayc.roundingReserve <= WF_START_RESERVE_MAX_CVL(),
-        "SAFE: deployIdle sets the reserve only to the funded bounds' sum less the dust: five bounds of 1, less 1");
+        "SAFE: deployIdle sets the reserve only to the funded bounds' sum less the dust: four bounds of 1, less 1");
 }
 
 // A terminated currency's hub and vault fee share, the two books of it the mark loads besides its escrow and rent.

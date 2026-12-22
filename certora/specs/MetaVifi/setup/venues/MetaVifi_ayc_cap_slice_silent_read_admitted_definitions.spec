@@ -115,10 +115,10 @@ function requireAycSliceVenueAsWritten(env e, address v) {
         "SAFE: listAdapter, a cap raise and markYield stamp these with the block's time");
 }
 
-// The venue list: at most five venues, the first three entries each listed, nonzero and apart from the others.
+// The venue list: at most four venues, the first three entries each listed, nonzero and apart from the others.
 function requireAycSliceListAsWritten() {
     uint256 n = _AycSlice.venueCount();
-    require(n <= AYC_MAX_VENUES_CVL(), "SAFE: listAdapter refuses a sixth venue, and only delistAdapter pops one");
+    require(n <= AYC_MAX_VENUES_CVL(), "SAFE: listAdapter refuses a fifth venue, and only delistAdapter pops one");
     if (n > 0) {
         require(ghostAycSliceListed[_AycSlice.venueAt(0)],
             "SAFE: listAdapter sets the listing as it pushes the venue, and delistAdapter clears both");

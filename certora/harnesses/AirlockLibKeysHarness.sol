@@ -7,6 +7,7 @@ import { Currency as V4Currency } from "v4-core/src/types/Currency.sol";
 import { MetaVifi, IssAMMHook } from "src/MetaVifi.sol";
 import { ViFiFactory } from "src/ViFiFactory.sol";
 import { DataTypes } from "src/utils/DataTypes.sol";
+import { Errors } from "src/utils/Errors.sol";
 
 // The registration's key checks on a scene of their own. AirlockLib keeps them private (_checkKeys, which its
 // registerCurrency runs on the Currency it is handed), so this contract holds a word-for-word copy of _checkKeys,
@@ -25,9 +26,9 @@ contract AirlockLibKeysHarness {
             V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
                 || c.ftIsCurrency0 != (lo == address(c.ft))
                 || address(c.vpammKey.hooks) != ViFiFactory(MetaVifi(address(this)).factory()).vpammHook()
-        ) revert MetaVifi.KeyMismatch(id);
+        ) revert Errors.Core__KeyMismatch(id);
         _checkHookKey(id, c.ssammKey, address(c.ft), c.rwaFiat);
-        if (c.varqKey.fee != 0) revert MetaVifi.KeyMismatch(id);
+        if (c.varqKey.fee != 0) revert Errors.Core__KeyMismatch(id);
         _checkHookKey(id, c.varqKey, address(c.ft), usdc);
     }
 
@@ -39,7 +40,7 @@ contract AirlockLibKeysHarness {
             hook == address(0) || V4Currency.unwrap(key.currency0) != lo || V4Currency.unwrap(key.currency1) != hi
                 || PoolId.unwrap(PoolIdLibrary.toId(IssAMMHook(hook).poolKey()))
                     != PoolId.unwrap(PoolIdLibrary.toId(key))
-        ) revert MetaVifi.KeyMismatch(id);
+        ) revert Errors.Core__KeyMismatch(id);
     }
 
     // AirlockLib._sorted, word for word.

@@ -192,6 +192,14 @@ contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
     // The measured ceiling shift beyond the fee, USDC (6 decimals), and the band the pin allows
     int256 internal constant OFF_PARITY_DRIFT = -129_064_155;
     uint256 internal constant OFF_PARITY_TOLERANCE = 10_000;
+    // The widest oracle offset the stated band covers, in bps of the genesis rate: twenty percent
+    uint256 internal constant OFF_PARITY_MAX_OFFSET_BPS = 2_000;
+    uint256 internal constant BPS = 10_000;
+    // The stated shift beyond the fee at that offset, 100,000 USDC provision at 20 bps, USDC (6 decimals)
+    uint256 internal constant OFF_PARITY_MAX_BELOW = 3_203_790_000;
+    uint256 internal constant OFF_PARITY_MAX_ABOVE = 2_122_960_000;
+    // The stated ceiling on the shift as a share of the provision, in bps: 3.2%, plus the rounding of the figure
+    uint256 internal constant OFF_PARITY_MAX_PROVISION_BPS = 321;
 
     function setUp() public override {
         super.setUp();
@@ -343,6 +351,56 @@ contract ForcedTerminationExitEquityTest is ForcedTerminationFixture {
 
         int256 drift = int256(_lossCeiling()) - int256(ceilingBefore) - int256(fee);
         assertApproxEqAbs(drift, OFF_PARITY_DRIFT, OFF_PARITY_TOLERANCE, "the ceiling falls by more than the fee adds");
+    }
+
+    // Moves the oracle rate by offsetBps off the genesis rate, expands, and returns how far the ceiling moved
+    // past the fee the expansion paid the vault, USDC (6 decimals)
+    function _offParityDrift(bool below, uint256 offsetBps, uint256 usdcIn) internal returns (int256 drift) {
+        uint256 rate = below ? NGN_GENESIS_RATE * (BPS - offsetBps) / BPS : NGN_GENESIS_RATE * (BPS + offsetBps) / BPS;
+        _mockOracleRate(address(oracleGate), NGN_ORACLE_ID, rate);
+        uint256 ceilingBefore = _lossCeiling();
+        uint256 feeBefore = meta.currency(id).qU;
+        fundUSDC(address(router), usdcIn);
+        router.expansion(id, usdcIn, address(this));
+        uint256 fee = meta.currency(id).qU - feeBefore;
+        assertApproxEqAbs(fee, usdcIn * FEE_20_BPS / 1e18, 1, "the vault takes the whole 20 bps fee, rounded up");
+        drift = int256(_lossCeiling()) - int256(ceilingBefore) - int256(fee);
+    }
+
+    // The shift the off-parity expansion adds beyond the fee stays inside the figures stated at the edges of the
+    // range: at any oracle offset up to twenty percent and any expansion from 100,000 to 300,000 USDC, an oracle
+    // under the genesis rate lowers the ceiling by no more than the stated figure at twenty percent under, and an
+    // oracle over it raises the ceiling by no more than the stated figure at twenty percent over. The shift has the
+    // sign of the offset, and the stated bound is a share of the provision, about 3.2% at most
+    function test_fuzz_markYield_offParityTheCeilingShiftStaysInsideTheStatedBand(
+        uint256 offsetSeed,
+        uint256 expandSeed,
+        bool below
+    ) public {
+        uint256 offsetBps = bound(offsetSeed, 1, OFF_PARITY_MAX_OFFSET_BPS);
+        uint256 usdcIn = bound(expandSeed, OFF_PARITY_EXPAND_IN, 3 * OFF_PARITY_EXPAND_IN);
+        int256 drift = _offParityDrift(below, offsetBps, usdcIn);
+
+        int256 slack = int256(OFF_PARITY_TOLERANCE);
+        if (below) {
+            assertLe(drift, slack, "an oracle under the genesis rate never raises the ceiling beyond the fee");
+            assertGe(
+                drift,
+                -int256(OFF_PARITY_MAX_BELOW) - slack,
+                "the fall stays inside the figure stated at twenty percent under"
+            );
+        } else {
+            assertGe(drift, -slack, "an oracle over the genesis rate never lowers the ceiling beyond the fee");
+            assertLe(
+                drift,
+                int256(OFF_PARITY_MAX_ABOVE) + slack,
+                "the rise stays inside the figure stated at twenty percent over"
+            );
+        }
+        uint256 magnitude = drift < 0 ? uint256(-drift) : uint256(drift);
+        assertLe(
+            magnitude * BPS, PROVISION * OFF_PARITY_MAX_PROVISION_BPS, "the shift stays inside 3.2% of the provision"
+        );
     }
 
     // The float set aside for a redemption already priced does not stand behind a loss: a loss of the

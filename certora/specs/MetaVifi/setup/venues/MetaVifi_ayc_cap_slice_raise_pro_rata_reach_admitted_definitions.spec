@@ -138,7 +138,7 @@ function requireAycOrderVenueAsAdmitted(env e, address v) {
 function requireAycOrderRoundingAsKept() {
     require(ghostAycOrderAycRoundingLiability <= AYC_MAX_VENUES_CVL() * AYC_ROUNDING_UNIT_CVL()
         && ghostAycOrderAycRoundingReserve <= AYC_MAX_VENUES_CVL() * AYC_ROUNDING_UNIT_CVL(),
-        "SAFE: delistAdapter and deployIdle keep the liability a sum of five bounds at most, the reserve its peak");
+        "SAFE: delistAdapter and deployIdle keep the liability a sum of four bounds at most, the reserve its peak");
 }
 
 // A list of one venue as listAdapter pushes it: listed, and one mark over it fits a transaction.
@@ -176,10 +176,10 @@ function requireAycOrderVenueEmptyOffTheList(address v) {
         "SAFE: listAdapter stamps the raise clock with the block's time, which is past zero");
 }
 
-// The venue list: at most five venues, the first three entries each listed, nonzero and apart from the others.
+// The venue list: at most four venues, the first three entries each listed, nonzero and apart from the others.
 function requireAycOrderListAsWritten() {
     uint256 n = _AycOrder.venueCount();
-    require(n <= AYC_MAX_VENUES_CVL(), "SAFE: listAdapter refuses a sixth venue, and only delistAdapter pops one");
+    require(n <= AYC_MAX_VENUES_CVL(), "SAFE: listAdapter refuses a fifth venue, and only delistAdapter pops one");
     if (n > 0) {
         require(ghostAycOrderAycListed[_AycOrder.venueAt(0)],
             "SAFE: listAdapter sets the listing as it pushes the venue, and delistAdapter clears both");

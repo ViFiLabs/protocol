@@ -202,7 +202,7 @@ Cyfrin's last comment on the finding (2026-12-04) asked to narrow two sentences 
 
 ## Cyfrin #54, item 3: the vault under a global pause
 
-At the review this item was acknowledged, to be done after the audit in the Guardian pause work. It is fixed ([ViFi #378](https://github.com/ViFiLabs/protocol/issues/378) part 4): under a global pause `setFees` and `clearDust` revert `ProtocolPaused`, like every other mutating vault entry a user can call. Tests: [`VifiUSDCPause.t.sol`](../test/vault/VifiUSDCPause.t.sol) (`test_setFees_followsTheGlobalPause`, `test_clearDust_followsTheGlobalPause`, `test_refusedEntries_changeNoState`). Commits `05fc1422` (fix) and `de75230b` (test).
+At the review this item was acknowledged, to be done after the audit in the Guardian pause work. It is fixed ([ViFi #378](https://github.com/ViFiLabs/protocol/issues/378) part 4): under a global pause `setFees` and `clearDust` revert `Vault__ProtocolPaused`, like every other mutating vault entry a user can call. Tests: [`VifiUSDCPause.t.sol`](../test/vault/VifiUSDCPause.t.sol) (`test_setFees_followsTheGlobalPause`, `test_clearDust_followsTheGlobalPause`, `test_refusedEntries_changeNoState`). Commits `05fc1422` (fix) and `de75230b` (test).
 
 ## The vault's funding shortfall view (ViFi #529)
 
@@ -276,6 +276,7 @@ A struck epoch that the float cannot pay at once stays short until a deposit, an
 | `ThetaDrainClose.t.sol` | REMEDIATION, ViFi #432 (already says it) | `ThetaSwapDrain.t.sol`, inverted for the theta redesign | `c601b19b` |
 | `RhoFtFirst.t.sol` | REMEDIATION, Cyfrin #30 (round 2; REMEDIATION already says it is not kept) | Never on `main`: it exists only on the branch `audit/cy2-rho` (`df0e9186`). The crossing was pinned in `lib/CoreLib.t.sol` (`rhoFromSqrtPrice`, since removed) and `ViFiLens.t.sol`; ViFi #510 replaced the sqrt-price reciprocal with the reserve ratio, and the lens tests are now `test_rho_atTheLowestPriceRoundsUpToOneWei_*`. | `df0e9186` (branch) |
 | `AuditOtcClip.t.sol` | REMEDIATION, Cyfrin #4 (defect 3 verification; REMEDIATION already says it is not committed) | Never committed anywhere in this repository. | none |
+| `test_depositBracket_extractsFromVaultHolders` | REMEDIATION, ViFi #372 verification (the test that failed on the frozen baseline) | `test_depositBracket_doesNotExtractFromVaultHolders`: the same test, renamed so the name states the fixed behaviour (the resting holder keeps its value), as the sibling `test_mintBracket_doesNotExtractFromVaultHolders` does | this PR's commits |
 
 ## Every `src/` change since the mitigation commit
 

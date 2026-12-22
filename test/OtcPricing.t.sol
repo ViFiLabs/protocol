@@ -124,6 +124,7 @@ contract OtcPricingTest is OtcDeskFixture {
         _post(s0, 0);
 
         int256 total;
+        uint256 landed;
         for (uint256 i = 0; i < 18; i++) {
             _nextBlock();
             uint256 usdIn = 2_000e6;
@@ -135,10 +136,12 @@ contract OtcPricingTest is OtcDeskFixture {
                 // an exit the core refuses leaves the trader holding the fiat, which is not a profit
             }
             if (usdOut != 0) {
+                landed++;
                 assertLe(usdOut, usdIn, "a trip returns no more than it paid");
                 total += int256(usdOut) - int256(usdIn);
             }
         }
+        assertEq(landed, 18, "every exit landed, so the total is a measured loss and not an empty sum");
         assertLe(total, 0, "the loop never pays");
     }
 

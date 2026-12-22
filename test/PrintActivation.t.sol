@@ -10,6 +10,7 @@ import {OracleZk} from "src/oracle/OracleZk.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice Publishes an older genuine reading, trades through the core, and publishes the newer genuine
 /// reading, all in one transaction
@@ -54,6 +55,10 @@ contract PrintActivationTest is ForkFixture {
     uint256 internal constant GAMMA_20BPS = 0.002e18;
     /// @dev The audit report's best round-trip size for a high reading, used for both directions.
     uint256 internal constant SIZE = 20_000e6;
+    /// @dev The fuzzed buy runs from 1,000 USDC up to the largest size the tests above use
+    uint256 internal constant MIN_BUY = 1_000e6;
+    uint256 internal constant MAX_BUY = 20_000e6;
+    uint256 internal constant BPS = 10_000;
 
     MetaVifi internal meta;
     TestSwapper internal router;
@@ -162,9 +167,59 @@ contract PrintActivationTest is ForkFixture {
         assertEq(staleOut, freshOut);
     }
 
+    /// @dev The accepted residual: while a print waits its rate is public, and a trade at the live rate can still
+    /// buy rwaFiat before the print goes live. Whatever the pending print and however many replace it, the rate it
+    /// activates at stays within the gate's band of the live rate, so the buyer gets at most the band's share more
+    /// rwaFiat than a buyer who waits for the activation. The trade is an ssAMM buy of any size up to past the
+    /// book's depth, at the launch fee with a fee-free ssAMM
+    /// @dev Each run is two buys on the fork: 1,000 runs took 14.5 seconds, so the merge-gate profile is capped at
+    /// 10,000 runs
+    /// forge-config: ci.fuzz.runs = 10_000
+    function test_fuzz_publishRate_aBuyAtTheLiveRateWhileAPrintWaitsGainsAtMostTheBand(
+        uint256 firstSeed,
+        uint256 secondSeed,
+        uint256 sizeSeed,
+        bool firstUp,
+        bool secondUp,
+        bool replace
+    ) public {
+        uint256 band = oracleGate.currencyState(id).guard.bandBps;
+        uint256 size = bound(sizeSeed, MIN_BUY, MAX_BUY);
+        zk.publishRate(id, _testRateProof(id, _printWithin(band, firstSeed, firstUp), t0 + 1));
+        if (replace) zk.publishRate(id, _testRateProof(id, _printWithin(band, secondSeed, secondUp), t0 + 3));
+        uint256 pending = oracleGate.currencyState(id).pendingRate;
+        assertEq(oracleGate.rate(id), anchor, "a waiting print prices no trade");
+
+        uint256 snapshot = vm.snapshotState();
+        uint256 atLiveRate = _buyFiat(size);
+        vm.revertToState(snapshot);
+        vm.warp(uint256(t0) + 10 + oracleGate.ACTIVATION_DELAY());
+        assertEq(oracleGate.rate(id), pending, "the print went live at its deadline");
+        uint256 atActivatedRate = _buyFiat(size);
+
+        // The activated rate sits within the band of the live rate, so the two buys differ by at most the band's
+        // share of the larger one, plus a unit for each rounding
+        uint256 larger = Math.max(atLiveRate, atActivatedRate);
+        uint256 gap = larger - Math.min(atLiveRate, atActivatedRate);
+        assertLe(gap * BPS, larger * band + BPS, "the buyer's extra rwaFiat exceeds the band's share");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Helpers                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A rate from 1 bp up to the band away from the live rate, rounded toward it so the gate admits it
+    function _printWithin(uint256 band, uint256 seed, bool up) internal view returns (uint256) {
+        uint256 move = Math.mulDiv(anchor, bound(seed, 1, band), BPS);
+        return up ? anchor + move : anchor - move;
+    }
+
+    /// @dev An ssAMM buy of rwaFiat at the rate the gate serves now
+    function _buyFiat(uint256 size) internal returns (uint256 fiatOut) {
+        fundUSDC(address(this), size);
+        IERC20(Addresses.USDC).approve(address(router), size);
+        fiatOut = router.usdcToFiat(id, size, 0, address(this));
+    }
 
     function _assertRoundTripsGainNothing(int256[4] memory movesBps) internal {
         for (uint256 i = 0; i < movesBps.length; i++) {

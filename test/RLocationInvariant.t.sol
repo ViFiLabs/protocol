@@ -299,6 +299,24 @@ contract RLocationInvariantTest is ForkFixture {
         emit log_named_uint("removeDepth landed", handler.ghost_landed(RLocationHandler.removeDepth.selector));
     }
 
+    /// @notice Each of the five bodies lands once from the live currency, so a body that always refuses fails here
+    /// and the campaign never depends on the seed to reach it
+    function test_handler_everyActionLands() public {
+        handler.expansion(10_000e6);
+        handler.contraction(type(uint128).max);
+        handler.mint(5_000e6);
+        handler.addDepth(1_000e6);
+        handler.removeDepth(type(uint128).max);
+        assertEq(handler.ghost_landed(RLocationHandler.expansion.selector), 1, "the expansion landed");
+        assertEq(handler.ghost_landed(RLocationHandler.contraction.selector), 1, "the contraction landed");
+        assertEq(handler.ghost_landed(RLocationHandler.mint.selector), 1, "the mint landed");
+        assertEq(handler.ghost_landed(RLocationHandler.addDepth.selector), 1, "the depth add landed");
+        assertEq(handler.ghost_landed(RLocationHandler.removeDepth.selector), 1, "the depth removal landed");
+        assertFalse(handler.ghost_pStepFailed(), "a body reverted Core__RLocationInvariantViolated");
+        assertFalse(handler.ghost_kFell(), "a swap lowered the reserve product");
+        assertFalse(handler.ghost_sliceOffPrice(), "a slice moved the reserves off the pool's price");
+    }
+
     /// @notice The ledger is the pool's real holding, to the wei, after every call.
     function invariant_xRLedgerIsThePoolsHolding() public view {
         DataTypes.Currency memory c = meta.currency(id);

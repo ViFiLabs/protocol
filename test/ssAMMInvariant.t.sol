@@ -96,6 +96,11 @@ contract ssAMMHandler is Test {
     uint256 public depositsRefused;
     uint256 public unnamedDepositRefusals;
     bytes public firstUnnamedDepositRefusal;
+    /// @dev Withdrawals, terminated-currency claims and sweeps that ran to their last assertion. Their reverts are
+    /// dropped by `fail_on_revert = false`, so a path that always reverts shows only as a count that stays zero
+    uint256 public withdrawsLanded;
+    uint256 public claimsLanded;
+    uint256 public sweepsLanded;
 
     function _check(bool ok, string memory message) internal {
         if (!ok && !ghost_violated) {
@@ -280,6 +285,7 @@ contract ssAMMHandler is Test {
         _assertPerShareClaimNeverFalls(r0Before, r1Before, supplyBefore);
         _assertLedgerTracksCustody();
         _check(hook.totalShares() + hook.totalPending() >= SSAMM_MINIMUM_LIQUIDITY, "the supply never returns to zero");
+        withdrawsLanded++;
     }
 
     /// @notice The terminated-currency claim, driven directly since the hook admits it
@@ -302,6 +308,7 @@ contract ssAMMHandler is Test {
         _assertPerShareClaimNeverFalls(r0Before, r1Before, supplyBefore);
         _assertLedgerTracksCustody();
         _check(hook.totalShares() + hook.totalPending() >= SSAMM_MINIMUM_LIQUIDITY, "the supply never returns to zero");
+        claimsLanded++;
     }
 
     /// @notice Tokens sent straight to the hook, then the sweep. While a Guarantor share is
@@ -335,6 +342,7 @@ contract ssAMMHandler is Test {
         _check(IERC20(address(ft)).balanceOf(address(hook)) == 0, "no FT is left stranded on the hook");
         _check(IERC20(Addresses.CNGN).balanceOf(address(hook)) == 0, "nor rwaFiat");
         _assertLedgerTracksCustody();
+        sweepsLanded++;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -609,6 +617,30 @@ contract ssAMMInvariantTest is ForkFixture {
         assertFalse(handler.ghost_violated(), handler.ghost_violationMessage());
     }
 
+    /// @notice Withdrawal, claim and sweep each run to their last assertion once from the seeded pool, so a path that
+    /// always reverts fails here and the campaign below never depends on the seed to reach them
+    function test_handler_withdrawClaimAndSweepLand() public {
+        handler.withdraw(hook.shares(lp) / 2, 0);
+        handler.claim(0);
+        handler.donateAndSweep(1e18, 1e6);
+        assertEq(handler.withdrawsLanded(), 1, "the withdrawal landed");
+        assertEq(handler.claimsLanded(), 1, "the claim landed");
+        assertEq(handler.sweepsLanded(), 1, "the sweep landed");
+        assertFalse(handler.ghost_violated(), handler.ghost_violationMessage());
+    }
+
+    /// @notice The sweep that follows the last exit takes the whole pool, a branch the campaign reaches only when the
+    /// holders have all left
+    function test_handler_lastExitSweepLands() public {
+        handler.withdraw(hook.shares(lp), 0);
+        handler.donateAndSweep(1e18, 1e6);
+        assertEq(handler.withdrawsLanded(), 1, "the withdrawal landed");
+        assertEq(handler.sweepsLanded(), 1, "the sweep landed");
+        (uint256 r0, uint256 r1) = hook.reserves();
+        assertEq(r0 + r1, 0, "the sweep emptied the pool");
+        assertFalse(handler.ghost_violated(), handler.ghost_violationMessage());
+    }
+
     /// @notice A swap the pool refuses is refused with an error the design names for it, so a campaign cannot pass
     /// with every swap reverting for a reason nobody looked at
     function invariant_noUnnamedSwapRefusal() public view {
@@ -637,6 +669,9 @@ contract ssAMMInvariantTest is ForkFixture {
         emit log_named_uint("swaps refused by name", handler.swapsRefused());
         emit log_named_uint("deposits landed", handler.depositsLanded());
         emit log_named_uint("deposits refused by name", handler.depositsRefused());
+        emit log_named_uint("withdrawals landed", handler.withdrawsLanded());
+        emit log_named_uint("claims landed", handler.claimsLanded());
+        emit log_named_uint("sweeps landed", handler.sweepsLanded());
     }
 
     function _keyFor(address ftToken, address fiatToken, int24 tickSpacing)

@@ -90,8 +90,7 @@ methods {
     function _MetaVifi.deployHubToHeadroom(bytes32, uint256) external => NONDET DELETE;
     function _MetaVifi.convertExcessHeadroom(bytes32) external returns (uint256) => NONDET DELETE;
 
-    // UNSAFE: setOtcPremiumLimit, setOtcFloors and claimFiat leave this joint scene
-    function _MetaVifi.setOtcPremiumLimit(bytes32, uint256) external => NONDET DELETE;
+    // UNSAFE: setOtcFloors and claimFiat leave this joint scene
     function _MetaVifi.setOtcFloors(bytes32, uint256, uint256) external => NONDET DELETE;
     function _MetaVifi.claimFiat(bytes32, uint256) external returns (uint256) => NONDET DELETE;
 }

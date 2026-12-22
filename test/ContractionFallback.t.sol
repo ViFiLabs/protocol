@@ -136,16 +136,25 @@ abstract contract FallbackProbe is ExactInProbe {
         vm.revertToState(snap);
     }
 
-    /// @dev What every exit that clears must satisfy, gamma zero: the payout is the sized amount or the
-    /// sized amount less the units the fallback dropped, the unexercised tokens are parked, the books close
+    /// @dev The fee rate the currencies under test were admitted with, WAD
+    function _gamma() internal view virtual returns (uint256);
+
+    /// @dev What every exit that clears must satisfy: the redeemed amount is the sized amount or the sized amount
+    /// less the units the fallback dropped, the fee is taken on it and rounded up, the unexercised tokens are
+    /// parked, the books close
     function _checkBooks(Outcome memory o, uint256 exitF, uint256 sized) internal {
-        assertLe(o.usdcOut, sized, "the exit never pays above its sizing");
-        uint256 dropped = sized - o.usdcOut;
+        uint256 parked = o.post.zR - o.pre.zR;
+        assertEq(parked % UNIT, 0, "the parked redemption tokens are whole units");
+        uint256 dropped = parked / UNIT;
         assertLe(dropped, 1, "the rounding costs one unit at most");
-        assertEq(o.post.zR - o.pre.zR, dropped * UNIT, "the unexercised tokens park in zR");
+        assertLe(dropped, sized, "the fallback drops no more than the sizing");
+        uint256 redeemed = sized - dropped;
+        uint256 fee = Math.mulDiv(redeemed, _gamma(), 1e18, Math.Rounding.Ceil);
+        assertEq(o.usdcOut, redeemed - fee, "the payout is the redeemed amount net of the fee");
         assertEq(o.pre.xR - o.post.xR, sized * UNIT, "the pool gave the sized amount");
-        assertEq(o.rtSupplyPre - o.rtSupplyPost, o.usdcOut * UNIT, "only the exercised tokens burn");
-        assertEq(o.pre.sU - o.post.sU, o.usdcOut, "the escrow falls by what was paid");
+        assertEq(o.rtSupplyPre - o.rtSupplyPost, redeemed * UNIT, "only the exercised tokens burn");
+        assertEq(o.pre.sU - o.post.sU, redeemed, "the escrow falls by the redeemed amount");
+        assertEq((o.post.qU - o.pre.qU) + (o.post.bU - o.pre.bU), fee, "the fee books to the vault and Guarantors");
         assertEq(o.eventOut, o.usdcOut, "the event carries the paid amount");
         assertEq(o.eventIn, exitF, "the event carries the whole FT in");
         assertEq(o.rtSupplyPost, o.post.xR + o.post.zR, "the redemption supply is the pool plus the parked book");
@@ -207,9 +216,14 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
     uint256 internal constant WHOLE_OUTPUT = 2_000_000e6;
     uint256 internal constant ONE_USDC_RATE = 1e18 + 1; // the lowest rate the gate admits
     uint256 internal constant ONE_USDC_RATE_PREMIUM = 0.05e18;
+    uint256 internal constant SWEEP_GAMMA = 0.002e18; // 20 bps
 
     function setUp() public override(LowRateExitFixture, ForkFixture) {
         LowRateExitFixture.setUp();
+    }
+
+    function _gamma() internal view override returns (uint256) {
+        return exitGamma;
     }
 
     /// @notice The whole output of a 2,000,000 USDC expansion at rate 5 exits in both token orders, each paying
@@ -278,6 +292,30 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
 
     function test_contraction_fallback_clearsEveryRootAboveAUnitAtTheTtdRateWith2MUsdc() public {
         _sweepRate(TTD_RATE, WHOLE_OUTPUT, "TTB");
+    }
+
+    /// @notice The same sweeps at the fee rate of 20 bps: every exit still clears and pays its sizing less the fee
+    /// rounded up on the redeemed amount, and the fee books close.
+    function test_contraction_fallback_clearsEveryRootAboveAUnitAtARateOf5With20BpsFee() public {
+        exitGamma = SWEEP_GAMMA;
+        _sweepRate(5e18, 1_100_000e6, "FGA");
+    }
+
+    function test_contraction_fallback_clearsEveryRootAboveAUnitAtTheTtdRateWith20BpsFee() public {
+        exitGamma = SWEEP_GAMMA;
+        _sweepRate(TTD_RATE, 1_000_000e6, "FGB");
+    }
+
+    function test_contraction_fallback_clearsEveryRootAboveAUnitAtARateOf1With20BpsFee() public {
+        exitGamma = SWEEP_GAMMA;
+        Tally memory t;
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 id = _createInOrder(i == 0 ? "FGC" : "FGD", ONE_USDC_RATE, ONE_USDC_RATE_PREMIUM, i == 0);
+            _sweepHolding(meta, router, id, _hold(id, WHOLE_OUTPUT, 1), t);
+        }
+        assertEq(t.reverts, 0, "no exit reverts");
+        assertGt(t.probes, 0, "the sweep ran");
+        assertEq(t.fallbacks, 0, "and no exit falls back");
     }
 
     /// @dev An exit of nearly the whole holding that sizes a few thousand redemption-token wei above a whole
@@ -416,8 +454,8 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         assertEq(post.rt.totalSupply(), post.xR + post.zR, "the redemption supply is the pool plus the parked book");
     }
 
-    /// @notice Across rate, expansion size, token order and root, an exact-in exit never reverts, pays
-    /// its sizing, and never falls back to a smaller exercise.
+    /// @notice Across rate, fee rate, expansion size, token order and root, an exact-in exit never reverts, pays
+    /// its sizing less the fee, and never falls back to a smaller exercise.
     /// @dev The rate is drawn from four decades (1 to 5, 5 to 50, 50 to 500, 500 to 5,000) so the low rates,
     /// where the rounding bites, are not a thin slice. Each run sweeps the roots one to twelve wei above a unit
     /// at three places in the holding, six random sizes and the whole holding; a run admits a currency on the
@@ -432,13 +470,25 @@ contract ContractionFallbackTest is FallbackProbe, LowRateExitFixture {
         uint256 rateSeed,
         uint256 usdcSeed,
         uint256 sizeSeed,
+        uint256 gammaSeed,
         bool ftIsCurrency0
     ) public {
+        exitGamma = bound(gammaSeed, 0, MAX_GAMMA);
+        uint256 rate = _fuzzRate(decade, rateSeed);
+        _fuzzSweep(rate, bound(usdcSeed, 100_000e6, WHOLE_OUTPUT), sizeSeed, ftIsCurrency0);
+    }
+
+    /// @dev A rate drawn from the decade `decade` (1 to 5, 5 to 50, 50 to 500, 500 to 5,000)
+    function _fuzzRate(uint256 decade, uint256 rateSeed) internal pure returns (uint256) {
         uint256[4] memory base = [uint256(1e18 + 1), 5e18, 50e18, 500e18];
         uint256[4] memory span = [uint256(4e18 - 1), 45e18, 450e18, 4_500e18];
         decade = bound(decade, 0, 3);
-        uint256 rate = base[decade] + bound(rateSeed, 0, span[decade]);
-        uint256 usdcIn = bound(usdcSeed, 100_000e6, WHOLE_OUTPUT);
+        return base[decade] + bound(rateSeed, 0, span[decade]);
+    }
+
+    /// @dev The fuzz's exits on one currency: the roots one to twelve wei above a unit at three places, six sized
+    /// from the seed and the whole holding, none of which may revert or fall back
+    function _fuzzSweep(uint256 rate, uint256 usdcIn, uint256 sizeSeed, bool ftIsCurrency0) internal {
         bytes32 id = _createInOrder("FZF", rate, rate / 20, ftIsCurrency0);
         uint256 held = _hold(id, usdcIn, 1);
         Tally memory t;
