@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.6.0](https://github.com/ViFiLabs/protocol/compare/v0.5.2...v0.6.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** remove terminateAt; every close locks and pays at spot
+
+### Features
+
+* **core:** add terminateAt, a paused close at a bounded lock rate ([056a0b5](https://github.com/ViFiLabs/protocol/commit/056a0b5bebd420810dd1b9b8c12aae6e225cda2d))
+* **core:** add VifiKeeper.terminateAt for the Curator ([3e2f7df](https://github.com/ViFiLabs/protocol/commit/3e2f7df7103c57bbe2cd040d94bdc9eb26771793))
+* **core:** add ViFiLens.terminationBand for the Curator's lock rate ([2b9acbb](https://github.com/ViFiLabs/protocol/commit/2b9acbbfff1f6fc2d2ad026868257a7ba54518dd))
+* **core:** terminateAt, a paused Curator close at a bounded lock rate ([f198900](https://github.com/ViFiLabs/protocol/commit/f1989009aed39a4b8887e48c07ce7cc8cf0b3a66))
+* **vault:** a fundingShortfall view for unpaid struck epochs ([9adfa16](https://github.com/ViFiLabs/protocol/commit/9adfa16dec7887427427d59aab051c041a0b66e3))
+* **vault:** add fundingShortfall, the USDC a priced settlement epoch still waits for ([0adb86c](https://github.com/ViFiLabs/protocol/commit/0adb86c3f3855ddef1ccb4c57be52ed5a10704ad))
+
+
+### Bug Fixes
+
+* **ayc:** let the Curator remove an empty venue whose valuation read fails ([bd9e109](https://github.com/ViFiLabs/protocol/commit/bd9e109fa89c9856d103db7ace2ccb2ee1aaf391))
+* **ayc:** let the Curator remove an empty venue whose valuation read fails ([2ce86ac](https://github.com/ViFiLabs/protocol/commit/2ce86acb539e9295d21d44f02a53b0dd2e973496))
+* **core:** close a lapsed pending-loss record only on a loss past the vault claim ([79a5748](https://github.com/ViFiLabs/protocol/commit/79a5748812245d1cad5c31a7357cc46002b8c21b))
+* **core:** close a lapsed pending-loss record only on a loss past the vault claim ([8493c4d](https://github.com/ViFiLabs/protocol/commit/8493c4d9531d68c2b3b0e5d76fcf0e54efd10da9))
+* **core:** follow the termination signatures in the Certora raise slice ([562fd17](https://github.com/ViFiLabs/protocol/commit/562fd17423f703141a115b102cdc50c3b491a7ba))
+* **core:** hold terminateAt to the band top while a loss past the vault's claim stands ([8c9c023](https://github.com/ViFiLabs/protocol/commit/8c9c02367389e9b8d1c83fd913604e054db2abc0))
+* **core:** keep _lossPastVault within the stack of the coverage build ([1481e9f](https://github.com/ViFiLabs/protocol/commit/1481e9f0ef4c54810febcc376dd19ab137ae1d03))
+* **core:** keep _lossPastVault within the stack of the coverage build ([334ec09](https://github.com/ViFiLabs/protocol/commit/334ec09826521d07f9bc86ea9871a3fba74eb0dc))
+* **core:** make ViFiLens.terminationBand read the refusals terminateAt makes ([c6ffe2c](https://github.com/ViFiLabs/protocol/commit/c6ffe2ced2e5b4056a96b873c44b507cef58cea0))
+* **core:** read the vault claim in realizationShare without the reserved float ([2d38d93](https://github.com/ViFiLabs/protocol/commit/2d38d939157bf0779cae45b29eee9cf5789d504f))
+* **core:** refuse claimFiat and claimRent while a nonempty AYC venue is frozen ([c130a62](https://github.com/ViFiLabs/protocol/commit/c130a622603fa3bafba1805801c77b8924d93625))
+* **core:** refuse claimFiat and claimRent while a nonempty AYC venue is frozen ([fc5fca8](https://github.com/ViFiLabs/protocol/commit/fc5fca8da2c5c7b28873cc0aab1458dd95a8bb2a))
+* **core:** refuse terminateAt while a loss stands or a venue holding value is silent ([22252e4](https://github.com/ViFiLabs/protocol/commit/22252e48b6429f0dd96a0839c9a37e0e132e5ddd))
+* **core:** skip a forced close while the loss past the vault claim is within the rounding allowance ([d3fc4a9](https://github.com/ViFiLabs/protocol/commit/d3fc4a9e99853e63467698d4edca69b25b0ac1b5))
+* drop empty children before replaceChildren on the Issuer page ([fcf6f33](https://github.com/ViFiLabs/protocol/commit/fcf6f3391c3bdc1f0213bdba395e460919e333cb))
+
+
+### Reverts
+
+* **core:** remove terminateAt; every close locks and pays at spot ([e690738](https://github.com/ViFiLabs/protocol/commit/e69073825c50c14ff5b3f76ee06ada0b5da291af))
+
 ## [0.5.2](https://github.com/ViFiLabs/protocol/compare/v0.5.1...v0.5.2) (2026-12-15)
 
 
