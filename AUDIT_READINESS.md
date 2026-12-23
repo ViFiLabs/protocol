@@ -272,8 +272,11 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   `AycLib._neededGas` is unchanged. A write-down with no shortfall leaves the books to the next mark, since it
   moves one venue's watermark and another venue's unmarked loss is not its to book. A mark that raises places only
   the part past the vault claim, so the part inside the claim stays unbooked until the next mark, with no record
-  open for it. For that one mark, `nav()`, `sharePrice()` and `convertToAssets()` read high by the unbooked part,
-  and the vault refuses to price an epoch or take a deposit meanwhile, so nothing is paid on the high reading.
+  open for it. For that one mark, `nav()`, `sharePrice()`, `totalAssets()` and `convertToAssets()` read high by the
+  unbooked part, `previewDeposit()` prices at that high reading, and no event reports that part on its own. The
+  protocol accepts this and changes no code (issue #517): the vault refuses to price an epoch or take a deposit
+  meanwhile, so it pays nothing on the high reading. An integrator that prices vifiUSDC from these views must first
+  check that `vaultLiquidity()` returns `lossMarked` true.
   Anyone can run the next mark through the permissionless `markYield`, and an epoch struck before the loss is
   paid its struck obligation either way (`test/PendingLossWindow.t.sol`,
   `test_record_theLagAfterACloseRefusesPricingAndDepositsUntilAnyoneMarks` and
@@ -487,4 +490,3 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 | Owner ruling | Whether a step cap or a floor on the Guarantors' share limits `setAlphaBps`. Only the Curator delay and the Guardian's cancel limit it today (section 8) | no issue |
 | Bound or acceptance | The pending-loss freeze has no time bound while a venue is silent at a mark inside each window, and no test pins the state (section 8) | no issue |
 | Owner ruling | Whether a pause stops the theta clock. A pause does not slow the run-down today (section 8) | [design docs issue 115](https://github.com/ViFiLabs/protocol_design_docs/issues/115) |
-| Low | The vault views read high, and nothing is emitted, during the one-mark lag after a raise (no funds are lost) | [issue #517](https://github.com/ViFiLabs/protocol/issues/517) |
