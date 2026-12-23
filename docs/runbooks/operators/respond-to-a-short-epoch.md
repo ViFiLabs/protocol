@@ -66,8 +66,8 @@ A termination frees float at once, and the close is final. No automatic or permi
 
 1. The Curator and the Guardian choose a threshold: how much of the obligation may stay unpaid, and for how long, before they terminate. This page names no figure, because none is ruled.
 2. Pick the live currency whose vault take is largest. The take is the vault's fee book (`qU`), the hub (`hU`) and the escrow released above the holders' claim, and it goes to the float. Read the books in Step 2. [A: the currency with the most equity is the best candidate; this is a guide, not a rule.]
-3. The Guardian co-signs with `cosignTermination(bytes32)`. The co-sign is valid for seven days.
-4. The Curator calls `VifiKeeper.declareTermination(bytes32)` within those seven days. The Curator delay does not apply. See [Respond to a shut share gate](respond-to-a-shut-share-gate.md) for the same two calls.
+3. Follow [Close a currency](close-a-currency.md). The Guardian pauses the currency first, and only then co-signs with `cosignTermination(bytes32)`. The co-sign is valid for seven days.
+4. The Curator calls `VifiKeeper.declareTermination(bytes32)` within those seven days, while the pause still stands. The Curator delay does not apply. The Guardian releases the pause after the close.
 5. Call `VifiUSDC.fund()`, then read `fundingShortfall()`.
 
 Escrow behind the holders' vFiat stays with the holders. If vFiat circulates, the take is smaller than the escrow you read.

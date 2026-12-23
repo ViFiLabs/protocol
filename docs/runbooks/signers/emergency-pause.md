@@ -33,6 +33,8 @@ Pause when funds or prices are at risk and every minute counts:
 
 A pause stops every door a user can call, including the ssAMM swap and every exit. A global pause also stops the vault's two role setters, `setFees` and `setEpochTiming`. It stops no other door only a role can call, and not the oracle feed, loss marking, the Curator's write-down of a silent venue or token transfers. Read the table in Step 2 before you choose a scope.
 
+A planned close of a currency also starts with a pause of that currency, before the co-sign. It is not an emergency, so use the full [signing process](how-to-sign.md), and follow [Close a currency](../operators/close-a-currency.md).
+
 If the threat is a Curator action that is scheduled but not yet executed, the Guardian can cancel it instead: see [Cancel a scheduled Curator action](cancel-a-scheduled-action.md).
 
 ## Step 1: Raise the alarm
