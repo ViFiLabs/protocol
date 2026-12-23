@@ -12,7 +12,7 @@ Use this page for every termination that governance makes. A termination locks t
 |---|---|
 | Order | Pause, co-sign, terminate, release. No other order is safe. |
 | Who | Guardian Safe: steps 1, 2 and 4. Curator Safe: step 3. |
-| Never | Co-sign before the pause has landed. Release the pause before the termination has landed. |
+| Never | Announce the termination or co-sign before the pause has landed. Release the pause before the termination has landed. |
 | Delay | None. Neither the Guardian's calls nor `declareTermination` waits for the Curator delay. |
 | What the pause stops | That currency's `expansion`, `contraction`, ssAMM swaps, Guarantor doors, `enforceTermination` and `claimFiat`. Other currencies run on. Holders cannot exit while it lasts, so keep it short. |
 | What the pause does not stop | `cosignTermination`, `declareTermination`, `markYield`, and the vault's doors. |
@@ -30,9 +30,9 @@ The clock does not count paused time. If the pause ends with no termination, the
 ## Steps
 
 1. The Guardian pauses the currency with `pause(false, id, duration)` on `MetaVifi`. For an ssAMM theta breach termination, do this by day 6 of the grace window. Choose a duration long enough to finish step 3. The 7-day rows in [Emergency pause](../signers/emergency-pause.md#step-3-queue-the-pause) work, because step 4 ends the pause early.
-2. Confirm the pause on-chain: `cast call <MetaVifi> "pausedUntilOf(bytes32)(uint256)" <id>` is in the future. Then the Guardian co-signs with `cosignTermination(id)` on `MetaVifi`. Never co-sign first. The co-sign is valid for seven days.
+2. Confirm the pause on-chain: `cast call <MetaVifi> "pausedUntilOf(bytes32)(uint256)" <id>` is in the future. Then tell the community that the currency will be terminated, that trading in it is paused, and that claims open after the termination. Do not announce it earlier: a public plan with no pause invites buys. Then the Guardian co-signs with `cosignTermination(id)` on `MetaVifi`. Never co-sign first. The co-sign is valid for seven days.
 3. The Curator terminates the currency with `declareTermination(id)` on `VifiKeeper`. If this step is late, the Guardian extends the pause before it ends: pause again, and the new duration runs from that moment.
-4. Confirm the termination: the `Terminated` event for the currency. Then the Guardian releases the pause with `pause(false, id, 0)`. Claims through `claimFiat` open then. Never release before step 3 has landed.
+4. Confirm the termination: the `Terminated` event for the currency. Then the Guardian releases the pause with `pause(false, id, 0)`. Claims through `claimFiat` open then. Tell the community that they can claim. Never release before step 3 has landed.
 
 **Confirm:** `currency(bytes32)` shows `terminated` as true, and `pausedUntilOf(bytes32)` is not in the future.
 
