@@ -18,6 +18,18 @@ The OTC desk sells parked fiat tokens through its forward door and buys them bac
 | Forward price | Has no reference floor. It must be at least half the live street price. |
 | Calls held to the cap | While the forward price is posted: `setOtcFloors` and `addDepth` (when it raises the parked fiat). While the reverse price is posted: `pushToHub` and `removeDepth` (when it adds to the hub). `pullFromHub` is never refused. |
 
+## Before the first post on a network
+
+The desk ships off. Do this section once before the first non-zero post, and again when the planned prices, hub, `floorZF` or fee go outside the values that were tested. A post of `(0, 0)` never needs it.
+
+With the desk on, a redeemer with a queued withdrawal can buy from the desk, call `fulfillEpoch` and sell back. The share price rises a little for that epoch, and the LPs who stay pay. This gain was accepted only for the settings that were tested ([section 8 of `AUDIT_READINESS.md`](../../../AUDIT_READINESS.md)): a hub of 25% of the provision, and both prices at 99.2% of the opening street price.
+
+1. Give the protocol engineers the planned `pFwd`, `pRev`, hub, `floorZF`, `gamma` and the expected size of the withdrawal queue.
+2. They run the epoch trade on a fork of the network with those values: buy, `fulfillEpoch`, sell back, over a range of trade sizes. The earlier tests are not in the repository, so they write this test again.
+3. Compare the largest gain with the queue. In the earlier tests it stayed below 5 bps of the queue: 1,775 USDC on a 4,000,000 USDC queue.
+4. If the gain is larger than 5 bps of the queue, leave the desk off and tell the owner.
+5. If it is not, record the values and the result with the Safe transaction, and get the owner's approval before the Allocator signs the first post.
+
 ## Step 1: Check the state
 
 1. Read `isStale(id)` and `isPending(id)` on the OracleGate. Both must be false. A pending print stays pending until someone calls the permissionless `OracleGate.poke`.
