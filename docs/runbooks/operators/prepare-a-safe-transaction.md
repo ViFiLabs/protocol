@@ -138,7 +138,7 @@ The tool rebuilds the transaction from the batch file and the nonce, and prints 
 Post one message per transaction in the signers' channel, in this shape. Signers check every line of it, so leave nothing out.
 
 ```text
-Safe:      Curator, 0xE46519184Cd56Eb280C129b0FEda4A98bf3429F3
+Safe:      Curator, <Safe address>
 Network:   Base Sepolia (84532)
 Nonce:     9
 What:      Step the venue's exposure cap to 250,000 USDC.
@@ -146,7 +146,7 @@ Runbook:   docs/runbooks/… (or script/README.md step 3)
 Delay:     none (or: schedule; execute no earlier than <UTC time>)
 
 Calls:
-  1. MetaVifi 0x2492B9EAeD6297b53B063924f3f79F2632304818
+  1. MetaVifi <address>
      stepAdapterCap(venue 0x…, newCap 250000000000, readGas 0, writeGas 0)
 
 Domain hash:  0x…
@@ -156,7 +156,7 @@ safeTxHash:   0x…
 Built from: <commit or release tag>, simulated OK at block <n>.
 ```
 
-Write amounts in raw units and in words, as above (250,000 USDC is `250000000000` at 6 decimals). A gas cap of 0 leaves that cap as it is. Name each contract the way the deployment record names it.
+Write amounts in raw units and in words, as above (250,000 USDC is `250000000000` at 6 decimals). A gas cap of 0 leaves that cap as it is. Name each contract the way the deployment record names it, and fill in each address from the current deployment at the top of the record on the day you post.
 
 ## Step 6: A delayed Curator action
 

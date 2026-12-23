@@ -2,7 +2,7 @@
 
 **For:** signers on the Owner Safe.
 **You need:** a browser, your hardware wallet, and a request from a proposer, or this page for an urgent revoke.
-**Checked against:** `main` at `9955d46`, Base Sepolia. The Base Sepolia record is from an earlier genesis with no `VifiUSDC`: [Set the vifiUSDC fees](#set-the-vifiusdc-fees) and [Collect the manager fee](#collect-the-manager-fee) apply from the next genesis.
+**Checked against:** `main` at `9955d46`, Base Sepolia.
 
 The Owner appoints and removes the Curator and the Allocator, sets the vifiUSDC fees and collects the manager fee. Each Owner action takes effect with no delay, and the Guardian cannot cancel it. Sign each one with that in mind.
 
@@ -26,9 +26,7 @@ The Owner appoints and removes the Curator and the Allocator, sets the vifiUSDC 
 
 The Owner cannot appoint or remove the Guardian, the Owner or the Admin. A request that asks the Owner Safe to change roles `0`, `3` or `4` is wrong: stop.
 
-| Safe | Base Sepolia | Domain hash on your device |
-|---|---|---|
-| Owner | `0x807c412fe3dD66a21C27424C1AcF33709f9a9397` | `0xc2507cfa714df2db2c255501ed055619d0c57c3cc11a4c690d5431c164ef8d16` |
+The Owner Safe's address and the domain hash your device shows are in the Governance table of the [deployment record](../../../deployments/84532.md#governance).
 
 "Full process" means [How to check and sign a ViFi Safe transaction](how-to-sign.md), with the hashes posted by a proposer.
 
@@ -48,23 +46,23 @@ Appoint a replacement afterwards ([Appoint a Curator or Allocator](#appoint-a-cu
 ### Steps
 
 1. Post in the signers' channel: which role, which Safe, and why.
-2. Open the Owner Safe from your bookmark at <https://app.safe.global>. **Apps → Transaction Builder.** Enter the `VifiGovernance` address from the [deployment record](../../../deployments/84532.md) (Base Sepolia: `0xDe7f8FE400bb7D6A1B853C866acC02b4cfc571B6`).
-3. Turn on **Custom data**, set the value to 0, and paste the calldata:
+2. Open the Owner Safe from your bookmark at <https://app.safe.global>. **Apps → Transaction Builder.** Enter the `VifiGovernance` address from the [deployment record](../../../deployments/84532.md). Use the current deployment at the top of the record, not an older deployment further down.
+3. Turn on **Custom data**, set the value to 0, and build the calldata from the row below. Replace `<address>` with the 40 characters after `0x` of that Safe's address in the [deployment record](../../../deployments/84532.md#governance):
 
-   | Remove | Calldata (Base Sepolia) |
+   | Remove | Calldata |
    |---|---|
-   | Curator Safe `0xE465…29F3` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000001000000000000000000000000e46519184cd56eb280c129b0feda4a98bf3429f3` |
-   | Allocator Safe `0xC31b…C27c` | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000002000000000000000000000000c31bcb72f87c25954a4a855d5c8e62a15535c27c` |
+   | Curator Safe | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000001000000000000000000000000<address>` |
+   | Allocator Safe | `0xb7d2b1620000000000000000000000000000000000000000000000000000000000000002000000000000000000000000<address>` |
 
-   The calldata names the Safe being removed, so it differs on each network. Each row starts with `0xb7d2b162` (`revokeRole`), then the role id, then the Safe's address.
+   The calldata names the Safe being removed, so it differs on each network. Each row starts with `0xb7d2b162` (`revokeRole`), then the role id, then the Safe's address. The finished calldata is 138 characters long, with the `0x`.
 4. **Create batch → Send batch**, after checking the device as below. Post the nonce and the hashes your device showed.
 
 ### Check and sign (fast path)
 
 - [ ] The Safe is the Owner Safe, on the right network, opened from your own bookmark.
 - [ ] One call, to `VifiGovernance`, value 0, no delegatecall.
-- [ ] It decodes as `revokeRole`, with `roleId` 1 (Curator) or 2 (Allocator) and `account` the Safe you agreed to remove.
-- [ ] Your device shows the Owner Safe's domain hash from the table above, and the same message hash as the signer who queued it.
+- [ ] It decodes as `revokeRole`, with `roleId` 1 (Curator) or 2 (Allocator) and `account` the Safe you agreed to remove, with the full address in the deployment record.
+- [ ] Your device shows the Owner Safe's domain hash from the deployment record, and the same message hash as the signer who queued it.
 
 As with the pause, the fast path does not catch a compromised Safe{Wallet} site that shows every signer the same wrong transaction. The decoded-call checks are what cover that.
 

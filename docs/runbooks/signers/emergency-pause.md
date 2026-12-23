@@ -13,7 +13,7 @@ This page is the fast path. Its checks are a shortened form of [How to check and
 | | |
 |---|---|
 | Who decides | The Guardian signers, by signing. Any one of them can propose a pause and queue it; it runs once the Safe's threshold of signers (M of N, shown on the Safe's home screen) have signed. Engineers raise problems with the Guardian signers; they never propose or sign a pause. |
-| Safe | Guardian, `0xf58aC8A8D935dC027C4ea146039B1F6Ac154597F` on Base Sepolia. |
+| Safe | Guardian, at its address in the [deployment record](../../../deployments/84532.md#governance). |
 | Contract and function | `MetaVifi`, `pause(isGlobal, ccy, duration)` |
 | Delay | None. The pause starts in the block that executes it. |
 | Longest pause | `pauseMax()` on `MetaVifi`, per call. The code allows at most 7 days (604,800 seconds), and `config.toml` sets 7 days. A longer call reverts with `Core__PauseDurationExceedsMax`. Read `pauseMax` on the explorer before you use the 7-day calldata. A pause ends by itself. |
@@ -96,7 +96,7 @@ Every pause is one call to `MetaVifi` with no ETH. Copy the calldata from this t
 Every row starts with `0xf3facf42` (the `pause` function) and ends with `093a80` (604,800 seconds). A currency row works only for a currency that is admitted: `pause` reverts for an unknown currency id. A global row must carry an all-zero `ccy`.
 
 1. Open the Guardian Safe from your bookmark at <https://app.safe.global>, on the right network.
-2. **Apps → Transaction Builder.** Enter the `MetaVifi` address from the [deployment record](../../../deployments/84532.md) (Base Sepolia: `0x2492B9EAeD6297b53B063924f3f79F2632304818`).
+2. **Apps → Transaction Builder.** Enter the `MetaVifi` address from the [deployment record](../../../deployments/84532.md). Use the current deployment at the top of the record, not an older deployment further down.
 3. Turn on **Custom data**. Set the value to 0 and paste the calldata for your pause.
 4. **Add transaction → Create batch → Send batch.** As an owner, sending it signs it. Check the device as in Step 4 first.
 5. Post in the channel: which pause, the Safe nonce, and the three hashes your device showed.
@@ -109,7 +109,7 @@ Each signer, including the one who queued it:
 - [ ] The transaction is a single call: no Multisend, no delegatecall, value 0.
 - [ ] The call goes to `MetaVifi`, at the address in the deployment record.
 - [ ] Safe{Wallet} decodes it as `pause` with the arguments you agreed: `isGlobal` true and `ccy` all zeros, or `isGlobal` false and `ccy` the currency's id from the table above; `duration` 604800.
-- [ ] Your device shows the domain hash `0xa055a184557d34d771275c7c6792c07914ad18a8912483bcf998f6a566287625` (Guardian Safe, Base Sepolia). A different domain hash means the wrong Safe or the wrong network.
+- [ ] Your device shows the Guardian Safe's domain hash from the [deployment record](../../../deployments/84532.md#governance). A different domain hash means the wrong Safe or the wrong network.
 - [ ] Your device shows the same message hash as the signer who queued it. Compare it by voice or in the channel.
 
 If a proposer or a technical signer can run `make safe-tx-hash` at once, have them confirm the message hash too. Do not wait for it.

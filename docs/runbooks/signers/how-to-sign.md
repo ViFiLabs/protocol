@@ -18,19 +18,19 @@ Read this page once in full. After that, each time you sign, work down [the chec
 
 ### The Safes
 
-Open a Safe from these addresses, never from a link in a message. Check the network as well as the address: the same address can exist on another network.
+Take each Safe's address from the Governance table at the top of the deployment record for the network ([Base Sepolia](../../../deployments/84532.md#governance)), never from a link in a message. Check the network as well as the address: the same address can exist on another network. A release can move a role to a new Safe, so check your bookmarks against the record after each release.
 
-| Safe | Base Sepolia (`basesep:`) | What it does |
-|---|---|---|
-| Admin | `0x3f515e78C08c2b64aDd3648958e57B575D846FD4` | The role table and the one-time wiring of the core. Appoints the Owner and the Guardian. Acts with no delay. |
-| Owner | `0x807c412fe3dD66a21C27424C1AcF33709f9a9397` | Appoints the Curator and the Allocator. Sets the vifiUSDC fees and collects the manager fee. Acts with no delay. |
-| Curator | `0xE46519184Cd56Eb280C129b0FEda4A98bf3429F3` | Admits currencies, lists, caps and delists yield venues (at most four), sets OTC floors (refused while the forward door is posted if they leave more than 25% of the provision of parked fiat to sell), a currency's theta floor, oracle settings and vault epoch timing, declares a termination. Resets an oracle anchor only after the Guardian has approved the range. |
-| Allocator | `0xC31bcB72f87C25954A4a855d5c8e62A15535C27c` | Moves capital between idle, the hub and the venues. Adds and removes pool depth. Sets the OTC desk's door prices: a price of zero turns a door off. A reverse price below the oracle rate plus the opening premium, less four fees, is refused, and so is a non-zero post while the fee is under 20 bps, the rate is stale or the capacity is over 25% of the provision. Acts with no delay. |
-| Guardian | `0xf58aC8A8D935dC027C4ea146039B1F6Ac154597F` | Pauses the protocol or one currency. Cancels a scheduled Curator or Allocator action. Co-signs a termination, only while that currency is paused ([Terminate a currency](../operators/terminate-a-currency.md)). Approves an oracle anchor reset ([Approve an oracle anchor reset](approve-an-oracle-reset.md)). Acts with no delay. |
+| Safe | What it does |
+|---|---|
+| Admin | The role table and the one-time wiring of the core. Appoints the Owner and the Guardian. Acts with no delay. |
+| Owner | Appoints the Curator and the Allocator. Sets the vifiUSDC fees and collects the manager fee. Acts with no delay. |
+| Curator | Admits currencies, lists, caps and delists yield venues (at most four), sets OTC floors (refused while the forward door is posted if they leave more than 25% of the provision of parked fiat to sell), a currency's theta floor, oracle settings and vault epoch timing, declares a termination. Resets an oracle anchor only after the Guardian has approved the range. |
+| Allocator | Moves capital between idle, the hub and the venues. Adds and removes pool depth. Sets the OTC desk's door prices: a price of zero turns a door off. A reverse price below the oracle rate plus the opening premium, less four fees, is refused, and so is a non-zero post while the fee is under 20 bps, the rate is stale or the capacity is over 25% of the provision. Acts with no delay. |
+| Guardian | Pauses the protocol or one currency. Cancels a scheduled Curator or Allocator action. Co-signs a termination, only while that currency is paused ([Terminate a currency](../operators/terminate-a-currency.md)). Approves an oracle anchor reset ([Approve an oracle anchor reset](approve-an-oracle-reset.md)). Acts with no delay. |
 
 The Safe's home screen shows how many signatures it needs, for example "2/3". Read it there, since the Safe's signers can change it.
 
-The ViFi contracts each Safe calls are listed in the deployment record for the network: [Base Sepolia](../../../deployments/84532.md). Keep it open while you sign. The Base Sepolia record is from an earlier genesis, and its header says so.
+The ViFi contracts each Safe calls are listed in the deployment record for the network: [Base Sepolia](../../../deployments/84532.md). Use the current deployment at the top of the record, not an older deployment further down. Keep it open while you sign.
 
 ## Before you start
 
@@ -47,7 +47,7 @@ The ViFi contracts each Safe calls are listed in the deployment record for the n
 ## Step 1: Open the right Safe
 
 1. Go to <https://app.safe.global>. Type the address yourself or use a bookmark. Do not click a link in a message.
-2. Open the Safe from [the table above](#the-safes). Check the network label and every character of the address.
+2. Open the Safe at its address in the [deployment record](../../../deployments/84532.md#governance). Check the network label and every character of the address.
 3. Connect your hardware wallet. Safe{Wallet} must show you as a signer of this Safe.
 
 ## Step 2: Find the transaction

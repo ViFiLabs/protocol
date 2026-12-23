@@ -18,7 +18,7 @@ A scheduled oracle `resetAnchor` has a second stop: it reverts when it executes 
 | What you cannot cancel | Anything the Admin, the Owner, the Allocator or the Guardian does: those act at once, with nothing scheduled. A Curator's `declareTermination` and its `deployHubToHeadroom` above the Allocator's cap also act at once. For a termination, the Guardian's control is the co-sign: do not co-sign. An action already executed. |
 | Deadline | The action's scheduled time. After that, the Curator Safe can execute it at any moment until the execution window ends. The window is `VifiGovernance.expiration()`: 1 day (86,400 seconds) in `config.toml`, and at most 7 days. After that the action expires. Cancel well before the scheduled time. |
 | Other canceller | The Admin Safe can also cancel any scheduled call. The Curator Safe can cancel its own. |
-| Base Sepolia | The rehearsal uses the mainnet Curator delay, 1 day, once the Owner Safe has set it on the current genesis, so Curator actions there are scheduled and can be cancelled. The earlier genesis in the deployment record had a Curator delay of 0 when last checked (2026-12-07), so nothing is scheduled there. |
+| Base Sepolia | The rehearsal uses the mainnet Curator delay, 1 day, once the Owner Safe has set it on the current genesis, so Curator actions there are scheduled and can be cancelled. A genesis starts with a delay of 0, and nothing is scheduled until the Owner Safe has set it. |
 
 ## When to use
 
@@ -36,7 +36,7 @@ Every scheduled action is announced by a proposer when it is scheduled. Treat on
 
 You need three values from the scheduling: the **caller**, the **target** and the **data**.
 
-1. On the block explorer ([Base Sepolia](https://sepolia.basescan.org)), open `VifiGovernance` at the address in the [deployment record](../../../deployments/84532.md) (Base Sepolia: `0xDe7f8FE400bb7D6A1B853C866acC02b4cfc571B6`), and go to its **Events** or **Logs** tab.
+1. On the block explorer ([Base Sepolia](https://sepolia.basescan.org)), open `VifiGovernance` at the address in the [deployment record](../../../deployments/84532.md) (the current deployment at the top of the record), and go to its **Events** or **Logs** tab.
 2. Find the `OperationScheduled` event for the action. It holds:
    - `operationId`: the action's id,
    - `nonce`: how many times this same call has been scheduled,
@@ -65,7 +65,7 @@ If the deadline is more than a day away, ask a proposer to confirm the hashes wi
 - [ ] The Safe is the Guardian Safe, on the right network, opened from your own bookmark.
 - [ ] Each call goes to `VifiGovernance`, at the address in the deployment record, with value 0. A batch of several cancels goes through MultiSendCallOnly; a single cancel makes no delegatecall.
 - [ ] Each call decodes as `cancel`, and its `caller`, `target` and `data` match an `OperationScheduled` event you have read yourself on the explorer.
-- [ ] Your device shows the Guardian Safe's domain hash, `0xa055a184557d34d771275c7c6792c07914ad18a8912483bcf998f6a566287625` on Base Sepolia, and the same message hash as the signer who queued it.
+- [ ] Your device shows the Guardian Safe's domain hash from the [deployment record](../../../deployments/84532.md#governance), and the same message hash as the signer who queued it.
 
 Then sign. The last signer executes.
 
