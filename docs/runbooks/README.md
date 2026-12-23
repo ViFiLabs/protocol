@@ -8,9 +8,9 @@ Step-by-step procedures for running the ViFi protocol, one page per job. The pag
 
 The lifecycle events these jobs belong to (what happens, in what order and why) are described in the [design docs runbooks](https://github.com/ViFiLabs/protocol_design_docs/tree/main/runbook). Official deployments follow [`script/README.md`](../../script/README.md).
 
-Each page states the commit and network it was checked against. Contract addresses are read from the [deployment record](../../deployments/) for the network, not copied into a runbook. The exception is the addresses a signer types in by hand: the Safe addresses, and the `MetaVifi` or `VifiGovernance` address in the Transaction Builder. A signer page shows the Base Sepolia value next to a link to the record, and the record is the source. The Safe addresses must match the record's Governance table.
+Each page states the commit and network it was checked against. Contract addresses are read from the [deployment record](../../deployments/) for the network, never copied into a runbook, because a release can change them. A page names the contract or the Safe, and the reader takes the address from the current deployment at the top of the record, not from an older deployment further down. The same holds for a value built from an address, such as a Safe's domain hash or calldata that names a Safe. An address that no ViFi release changes, such as Safe's MultiSendCallOnly, may stay on a page.
 
-The pages state what the code on `main` does. The Base Sepolia record is from an earlier genesis (see the note at its top), so the deployed contracts there can differ from `main` until the next genesis.
+The pages state what the code on `main` does. The top of a deployment record names the release that is live, so the deployed contracts can differ from `main` until the next genesis.
 
 ## By role
 
