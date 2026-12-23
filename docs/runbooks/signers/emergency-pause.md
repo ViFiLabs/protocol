@@ -33,7 +33,7 @@ Pause when funds or prices are at risk and every minute counts:
 
 A pause stops every door a user can call, including the ssAMM swap and every exit. A global pause also stops the vault's two role setters, `setFees` and `setEpochTiming`. It stops no other door only a role can call, and not the oracle feed, loss marking, the Curator's write-down of a silent venue or token transfers. Read the table in Step 2 before you choose a scope.
 
-A planned close of a currency also starts with a pause of that currency, before the co-sign. It is not an emergency, so use the full [signing process](how-to-sign.md), and follow [Close a currency](../operators/close-a-currency.md).
+A planned termination of a currency also starts with a pause of that currency, before the co-sign. It is not an emergency, so use the full [signing process](how-to-sign.md), and follow [Terminate a currency](../operators/terminate-a-currency.md).
 
 If the threat is a Curator action that is scheduled but not yet executed, the Guardian can cancel it instead: see [Cancel a scheduled Curator action](cancel-a-scheduled-action.md).
 
@@ -65,7 +65,7 @@ Each column is one choice. Read down it to see what that choice stops. A global 
 | Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator and the Allocator (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setAlphaBps`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
 
-A pause neither stops nor tolls the pending-loss window, unlike the theta clock. While a loss stays pending, the window (`pendingLossWindow()`, 7 days from `pendingLossSince()`) runs on through a pause, and past it the next `markYield` or `realizeForLoss` closes currencies in registry order until the loss is booked, as the table row for marking says.
+A pause neither stops nor tolls the pending-loss window, unlike the theta clock. While a loss stays pending, the window (`pendingLossWindow()`, 7 days from `pendingLossSince()`) runs on through a pause, and past it the next `markYield` or `realizeForLoss` terminates currencies in registry order until the loss is booked, as the table row for marking says.
 
 A pause freezes user exits: a global pause stops vifiUSDC holders from claiming their USDC, and any pause stops the ssAMM exit, the Guarantor doors and `claimFiat` for its scope. Use it when that is safer than letting the money leave. Only a global pause can stop the vault: it has no per-currency setting. A pause lasts at most `pauseMax()`, and the Guardian can pause again when it ends.
 
