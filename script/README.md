@@ -497,7 +497,7 @@ The Curator moves a live currency's theta floor with `setThetaMin`. Theta is the
 invariant at genesis, and the floor is a fraction of that genesis invariant: 10% by default (`theta_min` in the currency
 file), inside the 1% to 50% band in `[termination]`. The change waits the Curator delay and the Guardian can cancel it
 while it waits. The core refuses an unknown or terminated currency and a floor outside the band. A floor above the
-currency's theta now starts a breach when the call lands and shuts the vault's share gate while it stands; a close still
+currency's theta now starts a breach when the call lands and shuts the vault's share gate while it stands; a termination still
 needs a full grace window of net breach. The proposal prints a warning for it:
 
 ```
