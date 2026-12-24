@@ -31,8 +31,8 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Metric | Value |
 |--------|-------|
-| nSLOC | **6,602** in the 38 in-scope files |
-| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` at the commit in section 5, without `src/mocks/`, `src/interfaces/` and `src/utils/`: the scope in section 5. `script/` is out of scope and not counted. nSLOC counts code lines only: no comments, no blank lines. Largest: `MetaVifi` 721, `AycLib` 628, `VifiUSDC` 536. |
+| nSLOC | **6,545** in the 33 in-scope files |
+| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` at the commit in section 5, without `src/mocks/`, `src/interfaces/`, `src/utils/` and the five reference files that section 5 names: the scope in section 5. `script/` is out of scope and not counted. nSLOC counts code lines only: no comments, no blank lines. Largest: `MetaVifi` 721, `AycLib` 628, `VifiUSDC` 536. |
 | Security review timeline | Not set. See section 11. |
 
 nSLOC by directory, largest first.
@@ -40,14 +40,14 @@ nSLOC by directory, largest first.
 | Directory | Files | nSLOC |
 |-----------|------:|------:|
 | `src/lib/` | 11 | 2,892 |
-| `src/` (root) | 6 | 1,524 |
+| `src/` (root) | 5 | 1,514 |
 | `src/hooks/` | 3 | 651 |
 | `src/vault/` | 2 | 612 |
-| `src/oracle/` | 4 | 438 |
+| `src/oracle/` | 3 | 424 |
 | `src/math/` | 5 | 246 |
-| `src/ayc/` | 4 | 203 |
-| `src/tokens/` | 3 | 36 |
-| **Total** | **38** | **6,602** |
+| `src/ayc/` | 3 | 188 |
+| `src/tokens/` | 1 | 18 |
+| **Total** | **33** | **6,545** |
 
 <details>
 <summary>nSLOC by file</summary>
@@ -87,11 +87,6 @@ nSLOC by directory, largest first.
 | `src/math/GenesisMath.sol` | 33 |
 | `src/math/vpAMMMath.sol` | 33 |
 | `src/tokens/SplitLeg.sol` | 18 |
-| `src/ayc/BaseAYCAdapterStorage.sol` | 15 |
-| `src/oracle/OracleZkStorage.sol` | 14 |
-| `src/ViFiLensStorage.sol` | 10 |
-| `src/tokens/FT.sol` | 9 |
-| `src/tokens/RT.sol` | 9 |
 
 </details>
 
@@ -108,12 +103,13 @@ nSLOC by directory, largest first.
 
 **Commit:** `92e74f8f9ccda09d807691583d4495c7745890dd`, the latest `main` on 2026-12-24, proposed for the next audit. The code is not frozen yet.
 
-**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04: [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,617 in 36 files at `ba7913f` to 6,602 in 38 files: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new.
+**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04: [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,564 in 31 files at `ba7913f` to 6,545 in 33 files: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new.
 
 | Path | Scope | Note |
 |------|-------|------|
-| `src/` except `src/mocks/`, `src/interfaces/` and `src/utils/` | IN | 38 files: `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, eleven libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/` |
+| `src/` except `src/mocks/`, `src/interfaces/`, `src/utils/` and the five reference files below | IN | 33 files: `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, eleven libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/SplitLeg.sol`. `OracleGateStorage` (the oracle guard rules), `VifiUSDCStorage` (the epoch timing checks) and `SplitLeg` (the `onlyMetaVifi` gate on `mint` and `burn`) stay in scope. |
 | `src/interfaces/`, `src/utils/` | OUT | Declarations only: function signatures, NatSpec and events in `interfaces/`; errors, structs and enums in `utils/Errors.sol` and `utils/DataTypes.sol`. Auditors read them as reference. |
+| `src/ViFiLensStorage.sol`, `src/ayc/BaseAYCAdapterStorage.sol`, `src/oracle/OracleZkStorage.sol`, `src/tokens/FT.sol`, `src/tokens/RT.sol` | OUT | Reference files: three storage bases that hold state declarations and constructor checks for a zero or missing address, and two plain ERC-20 tokens whose own code only names the `onlyMetaVifi` check. Auditors read them as reference. |
 | `script/`, `src/mocks/`, `test/` | OUT | The team keeps the deploy scripts out of scope by decision (issue #313). PR #304 hardened them, and the Base Sepolia suites rehearse the real deploy library. Mocks are testnet code. |
 | `lib/` | OUT | Vendored: v4-core, v4-periphery, OpenZeppelin, uniswap-hooks, spark-psm, erc20-helpers. `reclaim-contracts` is a 7-file copy committed here. `openzeppelin-contracts-upgradeable` stays for planned hook upgradeability. No file imports it today. |
 
