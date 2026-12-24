@@ -101,7 +101,7 @@ nSLOC by directory, largest first.
 
 ## 5. Security Review Scope
 
-**Commit:** `92e74f8f9ccda09d807691583d4495c7745890dd`, the latest `main` on 2026-12-24, proposed for the next audit. The code is not frozen yet.
+**Commit:** release tag `v0.6.0`, commit `92e74f8f9ccda09d807691583d4495c7745890dd` (2026-12-24), proposed for the next audit. The code is not frozen yet.
 
 **Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04: [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,564 in 31 files at `ba7913f` to 6,545 in 33 files: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new.
 
