@@ -31,7 +31,7 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Metric | Value |
 |--------|-------|
-| nSLOC | **6,599** in the 38 in-scope files |
+| nSLOC | **6,602** in the 38 in-scope files |
 | Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` at the commit in section 5, without `src/mocks/`, `src/interfaces/` and `src/utils/`: the scope in section 5. `script/` is out of scope and not counted. nSLOC counts code lines only: no comments, no blank lines. Largest: `MetaVifi` 721, `AycLib` 628, `VifiUSDC` 536. |
 | Security review timeline | Not set. See section 11. |
 
@@ -39,7 +39,7 @@ nSLOC by directory, largest first.
 
 | Directory | Files | nSLOC |
 |-----------|------:|------:|
-| `src/lib/` | 11 | 2,889 |
+| `src/lib/` | 11 | 2,892 |
 | `src/` (root) | 6 | 1,524 |
 | `src/hooks/` | 3 | 651 |
 | `src/vault/` | 2 | 612 |
@@ -47,7 +47,7 @@ nSLOC by directory, largest first.
 | `src/math/` | 5 | 246 |
 | `src/ayc/` | 4 | 203 |
 | `src/tokens/` | 3 | 36 |
-| **Total** | **38** | **6,599** |
+| **Total** | **38** | **6,602** |
 
 <details>
 <summary>nSLOC by file</summary>
@@ -59,7 +59,7 @@ nSLOC by directory, largest first.
 | `src/vault/VifiUSDC.sol` | 536 |
 | `src/lib/OtcLib.sol` | 535 |
 | `src/hooks/ssAMMHook.sol` | 420 |
-| `src/lib/TerminationLib.sol` | 329 |
+| `src/lib/TerminationLib.sol` | 332 |
 | `src/lib/ReclaimProofUtils.sol` | 321 |
 | `src/lib/WaterfallLib.sol` | 319 |
 | `src/VifiKeeper.sol` | 276 |
@@ -106,9 +106,9 @@ nSLOC by directory, largest first.
 
 ## 5. Security Review Scope
 
-**Commit:** `c0d3d3d6578a7f30cf3d988445372a67e61033c0`, the latest `main` on 2026-12-17, proposed for the next audit. The code is not frozen yet.
+**Commit:** `92e74f8f9ccda09d807691583d4495c7745890dd`, the latest `main` on 2026-12-24, proposed for the next audit. The code is not frozen yet.
 
-**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04: [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,617 in 36 files at `ba7913f` to 6,599 in 38 files: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new.
+**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04: [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,617 in 36 files at `ba7913f` to 6,602 in 38 files: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new.
 
 | Path | Scope | Note |
 |------|-------|------|
