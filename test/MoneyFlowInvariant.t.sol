@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MoneyFlowFixture, CURRENCY_COUNT, GENESIS_CAP, GenesisKit, genesisName} from "test/utils/MoneyFlowFixture.sol";
 import {BackingBound} from "test/BackingBound.sol";
@@ -429,6 +430,8 @@ contract MoneyFlowHandler is Test {
                 || s == Errors.Core__RemovalExceedsResidual.selector || s == Errors.Core__ParkedFiatShortfall.selector;
         }
         if (action == this.claimRent.selector) {
+            // Rent waits while a loss past the vault's claim is still to be booked
+            if (s == Errors.Core__RentWaitsForWriteDown.selector) return dirty || shortfallLevel != 0;
             return s == Errors.Core__VenueCannotPay.selector || s == Errors.Core__FrictionExceedsFloat.selector;
         }
         return false;
@@ -458,11 +461,28 @@ contract MoneyFlowHandler is Test {
     /// @dev The error a hook raised, out of the PoolManager's wrapper around it
     function _unwrapped(bytes memory reason) internal pure returns (bytes memory inner) {
         if (reason.length < 4 || bytes4(reason) != CustomRevert.WrappedError.selector) return reason;
-        bytes memory body = new bytes(reason.length - 4);
-        for (uint256 i = 0; i < body.length; i++) {
-            body[i] = reason[i + 4];
+        (,, inner,) = abi.decode(_errorArgs(reason), (address, bytes4, bytes, bytes));
+    }
+
+    /// @dev An error's arguments, without its selector
+    function _errorArgs(bytes memory reason) internal pure returns (bytes memory args) {
+        args = new bytes(reason.length - 4);
+        for (uint256 i = 0; i < args.length; i++) {
+            args[i] = reason[i + 4];
         }
-        (,, inner,) = abi.decode(body, (address, bytes4, bytes, bytes));
+    }
+
+    /// @dev Whether an exact-out sale asked the PoolManager for more fiat than it holds. The router pays an exact-out
+    /// input after the swap, and the VARQ hook takes that input during it, so the take can draw only on the fiat the
+    /// PoolManager already has. Paying first lifts the limit
+    function _isUnpaidSaleShort(IERC20 ft, bytes memory reason) internal view returns (bool) {
+        bytes memory taken = _unwrapped(reason);
+        if (taken.length < 4 || bytes4(taken) != CustomRevert.WrappedError.selector) return false;
+        (address token,, bytes memory inner,) = abi.decode(_errorArgs(taken), (address, bytes4, bytes, bytes));
+        if (token != address(ft) || inner.length < 4) return false;
+        if (bytes4(inner) != IERC20Errors.ERC20InsufficientBalance.selector) return false;
+        (address payer,, uint256 needed) = abi.decode(_errorArgs(inner), (address, uint256, uint256));
+        return payer == Addresses.POOL_MANAGER && needed > ft.balanceOf(Addresses.POOL_MANAGER);
     }
 
     function _refusal(bytes4 action, bytes memory reason, uint256 size) internal {
@@ -786,7 +806,8 @@ contract MoneyFlowHandler is Test {
                 landed[this.contraction.selector]++;
                 ok = true;
             } catch (bytes memory reason) {
-                _refusal(this.contraction.selector, reason);
+                if (_isUnpaidSaleShort(c0.ft, reason)) refused[this.contraction.selector]++;
+                else _refusal(this.contraction.selector, reason);
             }
         } else {
             try i_router.contraction(id, fiat, address(i_router)) {
@@ -2854,6 +2875,99 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
 
         assertEq(handler.handlerReverts(), 1, "the refusal counts as a revert");
         assertEq(bytes4(handler.firstRevertData()), Errors.Vault__ProtocolPaused.selector, "refused by the pause");
+    }
+
+    /// @dev Rent is refused by name while a loss past the vault's claim waits for a mark, and paid once it is booked
+    function test_claimRent_refusedWhileALossIsUnbookedIsDesigned() public {
+        // The shrunk sequence of the nightly run that found the refusal
+        handler.loseAndMark(153267);
+        handler.gainAndMark(7462971589118927544373182508738333252000047747606317840340286480276107822206);
+        handler.expansion(20368, 24460000, false);
+        handler.warp(31354931755624933654031447922210259146857421806447843296373930569683382247534);
+        handler.gainAndMark(12e18);
+        handler.loseOnly(1234567891);
+        handler.warp(1254586408320235902768243191927235682949174941241143);
+        handler.deposit(115730000, 8230);
+        handler.bigLossAndMark(8e15);
+        handler.loseOnly(115e6);
+        assertTrue(handler.dirty(), "the last loss is not booked");
+
+        handler.claimRent(585255456898487325112748164, 11886);
+        assertEq(handler.refused(MoneyFlowHandler.claimRent.selector), 1, "the rent is refused by name");
+        assertEq(handler.handlerReverts(), 0, "and that is no failure");
+
+        handler.mark();
+        uint256 landed = handler.landed(MoneyFlowHandler.claimRent.selector);
+        handler.claimRent(585255456898487325112748164, 11886);
+        assertEq(handler.landed(MoneyFlowHandler.claimRent.selector), landed + 1, "the rent is paid after the mark");
+        this.invariant_noHandlerCallReverts();
+    }
+
+    /// @dev The same refusal with every loss booked is no designed one
+    function test_mutant_noHandlerCallReverts_aRentRefusalWithNoLoss() public {
+        assertFalse(handler.dirty(), "no loss waits");
+        assertEq(handler.shortfallLevel(), 0, "and none is left over");
+        vm.mockCallRevert(
+            address(meta),
+            abi.encodeWithSelector(meta.claimRent.selector),
+            abi.encodeWithSelector(Errors.Core__RentWaitsForWriteDown.selector, 1)
+        );
+        handler.claimRent(0, 0);
+
+        assertEq(handler.handlerReverts(), 1, "the refusal counts as a revert");
+        assertEq(bytes4(handler.firstRevertData()), Errors.Core__RentWaitsForWriteDown.selector, "refused for a loss");
+    }
+
+    /// @dev An exact-out sale paid after the swap is refused when it needs more fiat than the PoolManager holds, and
+    /// the same fiat paid before the swap sells
+    function test_contraction_anUnpaidSaleOverThePoolManagersFiatIsDesigned() public {
+        // The shrunk sequence that found the refusal, under the nightly run's seed
+        handler.fulfillEpoch();
+        handler.post(400_000e6, 101001153, 25_000e6);
+        handler.warp(2);
+        handler.loseAndMark(277438461);
+        handler.bigLossAndMark(44057029748109242508640113399835509992438273479805905368023556109541528567808);
+        handler.warp(4);
+        handler.mark();
+        handler.deposit(15701341902, 50855955893699930462705823142181335593266659023211493080774442790110000840711);
+        handler.genesis(51777566130785704470316);
+        handler.expansion(102042298241827086910355127273957765812517829662845091536639, 50862339, false);
+
+        uint256 which = 92744214432802318229498480179383739341354913439479281337825437731158657865090;
+        handler.contraction(1426221557, which, true);
+        assertEq(handler.refused(MoneyFlowHandler.contraction.selector), 1, "the sale is refused by name");
+        assertEq(handler.handlerReverts(), 0, "and that is no failure");
+
+        bytes32[] memory all = handler.idList();
+        // The handler trades the first live currency from the one drawn
+        while (meta.currency(all[which % all.length]).terminated) which++;
+        bytes32 id = all[which % all.length];
+        IERC20 ft = IERC20(address(meta.currency(id).ft));
+        uint256 sale = ft.balanceOf(Addresses.POOL_MANAGER) + 1;
+        assertGe(ft.balanceOf(address(router)), sale, "the router holds more fiat than the PoolManager");
+        assertGt(router.contraction(id, sale, address(router)), 0, "the sale lands when it is paid first");
+        this.invariant_noHandlerCallReverts();
+    }
+
+    /// @dev The same error for an amount the PoolManager does hold is no designed refusal
+    function test_mutant_noHandlerCallReverts_aShortSaleThePoolManagerCanPay() public {
+        handler.expansion(20_000e6, 0, false);
+        IERC20 ft = IERC20(address(meta.currency(ids[0]).ft));
+        uint256 held = ft.balanceOf(Addresses.POOL_MANAGER);
+        bytes memory short_ =
+            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, Addresses.POOL_MANAGER, held, held);
+        bytes memory taken = abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector, address(ft), IERC20.transfer.selector, short_, bytes("")
+        );
+        vm.mockCallRevert(
+            address(router),
+            abi.encodeWithSelector(TestSwapper.contract_.selector),
+            abi.encodeWithSelector(CustomRevert.WrappedError.selector, address(1), bytes4(0), taken, bytes(""))
+        );
+        handler.contraction(100, 0, true);
+
+        assertEq(handler.refused(MoneyFlowHandler.contraction.selector), 0, "it is not excused");
+        assertEq(handler.handlerReverts(), 1, "the refusal counts as a revert");
     }
 
     /// @dev A pause that moved a book is caught: the handler reads the books before and after
