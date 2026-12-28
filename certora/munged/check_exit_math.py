@@ -82,7 +82,7 @@ def check(src_text, copy_text, mutant_text, pin=True):
 
 def main():
     src_text, copy_text = SRC.read_text(), COPY.read_text()
-    if MUTATIONS.is_dir():
+    if MUTANT.is_file():
         mutant_text = MUTANT.read_text()
     else:
         mutant_text = None
