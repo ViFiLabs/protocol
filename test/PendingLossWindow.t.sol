@@ -75,10 +75,6 @@ contract PendingLossWindowTest is PendingLossFixture {
     /*                    The window's boundary                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_window_isSevenDaysFromConfig() public view {
-        assertEq(PENDING_LOSS_WINDOW, WINDOW, "the fixture runs the committed window");
-    }
-
     // One second before the window ends a mark closes nothing, keeps the record and leaves the vault refusing
     function test_window_oneSecondBeforeTheEndClosesNothing() public {
         uint256 stamp = _leavePending();

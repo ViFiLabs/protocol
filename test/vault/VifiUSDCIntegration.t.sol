@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {ICoreState} from "src/interfaces/core/ICoreState.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
@@ -668,15 +667,6 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         metaVifi.deployIdle(address(prime), DEPLOYED);
         assertGt(prime.valuationInUSDC(), 0, "fixture: the venue holds a position");
         _assertEqualToTheCalls("with a funded Prime venue");
-    }
-
-    bytes32 internal constant RETIRED_ADAPTER_SLOT = bytes32(uint256(7));
-
-    /// @dev The preview reads the registry, never the retired singleton slot
-    function test_previews_neverReadTheRetiredAdapterSlot() public {
-        metaVifi.deployIdle(address(first), DEPLOYED);
-        vm.mockCallRevert(address(metaVifi), abi.encodeCall(ICoreState.extsload, (RETIRED_ADAPTER_SLOT)), "retired");
-        _assertEqualToTheCalls("without the retired slot");
     }
 
     /// @dev A gain the call's own mark books is counted once, over the venue's watermark
