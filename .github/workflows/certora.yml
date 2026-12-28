@@ -1,6 +1,6 @@
 # Certora formal verification suite (certora/, from the Cyfrin engagement).
 #
-# patched-copies: every PR, and every push to main, that touches src/ or certora/. Three source files are verified through patched copies
+# patched-copies: every PR, and every push to main, that touches src/ or certora/. Some source files are verified through patched copies
 #   in certora/munged/; each check script fails when its source moved, so a stale copy is caught at review time.
 #   No prover run, no key, no prover minutes.
 # prover: manual only (Actions > certora > Run workflow). Submits the chosen configurations to Certora's cloud with
@@ -59,9 +59,9 @@ jobs:
 
       - name: Check the patched copies against src/
         run: |
-          for s in check_exit_math.py check_oracle_zk.py check_otc_lib.py; do
+          for s in certora/munged/check_*.py; do
             echo "== $s"
-            python -I "certora/munged/$s"
+            python -I "$s"
           done
 
   prover:
@@ -95,8 +95,8 @@ jobs:
 
       - name: Check the patched copies against src/
         run: |
-          for s in check_exit_math.py check_oracle_zk.py check_otc_lib.py; do
-            python -I "certora/munged/$s"
+          for s in certora/munged/check_*.py; do
+            python -I "$s"
           done
 
       - name: Run the configurations
