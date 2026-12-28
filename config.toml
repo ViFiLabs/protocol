@@ -172,6 +172,14 @@ guardian  = "0x0000000000000000000000000000000000000000"
 # month. Config may only tighten that range. No role can change the value after
 # deployment. A missing key fails the deploy script's read, and zero is refused
 # by name.
+# The timelock in front of every core upgrade: the Owner Safe queues, the Guardian Safe runs. Delay in seconds.
+# The mainnet deploy refuses anything under 7 days. Base Sepolia is short so an upgrade can be rehearsed.
+[upgrade.84532]
+delay = "3600"
+
+[upgrade.8453]
+delay = "604800"
+
 [governance.windows]
 admission_execution = 86400
 pause_max           = 604800

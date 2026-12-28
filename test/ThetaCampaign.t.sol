@@ -22,6 +22,9 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice Drives one currency's ssAMM and theta clock through swaps, deposits, withdrawals, floor changes, time and
 /// the rule door, in any order, and keeps the time theta spent under the floor. A close may only fall due after a

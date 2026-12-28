@@ -4,6 +4,8 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -114,6 +116,8 @@ library Deploy {
         uint256 maxGamma;
         TerminationBounds termination;
         DataTypes.RampParams ramp;
+        // The upgrade timelock's minimum delay, in seconds.
+        uint256 upgradeDelay;
         uint64 cooldown;
         uint64 epochLength;
         uint16 entryBps;
@@ -125,7 +129,8 @@ library Deploy {
     /// @notice What `genesis` deployed and bound.
     struct Genesis {
         VifiGovernance governance;
-        MetaVifi metaVifi;
+        MetaVifi metaVifi; // the proxy
+        TimelockController upgradeTimelock;
         address door;
         ViFiFactory factory;
         VifiKeeper keeper;
@@ -171,6 +176,9 @@ library Deploy {
     /// moves every mined address, and one honest search in `vpAMMHook.t.sol` then needed about
     /// eleven times the expected cost.
     uint256 internal constant HOOK_MINE_LIMIT = 655_360;
+
+    /// @dev The shortest upgrade timelock delay a mainnet deploy accepts.
+    uint256 internal constant MIN_MAINNET_UPGRADE_DELAY = 7 days;
 
     /// @dev One USDC, 6 dp. A venue whose share unit is worth at most one raw USDC mints at least this
     /// many share units for it.
@@ -489,6 +497,12 @@ library Deploy {
     /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
     /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
     /// (`Core__PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
+    function resolveUpgradeDelay(string memory toml, uint256 chainId) internal pure returns (uint256 delay) {
+        delay = _tolerantUint(toml, string.concat(".upgrade.", StdConstants.VM.toString(chainId), ".delay"));
+        // A mainnet upgrade always leaves at least a week between the queue and the run.
+        require(chainId != Addresses.BASE || delay >= MIN_MAINNET_UPGRADE_DELAY, "upgradeDelay");
+    }
+
     function resolvePauseMax(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".governance.windows.pause_max");
     }
@@ -1031,8 +1045,18 @@ library Deploy {
     function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
         checkDeployerIsNotHolder(p.appointment, deployer);
         g.governance = governance(soloAppointment(deployer), p.delays, p.executionWindow);
+        // The timelock takes the configured holders, never the deploy key.
+        g.upgradeTimelock = upgradeTimelock(p.upgradeDelay, p.appointment.owner, p.appointment.guardian, deployer);
         g.metaVifi = metaVifi(
-            p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination, p.ramp
+            p.rrMax,
+            p.usdc,
+            address(g.governance),
+            p.pauseMax,
+            p.defendWindow,
+            p.defendCapBps,
+            p.termination,
+            p.ramp,
+            address(g.upgradeTimelock)
         );
         address pm = address(g.metaVifi.poolManager());
         (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
@@ -1050,6 +1074,28 @@ library Deploy {
         bindVault(g.metaVifi, g.vault);
         bindVaultGovernance(g.governance, g.vault);
         sweepRoles(g.governance, p.appointment, p.delays, deployer);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Upgrade authority                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The timelock that alone may upgrade the core or lock its upgrades.
+    /// @dev `proposer` queues an upgrade and may cancel it, `executor` runs it after `delay` and may also
+    /// cancel it. `deployer` holds the timelock's admin only long enough to grant that second cancel right,
+    /// then renounces it, which leaves the timelock as its own admin. A change of delay or of roles is
+    /// therefore itself a delayed call.
+    function upgradeTimelock(uint256 delay, address proposer, address executor, address deployer)
+        internal
+        returns (TimelockController timelock)
+    {
+        address[] memory proposers = new address[](1);
+        proposers[0] = proposer;
+        address[] memory executors = new address[](1);
+        executors[0] = executor;
+        timelock = new TimelockController(delay, proposers, executors, deployer);
+        timelock.grantRole(timelock.CANCELLER_ROLE(), executor);
+        timelock.renounceRole(timelock.DEFAULT_ADMIN_ROLE(), deployer);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1082,10 +1128,11 @@ library Deploy {
         uint256 defendWindow,
         uint256 defendCapBps,
         TerminationBounds memory termination,
-        DataTypes.RampParams memory ramp
+        DataTypes.RampParams memory ramp,
+        address upgrader
     ) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
-        return new MetaVifi(
+        MetaVifi implementation = new MetaVifi(
             usdc,
             network.poolManager,
             rrMax,
@@ -1101,8 +1148,10 @@ library Deploy {
                 graceWindowCeiling: termination.graceWindowCeiling,
                 pendingLossWindow: termination.pendingLossWindow
             }),
-            ramp
+            upgrader
         );
+        // initialize runs inside the proxy's constructor, so no one can call it first.
+        return MetaVifi(address(new ERC1967Proxy(address(implementation), abi.encodeCall(MetaVifi.initialize, (ramp)))));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

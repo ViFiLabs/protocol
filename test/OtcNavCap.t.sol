@@ -18,6 +18,10 @@ import {OtcLib} from "src/lib/OtcLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The desk's cap on its standing effect on nav(), on the Base fork. The test side recomputes the effect
 /// from the two stored numbers with its own reading of the pool, so the library is checked against a second

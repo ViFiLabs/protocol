@@ -122,6 +122,13 @@ uint256 constant AYC_RETRY_WRITES = 1;
 library AycLib {
     using SafeERC20 for IERC20;
 
+    /// @notice The compiled bounds on the AYC exposure ramp, which config may only tighten: shares of AUM in
+    /// bps, and the shortest window between two raises
+    uint256 internal constant RAMP_INITIAL_MAX_BPS = 500;
+    uint256 internal constant RAMP_STEP_MAX_BPS = 500;
+    uint256 internal constant RAMP_CEILING_MAX_BPS = 4_000;
+    uint256 internal constant RAMP_WINDOW_MIN = 1 days;
+
     /// @dev The most capped gas of each path that reads every venue, the sum of the read caps they are made of, and
     /// the venue count
     struct GasTotals {
@@ -159,6 +166,20 @@ library AycLib {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     External functions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev MetaVifi.initialize's body: writes the venue cap ramp, refusing any value outside the compiled bounds
+    function initRamp(DataTypes.AycRegistry storage ayc, DataTypes.RampParams memory _ramp) external {
+        // Config may only tighten the compiled ramp. Zero is what a missing key parses to: a zero
+        // window would let every step raise again at once, and a zero bps value freezes the ramp.
+        if (
+            _ramp.initialBps == 0 || _ramp.initialBps > RAMP_INITIAL_MAX_BPS || _ramp.stepBps == 0
+                || _ramp.stepBps > RAMP_STEP_MAX_BPS || _ramp.ceilingBps < _ramp.initialBps
+                || _ramp.ceilingBps > RAMP_CEILING_MAX_BPS || _ramp.window < RAMP_WINDOW_MIN
+        ) {
+            revert Errors.AYC__RampOutOfRange(_ramp.initialBps, _ramp.stepBps, _ramp.ceilingBps, _ramp.window);
+        }
+        ayc.ramp = _ramp;
+    }
 
     /// @dev The first listing in the core's life skips the initial bound, once, and a relisting
     /// does not restore that exemption. The venue's gas caps must lie in the compiled range, the registry holds at

@@ -13,6 +13,9 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The best repeated loop a trader found against the desk at launch size, replayed: with the reverse
 /// price at the old operating rule (98% of the launch street price) it earns, and with the setter's reference floor

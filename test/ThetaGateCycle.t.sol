@@ -13,6 +13,9 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice Pins an accepted state, now reachable by a Guarantor and by nobody else: a Guarantor cycling one thin
 /// currency's theta, withdrawing most of the book and putting it back, keeps the vault's gate shut with no

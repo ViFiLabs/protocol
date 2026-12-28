@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -195,16 +196,23 @@ contract AYCDelistBlockedVenueDelayedTest is AYCDelistBlockedVenueTest {
             VifiGovernance.Delays({curator: CURATOR_DELAY, grant: CURATOR_DELAY}),
             1 days
         );
-        metaVifi = new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            RR_MAX,
-            address(governance),
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams(),
-            _rampParams()
+        metaVifi = MetaVifi(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifi(
+                        Addresses.USDC,
+                        Addresses.POOL_MANAGER,
+                        RR_MAX,
+                        address(governance),
+                        PAUSE_MAX,
+                        DEFEND_WINDOW,
+                        DEFEND_CAP_BPS,
+                        _terminationParams(),
+                        address(this)
+                    )
+                ),
+                _rampParams()
+            )
         );
         governance.bindMetaVifi(address(metaVifi));
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -15,6 +16,11 @@ import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Vm} from "@forge-std/Vm.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
+using CoreStateLib for MetaVifiOtcProbe;
 
 /// @notice The OTC desk prices at the core's own street and mint prices: the Cyfrin #3, #6, #7 and #9
 /// reproductions, the door and clearing rules, the reverse mark's decay, the setter's bounds and the
@@ -767,7 +773,11 @@ contract OtcPricingTest is OtcDeskFixture {
         SupplyStub ft = new SupplyStub(2_000e18);
         SupplyStub rt = new SupplyStub(1e18);
         VifiGovernance g = _deployGovernance(address(this));
-        MetaVifiOtcProbe probe = new MetaVifiOtcProbe(Addresses.USDC, pm, address(g), _terminationParams());
+        MetaVifiOtcProbe probe = MetaVifiOtcProbe(
+            CoreProxy.wrap(
+                address(new MetaVifiOtcProbe(Addresses.USDC, pm, address(g), _terminationParams())), _rampParams()
+            )
+        );
         g.bindMetaVifi(address(probe));
         bytes32 pid = keccak256("PROBE");
         probe.seedCurrency(pid, address(ft), address(rt), false, GAMMA_20BPS, address(priceHook));

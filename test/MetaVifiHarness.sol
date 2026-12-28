@@ -26,17 +26,9 @@ contract MetaVifiHarness is MetaVifi {
         uint256 defendCapBps_,
         TerminationParams memory _termination
     )
-        // The committed ramp is fixed here: a ninth argument puts `test/Mint.t.sol` over the Yul stack limit.
+        // The upgrader is the deployer: a ninth argument puts `test/Mint.t.sol` over the Yul stack limit.
         MetaVifi(
-            usdc_,
-            poolManager_,
-            rrMax_,
-            governance_,
-            pauseMax_,
-            defendWindow_,
-            defendCapBps_,
-            _termination,
-            DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
+            usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, _termination, msg.sender
         )
     {}
 

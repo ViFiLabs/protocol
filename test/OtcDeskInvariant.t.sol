@@ -24,6 +24,9 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice One actor, two cores. Every action runs on both: the desk-on core, where the Allocator posts door
 /// prices and the Curator posts the forward floor, and a desk-off core in the same state. The ghosts keep the

@@ -30,6 +30,11 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
+using CoreStateLib for MetaVifiHarness;
 
 /// @notice Drives the five R-moving bodies against one live currency in whatever order the
 /// invariant engine picks: `expansion`, `contraction`, the bare mint into the parked books,

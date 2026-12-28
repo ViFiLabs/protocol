@@ -6,6 +6,8 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -25,6 +27,8 @@ import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {ICoreState} from "src/interfaces/core/ICoreState.sol";
+import {ICoreUpgrade} from "src/interfaces/core/ICoreUpgrade.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
@@ -90,7 +94,9 @@ uint256 constant PULL_ROUNDINGS_PER_CURRENCY = 2;
 /// @notice The ViFi core ledger: mints each currency's fiat and redemption tokens against an oracle rate,
 /// holds the escrow that backs them and the vault's float, and custodies the core's pool positions
 /// @dev Minting runs through expansion and addDepth (MintLib) and burning through contraction (CoreLib.burn)
-contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
+/// @dev Runs behind an ERC-1967 proxy. Immutables live in the implementation's code, and state in the proxy's
+/// storage, whose layout is append-only
+contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpgradeable {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -168,15 +174,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// grace window, expressed as the divisor of the window
     uint256 internal constant PENDING_GRACE_DIVISOR = 2;
 
-    /// @notice The compiled bounds on the AYC exposure ramp, which config may only tighten: shares of AUM in
-    /// bps, and the shortest window between two raises
-    uint256 internal constant RAMP_INITIAL_MAX_BPS = 500;
-    uint256 internal constant RAMP_STEP_MAX_BPS = 500;
-    uint256 internal constant RAMP_CEILING_MAX_BPS = 4_000;
-    uint256 internal constant RAMP_WINDOW_MIN = 1 days;
+    /// @dev The reserve ratio above which convertExcessHeadroom moves headroom back to the hub, WAD
+    uint256 internal immutable i_rrMax;
 
-    /// @inheritdoc IAirlock
-    uint256 public immutable rrMax;
+    /// @dev The only address that may upgrade the core or lock upgrades: the upgrade timelock
+    address internal immutable i_upgrader;
 
     /// @inheritdoc ICustodian
     uint256 public aU; // the float, USDC 6 dp
@@ -200,8 +202,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IBindings
     address public factory;
 
-    /// @inheritdoc IBindings
-    BaseAYCAdapter public adapter;
+    // Unused. It holds slot 7 of the layout.
+    //slither-disable-next-line unused-state , keeps the slots after it in place
+    BaseAYCAdapter internal adapter;
 
     /// @inheritdoc IRealizer
     /// @dev Deposits, withdrawals and write-downs move it too, so a mark never books principal as gain
@@ -217,11 +220,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev Key zero holds a copy of the global deadline, which the theta clock reads; pause writes both
     mapping(bytes32 => uint256) public pausedUntilOf;
 
-    /// @inheritdoc ITerminator
-    mapping(bytes32 => uint256) public cosignedAtOf;
+    mapping(bytes32 => uint256) internal cosignedAtOf;
 
-    /// @inheritdoc IAirlock
-    mapping(bytes32 => uint256) public defendSpentOf;
+    mapping(bytes32 => uint256) internal defendSpentOf;
 
     /// @notice When id's current defend window opened; the spend count resets on the first spend after it ends
     mapping(bytes32 => uint256) internal defendWindowStartOf;
@@ -257,18 +258,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// move theta
     mapping(bytes32 => DataTypes.ThetaClock) internal thetaClockOf;
 
-    /// @inheritdoc IDepth
-    uint256 public depthNextAt;
+    uint256 internal depthNextAt;
 
-    /// @inheritdoc ITerminator
     /// @dev Appended after every earlier slot: the layout is append-only. Written once, from the Issuer's seed
     /// deposit in addLiquidity, and never again; zero until then
-    mapping(bytes32 => uint256) public genesisDOf;
+    mapping(bytes32 => uint256) internal genesisDOf;
 
-    /// @inheritdoc IRealizer
     /// @dev Appended after every earlier slot: the layout is append-only. Written only where the books are read: a
     /// raise that leaves a remainder sets it, and a raise or a mark that finds none clears it
-    uint256 public pendingLossSince;
+    uint256 internal pendingLossSince;
+
+    /// @inheritdoc ICoreUpgrade
+    /// @dev Appended after every earlier slot: the layout is append-only. Set once and never cleared
+    bool public upgradesLocked;
 
     modifier onlyVault() {
         _onlyVault();
@@ -405,10 +407,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 defendWindow_,
         uint256 defendCapBps_,
         TerminationParams memory _termination,
-        DataTypes.RampParams memory _ramp
+        address _upgrader
     ) {
         if (rrMax_ < 1e18) revert Errors.Core__RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert Errors.Core__GovernanceHasNoCode(governance_);
+        // An account with no code would upgrade at once, with no timelock in front of it.
+        if (_upgrader.code.length == 0) revert Errors.Core__UpgraderHasNoCode(_upgrader);
         if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert Errors.Core__PauseMaxOutOfRange(pauseMax_);
         // A venue's freeze window is at most the pause ceiling and at least MIN_FREEZE_WINDOW, so a lower
         // ceiling would refuse every listing.
@@ -442,15 +446,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
                 _termination.pendingLossWindow, MIN_PENDING_LOSS_WINDOW, MAX_PENDING_LOSS_WINDOW
             );
         }
-        // Config may only tighten the compiled ramp. Zero is what a missing key parses to: a zero
-        // window would let every step raise again at once, and a zero bps value freezes the ramp.
-        if (
-            _ramp.initialBps == 0 || _ramp.initialBps > RAMP_INITIAL_MAX_BPS || _ramp.stepBps == 0
-                || _ramp.stepBps > RAMP_STEP_MAX_BPS || _ramp.ceilingBps < _ramp.initialBps
-                || _ramp.ceilingBps > RAMP_CEILING_MAX_BPS || _ramp.window < RAMP_WINDOW_MIN
-        ) {
-            revert Errors.AYC__RampOutOfRange(_ramp.initialBps, _ramp.stepBps, _ramp.ceilingBps, _ramp.window);
-        }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         i_governance = governance_;
@@ -463,8 +458,39 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         i_graceWindowFloor = _termination.graceWindowFloor;
         i_graceWindowCeiling = _termination.graceWindowCeiling;
         i_pendingLossWindow = _termination.pendingLossWindow;
-        rrMax = rrMax_;
-        ayc.ramp = _ramp;
+        i_rrMax = rrMax_;
+        i_upgrader = _upgrader;
+        // The proxy holds the state, so the implementation is never initialized.
+        _disableInitializers();
+    }
+
+    /// @inheritdoc ICoreUpgrade
+    function initialize(DataTypes.RampParams memory _ramp) external initializer {
+        AycLib.initRamp(ayc, _ramp);
+    }
+
+    /// @inheritdoc ICoreUpgrade
+    function lockUpgrades() external {
+        _onlyUpgrader();
+        if (upgradesLocked) revert Errors.Core__UpgradesLocked();
+        upgradesLocked = true;
+        emit ICoreUpgrade.UpgradesLocked();
+    }
+
+    /// @dev Refused while a guarded call is running, and _authorizeUpgrade adds the other refusals
+    function upgradeToAndCall(address newImplementation, bytes memory data) public payable override nonReentrant {
+        super.upgradeToAndCall(newImplementation, data);
+    }
+
+    function _onlyUpgrader() internal view {
+        if (msg.sender != i_upgrader) revert Errors.Core__NotAuthorized(msg.sender, msg.sig);
+    }
+
+    function _authorizeUpgrade(address) internal view override {
+        _onlyUpgrader();
+        if (upgradesLocked) revert Errors.Core__UpgradesLocked();
+        // Inside an open v4 lock, new code would take over part way through an operation.
+        if (TransientStateLibrary.isUnlocked(poolManager)) revert Errors.Core__UpgradeDuringLock();
     }
 
     /// @dev Brings id's theta breach clock up to now. Called at the end of every write that can move theta
@@ -724,7 +750,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @inheritdoc IAirlock
     function convertExcessHeadroom(bytes32 id) external nonReentrant notTerminated(id) returns (uint256 e) {
-        return AirlockLib.convertExcessHeadroom(_currency(id), rrMax);
+        return AirlockLib.convertExcessHeadroom(_currency(id), i_rrMax);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -739,16 +765,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IOTCDesk
     function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external notTerminated(ccy) onlyGovernance {
         OtcLib.setFloors(otcOf, currencies, ccy, floorZF, floorZR);
-    }
-
-    /// @inheritdoc IOTCDesk
-    function otc(bytes32 ccy) public view returns (DataTypes.OtcState memory) {
-        return otcOf[ccy];
-    }
-
-    /// @inheritdoc IOTCDesk
-    function otcSnapshot(bytes32 ccy) external view returns (DataTypes.OtcSnapshot memory) {
-        return OtcLib.snapshotOf(ccy);
     }
 
     /// @inheritdoc IAYCRegistry
@@ -1153,11 +1169,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc ITerminator
-    function thetaBreachedAtOf(bytes32 id) external view returns (uint256) {
-        return thetaClockOf[id].breachedAt;
-    }
-
-    /// @inheritdoc ITerminator
     function terminationPending() external view returns (bool pending) {
         return TerminationLib.terminationPending(
             currencies,
@@ -1188,11 +1199,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @inheritdoc IAYCRegistry
     function gainCeilingBps(address venue) external view returns (uint256) {
         return ayc.params[venue].maxGainBps;
-    }
-
-    /// @inheritdoc IAYCRegistry
-    function silentSince(address venue) external view returns (uint256) {
-        return ayc.silentSince[venue];
     }
 
     /// @inheritdoc IAYCRegistry
@@ -1259,23 +1265,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return currencyIds.length;
     }
 
-    /// @inheritdoc ICircuitBreaker
-    function pauseMax() external view returns (uint256) {
-        return i_pauseMax;
+    /// @inheritdoc ICoreUpgrade
+    function upgrader() external view returns (address) {
+        return i_upgrader;
     }
 
-    /// @inheritdoc IRealizer
-    function pendingLossWindow() external view returns (uint256) {
-        return i_pendingLossWindow;
-    }
-
-    /// @inheritdoc IAirlock
-    function defendCapBps() external view returns (uint256) {
-        return i_defendCapBps;
-    }
-
-    /// @inheritdoc IAirlock
-    function defendWindow() external view returns (uint256) {
-        return i_defendWindow;
+    /// @inheritdoc ICoreState
+    function extsload(bytes32 slot) external view returns (bytes32 value) {
+        assembly ("memory-safe") {
+            value := sload(slot)
+        }
     }
 }

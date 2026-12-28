@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -14,7 +15,7 @@ import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
-/// @notice `stepAdapterCap` on the core: the compiled ramp the constructor accepts, the Curator gate,
+/// @notice `stepAdapterCap` on the core: the compiled ramp initialize accepts, the Curator gate,
 /// and the Curator delay. The ramp arithmetic itself is `test/lib/AycLibRamp.t.sol`.
 /// @dev No fork. The core's constructor makes no external call, and the venues are mocks over a
 /// mock USDC, so `setUp` skips the fixture's fork and keeps only its constants.
@@ -51,18 +52,24 @@ contract StepAdapterCapTest is ForkFixture {
         );
     }
 
-    function _deploy(VifiGovernance gov, DataTypes.RampParams memory ramp) internal returns (MetaVifi) {
-        return new MetaVifi(
-            address(asset),
-            Addresses.POOL_MANAGER,
-            RR_MAX,
-            address(gov),
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams(),
-            ramp
+    function _implementation(VifiGovernance gov) internal returns (address) {
+        return address(
+            new MetaVifi(
+                address(asset),
+                Addresses.POOL_MANAGER,
+                RR_MAX,
+                address(gov),
+                PAUSE_MAX,
+                DEFEND_WINDOW,
+                DEFEND_CAP_BPS,
+                _terminationParams(),
+                address(this)
+            )
         );
+    }
+
+    function _deploy(VifiGovernance gov, DataTypes.RampParams memory ramp) internal returns (MetaVifi) {
+        return MetaVifi(CoreProxy.wrap(_implementation(gov), ramp));
     }
 
     function _core(uint32 curatorDelay, DataTypes.RampParams memory ramp) internal returns (MetaVifi metaVifi) {
@@ -77,15 +84,15 @@ contract StepAdapterCapTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function _refused(uint256 initialBps, uint256 stepBps, uint256 ceilingBps, uint256 window) internal {
-        VifiGovernance gov = _governance(0);
+        address implementation = _implementation(_governance(0));
         vm.expectRevert(
             abi.encodeWithSelector(Errors.AYC__RampOutOfRange.selector, initialBps, stepBps, ceilingBps, window)
         );
-        _deploy(gov, DataTypes.RampParams(initialBps, stepBps, ceilingBps, window));
+        CoreProxy.wrap(implementation, DataTypes.RampParams(initialBps, stepBps, ceilingBps, window));
     }
 
     /// @dev Zero is what a missing config key parses to, so every field refuses it.
-    function test_constructor_refusesARampOutsideTheCompiledRange() public {
+    function test_initialize_refusesARampOutsideTheCompiledRange() public {
         _refused(0, 500, 4_000, WINDOW);
         _refused(501, 500, 4_000, WINDOW);
         _refused(500, 0, 4_000, WINDOW);
@@ -96,7 +103,7 @@ contract StepAdapterCapTest is ForkFixture {
         _refused(500, 500, 4_000, 1 days - 1);
     }
 
-    function test_constructor_acceptsTheCompiledBounds() public {
+    function test_initialize_acceptsTheCompiledBounds() public {
         _deploy(_governance(0), DataTypes.RampParams(500, 500, 4_000, 1 days));
         _deploy(_governance(0), DataTypes.RampParams(1, 1, 1, 1 days));
     }

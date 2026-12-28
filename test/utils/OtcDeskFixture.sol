@@ -12,6 +12,9 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice One core with one fee-bearing NGN currency and a funded hub, driven through a real router, for the
 /// suites that exercise the OTC desk

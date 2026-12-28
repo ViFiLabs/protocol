@@ -26,6 +26,9 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
 import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The fixture and helpers both exact-out suites share: an NGN core with two currencies,
 /// one at `gamma = 0` and one with a fee, so the gross-up (D121) is exercised both ways, and the

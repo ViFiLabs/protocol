@@ -12,6 +12,10 @@ import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {ShortReturnVenue} from "test/utils/ShortReturnVenue.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice A venue that answers a call successfully with less than one word of return data is treated as a
 /// venue that reverted its read: silent, and never able to revert the caller through that read.

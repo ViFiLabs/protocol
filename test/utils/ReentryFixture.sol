@@ -17,6 +17,9 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice One currency admitted against a hostile rwaFiat, with the real vault, lens, keeper and a role-less
 /// probe, plus the table of every external write of the core and the keeper that a hostile callee can try

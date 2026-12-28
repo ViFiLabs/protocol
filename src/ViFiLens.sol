@@ -7,6 +7,7 @@ import {MetaVifi, USDC_TO_WAD, EPSILON, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -24,6 +25,8 @@ __      ___ ______ _   _
 /// @notice The read lens: named getters over the core's public functions. Writes nothing and assumes no
 /// storage layout.
 contract ViFiLens is ViFiLensStorage, IViFiLens {
+    using CoreStateLib for MetaVifi;
+
     constructor(MetaVifi _metaVifi) ViFiLensStorage(_metaVifi) {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

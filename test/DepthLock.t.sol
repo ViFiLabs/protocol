@@ -13,6 +13,9 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The depth lock behind a short epoch: a settlement epoch that is priced but short of cash, with the cash
 /// behind vpAMM depth, and one share wei queued in the next epoch. `removeDepth` is refused while that epoch is

@@ -38,6 +38,9 @@ import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISigna
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
 import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice Two currencies, up to two more created at run time, three vault holders and a router against the real
 /// core, keeper, vault and Morpho venue. Every action is bounded to what the core accepts. A refusal the design makes
@@ -45,6 +48,8 @@ import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 /// @dev The handler holds the Allocator and Curator roles, so it moves the hubs and the headroom, deploys idle USDC
 /// and creates currencies itself. It never reads `msg.sender`: the actor of each action is picked from a fuzzed seed
 contract MoneyFlowHandler is Test {
+    uint256 internal constant PAUSE_MAX = 7 days; // the fixture's pause maximum
+
     using PoolIdLibrary for PoolKey;
     uint256 internal constant MAX_BUY = 30_000e6; // USDC 6 dp
     /// @dev One expansion in this many buys less than one USDC, down to one raw unit. The seed's high bits pick it, so
@@ -1576,7 +1581,7 @@ contract MoneyFlowHandler is Test {
         Snap memory s = snapshot();
         uint256 mU0 = booked();
         bool isGlobal = seed % 3 == 0;
-        uint256 duration = seed % 4 == 0 ? 0 : bound(seed >> 8, 1, i_metaVifi.pauseMax());
+        uint256 duration = seed % 4 == 0 ? 0 : bound(seed >> 8, 1, PAUSE_MAX);
         bytes32 id = isGlobal ? bytes32(0) : ids[which % ids.length];
         try i_metaVifi.pause(isGlobal, id, duration) {
             landed[this.guardianPause.selector]++;
@@ -2252,7 +2257,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertGt(meta.pendingLossSince(), 0, "the loss is on record as pending");
         this.invariant_custody();
 
-        vm.warp(vm.getBlockTimestamp() + meta.pendingLossWindow() + 1);
+        vm.warp(vm.getBlockTimestamp() + PENDING_LOSS_WINDOW + 1);
         handler.mark();
 
         assertGt(_closedCount(), closed0, "past the window the raise closes currencies");

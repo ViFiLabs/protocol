@@ -14,6 +14,9 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {OracleZk} from "src/oracle/OracleZk.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The OTC desk's routing: the shared entry branches into the parked-book rows when a door is open,
 /// prices at the core's own street and mint prices, and never takes a parked book below its genesis-measured

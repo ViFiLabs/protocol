@@ -15,6 +15,9 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice Which of the desk's two doors the Allocator leaves open
 enum Doors {

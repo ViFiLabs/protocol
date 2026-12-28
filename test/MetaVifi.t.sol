@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {AycLib} from "src/lib/AycLib.sol";
@@ -19,7 +20,7 @@ contract MetaVifiTest is ForkFixture {
 
     function test_bytecodeSize_belowEip170() public {
         MetaVifi metaVifi = _deployGovernedCore(RR_MAX);
-        uint256 size = address(metaVifi).code.length;
+        uint256 size = CoreProxy.implementationOf(address(metaVifi)).code.length;
         assertLt(size, 24_576, "MetaVifi runtime exceeds the size budget");
     }
 
@@ -56,8 +57,8 @@ contract MetaVifiTest is ForkFixture {
     function test_bytecodeSize_snapshots() public {
         MetaVifi metaVifi = _deployGovernedCore(RR_MAX);
         MetaVifiHarness harness = _deployGovernedHarness(RR_MAX);
-        vm.snapshotValue("MetaVifi bytecode size", address(metaVifi).code.length);
-        vm.snapshotValue("MetaVifiHarness bytecode size", address(harness).code.length);
+        vm.snapshotValue("MetaVifi bytecode size", CoreProxy.implementationOf(address(metaVifi)).code.length);
+        vm.snapshotValue("MetaVifiHarness bytecode size", CoreProxy.implementationOf(address(harness)).code.length);
         vm.snapshotValue("AycLib bytecode size", address(AycLib).code.length);
     }
 

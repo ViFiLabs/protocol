@@ -16,11 +16,6 @@ interface IDepth {
     /// @return cap The cap, in basis points of pre-call NAV
     function depthNavCapBps() external pure returns (uint256 cap);
 
-    /// @notice Returns the earliest time either depth direction can run again
-    /// @dev One cooldown is shared by addDepth and removeDepth across every currency
-    /// @return at The time, in Unix seconds
-    function depthNextAt() external view returns (uint256 at);
-
     /// @notice Mints id's tokens with hub dollars and deposits the largest balanced slice into its vpAMM
     /// @dev Keeper only; the Allocator reaches it through VifiKeeper. Like expansion, the mint uses the
     /// pre-trade funding rate up to the oracle crossing or headroom limit and issues any remainder at par.

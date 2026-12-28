@@ -9,6 +9,10 @@ import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice A raise that reaches the forced close after the vpAMM of a currency was pulled to its full
 /// capacity, through the real core. The first currency has all of its circulating fiat back in the core, so
@@ -117,7 +121,7 @@ contract vpAMMForcedCloseTest is ForcedTerminationFixture {
             lens.rho(id), first.rho, PRICE_TOLERANCE, "the lens reads the stored price on the pulled pool"
         );
 
-        vm.warp(block.timestamp + meta.pendingLossWindow() + 1);
+        vm.warp(block.timestamp + PENDING_LOSS_WINDOW + 1);
         (, unmet) = keeper.realizeForLoss();
 
         assertTrue(meta.currency(id).terminated, "the lapsed window closes the first currency");
