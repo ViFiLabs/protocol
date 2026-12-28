@@ -4,6 +4,8 @@ Review baseline `47de00c`.
 
 This report records the remediation as Cyfrin reviewed it, up to Cyfrin's last review comment on 2026-12-04. It is not updated for later work. A change made after ViFi gave Cyfrin its answer on a finding, which Cyfrin did not review, is in [`audit/POST_CYFRIN_CHANGES.md`](../POST_CYFRIN_CHANGES.md).
 
+The records of Cyfrin's audit, each finding thread with every comment, the known-issues list and the auditors' questions with ViFi's answers, are archived in [`archive/`](./archive/README.md). The links to Cyfrin's repository below stop working once ViFi's read access ends; the archive keeps their content.
+
 | Finding | Outcome | Commits | Regression |
 |---|---|---|---|
 | [Cyfrin #1](https://github.com/Cyfrin/audit-2026-10-vifi/issues/1) / [ViFi #413](https://github.com/ViFiLabs/protocol/issues/413) | Partly fixed. The stale clamp is removed: staleness leaves `lambda` at the protocol rate over the last accepted reference rate; the headroom cap still bounds subsidies, and below-par issuance remains active. The Guardian can pause the VFE when caution is wanted, and the pause stops `expansion` and `contraction`, not the ssAMM. The arbitrage that swaps outside rwaFiat through the ssAMM and exits at `P_R + rho` is not fixed in code. It is acknowledged with a bound, in the next row. | `3d96ecd` | [`Lambda.t.sol`](../../test/Lambda.t.sol) (`test_lambda_keepsBelowParFundingWhileStaleInCoreAndLens`, `test_lambda_keepsAboveParFundingWhileStaleInCoreAndLens`) and [`StaleFunding.t.sol`](../../test/StaleFunding.t.sol) (Base fork round trips, outside rwaFiat exit, subsidy and exact-out sizing). |
