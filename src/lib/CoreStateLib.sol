@@ -29,9 +29,11 @@ library CoreStateLib {
         uint256 second = uint256(core.extsload(bytes32(slot + 1)));
         // forge-lint: disable-next-line(unsafe-typecast) , each field is half of a packed word
         s.pFwd = uint128(first);
+        // forge-lint: disable-next-line(unsafe-typecast) , each field is half of a packed word
         s.floorZF = uint128(first >> 128);
         // forge-lint: disable-next-line(unsafe-typecast) , each field is half of a packed word
         s.floorZR = uint128(second);
+        // forge-lint: disable-next-line(unsafe-typecast) , each field is half of a packed word
         s.pRev = uint128(second >> 128);
     }
 
