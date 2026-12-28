@@ -35,7 +35,7 @@ Start a governance termination review when either case holds:
 ## Steps
 
 1. Read the gate: `cast call <MetaVifi> "terminationPending()(bool)"`.
-2. For each live currency, read `cosignedAtOf(bytes32)(uint256)`, `theta(bytes32)(uint256)` and `thetaMinOf(bytes32)(uint256)`. The ids are in `currencyIds(uint256)`. Skip a currency whose `currency(bytes32)` shows `terminated` as true.
+2. For each live currency, read `cosignedAtOf` as [read-core-state](read-core-state.md) says, then `theta(bytes32)(uint256)` and `thetaMinOf(bytes32)(uint256)`. The ids are in `currencyIds(uint256)`. Skip a currency whose `currency(bytes32)` shows `terminated` as true.
 3. Note the first time the gate read `true` with no co-sign in force. Poll at least daily. This count is wall-clock time, so a pause inside the stretch adds to it without adding to the breach total.
 4. When a case in The alert holds, tell the Curator and the Guardian. Give the currency id, the readings, the times and the epoch check.
 5. To terminate, follow [Terminate a currency](terminate-a-currency.md): the Guardian pauses the currency, and only then co-signs with `cosignTermination(bytes32)`. The co-sign is valid for seven days, and a new co-sign restarts that window.

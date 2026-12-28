@@ -213,7 +213,11 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 1. the six external libraries, predeployed by forge through CREATE2 (no `--libraries` flag; see the
    header of `DeployVifi.s.sol`);
 2. `VifiGovernance`, with the signing key seated in all five roles;
-3. `MetaVifi`, which takes the governance address as an immutable;
+3. the upgrade timelock, a `TimelockController`: the Owner Safe proposes, the Guardian Safe executes, both can
+   cancel, after `[upgrade.<chainId>].delay`. The deploy key is its admin only inside this step. Then the
+   `MetaVifi` logic contract, which takes the governance and the timelock as immutables, and the
+   `ERC1967Proxy` over it, initialized in the same transaction. **The proxy is the core**: every later address,
+   binding and `CORE=` argument means the proxy;
 4. the vpAMM door, `vpAMMHook`, mined against the core's address (D108): one hook for every
    currency's vpAMM, admitting only the core and trading on its own reserve ledger;
 5. `ViFiFactory(core, max_gamma, door)`, which checks the door's bits and core;
@@ -235,7 +239,8 @@ table (above), the escrow asset and AYC venue resolve and hold code, the PoolMan
 the libraries are linked. Also reads `[vault_fees]` and `[vault_epochs]`, the Curator's two vifiUSDC
 parameter rows, which `bindVaultGovernance` writes before the sweep.
 
-Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`.
+Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`. The core is the `ERC1967Proxy`
+entry. The `MetaVifi` entry is the logic contract: never pass it as `CORE`.
 
 ### Check the result
 
@@ -259,7 +264,7 @@ the receipts so far and what is pending, and `make verify-genesis` reports it as
 | Last confirmed transaction | What exists | Who can act |
 |---|---|---|
 | none, or only libraries | Libraries (inert, the next run reuses them) | Nobody |
-| `VifiGovernance`, `MetaVifi`, `vpAMMHook`, `ViFiFactory` | Governance and core, nothing bound | The deploy key holds all five roles |
+| `VifiGovernance`, the timelock, `MetaVifi`, `ERC1967Proxy`, `vpAMMHook`, `ViFiFactory` | Governance and core, nothing bound | The deploy key holds all five roles |
 | `bindMetaVifi`, `setFactory` | Factory bound | Same |
 | `VifiKeeper`, `bindKeeper`, `setKeeper` | Keeper bound | Same |
 | `VifiUSDC`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |
