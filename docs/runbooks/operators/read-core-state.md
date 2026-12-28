@@ -19,6 +19,8 @@ For proposers and for whoever runs monitoring. The core keeps these values in st
 | `depthNextAt`: the earliest time the next depth move can run, unix seconds | `cast to-uint256 38` | `cast to-dec <word>` |
 | `defendSpentOf(id)`: the Allocator's spend in the current defend window, USDC 6 dp | `cast index bytes32 <id> 12` | `cast to-dec <word>` |
 | `genesisDOf(id)`: the ssAMM pool's `D` at genesis, WAD | `cast index bytes32 <id> 39` | `cast to-dec <word>` |
+| `otc(id)`, first word: the forward price `pFwd` (fiat per USD, WAD) and the floor `floorZF` (WAD) | `cast index bytes32 <id> 14` | `pFwd` is the last 32 hex characters, `floorZF` the 32 before them |
+| `otc(id)`, second word: `floorZR` and the reverse price `pRev` | The slot above plus 1: `python3 -c 'print(hex(int("<slot>", 16) + 1))'` | `floorZR` is the last 32 hex characters, `pRev` the 32 before them |
 
 `src/lib/CoreStateLib.sol` holds the same slot numbers, and contracts read through it.
 

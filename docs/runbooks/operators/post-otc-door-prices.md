@@ -33,7 +33,7 @@ With the desk on, a redeemer with a queued withdrawal can buy from the desk, cal
 ## Step 1: Check the state
 
 1. Read `isStale(id)` and `isPending(id)` on the OracleGate. Both must be false. A pending print stays pending until someone calls the permissionless `OracleGate.poke`.
-2. Read `currency(id)`: `gamma`, `premium`, `provision`, `hU`, `zF`, `genesisOr`. Read `otc(id)` for the floors and the posted prices.
+2. Read `currency(id)`: `gamma`, `premium`, `provision`, `hU`, `zF`, `genesisOr`. Read the floors and the posted prices from storage: see [Read values the core has no getter for](read-core-state.md).
 
 ## Step 2: Fit the capacity, with a margin
 

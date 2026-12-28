@@ -170,8 +170,14 @@ guardian  = "0x0000000000000000000000000000000000000000"
 # close a currency over a loss the next mark or a venue recovery was about to
 # place, a longer one could leave the vault's share doors refused for over a
 # month. Config may only tighten that range. No role can change the value after
-# deployment. A missing key fails the deploy script's read, and zero is refused
-# by name.
+# deployment; only a core upgrade can. A missing key fails the deploy script's
+# read, and zero is refused by name.
+[governance.windows]
+admission_execution = 86400
+pause_max           = 604800
+defend_window       = 86400
+pending_loss_window = 604800
+
 # The timelock in front of every core upgrade: the Owner Safe queues, the Guardian Safe runs. Delay in seconds.
 # The mainnet deploy refuses anything under 7 days. Base Sepolia is short so an upgrade can be rehearsed.
 [upgrade.84532]
@@ -179,12 +185,6 @@ delay = "3600"
 
 [upgrade.8453]
 delay = "604800"
-
-[governance.windows]
-admission_execution = 86400
-pause_max           = 604800
-defend_window       = 86400
-pending_loss_window = 604800
 
 # Canon's cap table: the RATIOS governance is bounded by, as opposed to the
 # durations above. A separate block because [governance.windows] is a duration

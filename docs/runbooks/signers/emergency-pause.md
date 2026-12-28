@@ -75,7 +75,7 @@ A pause does not stop a scheduled Curator action from executing, except that a s
 
 ### A silent yield venue whose freeze window ends too soon
 
-When a yield venue stops answering, the vault's price doors (`deposit`, `mint`, `fulfillEpoch`) stay shut until the venue's freeze window ends, at `endsAt`. The Curator writes the venue down in that time, as the [write-down runbook](../operators/write-down-a-silent-venue.md) says. If the write-down cannot execute before `endsAt`, the doors open and the vault prices the venue at its old watermark. This happens when a schedule was posted late, or when a venue goes silent a second time on a stamp older than its window: that second silence has no freeze at all. The signal is four conditions that all hold. `aycStatus()` lists the venue as unreadable. `silentSince(venue)` is not 0, and either `silentSince(venue) + freezeWindow` (the window from `admissionParams(venue)`) is already in the past, or it is close and no write-down is scheduled to be valid before it. No write-down has landed for this silence: the venue has no `AdapterWrittenDown` log with a block time at or after `silentSince(venue)`, and `aycMarked(venue)` is above 0. Do not pause when `silentSince(venue)` is 0: the doors are shut then, and a `markYield` stamps the silence. Do not pause for a venue already written down for this silence: after `endsAt` the vault prices it at the Curator's value. Then:
+When a yield venue stops answering, the vault's price doors (`deposit`, `mint`, `fulfillEpoch`) stay shut until the venue's freeze window ends, at `endsAt`. The Curator writes the venue down in that time, as the [write-down runbook](../operators/write-down-a-silent-venue.md) says. If the write-down cannot execute before `endsAt`, the doors open and the vault prices the venue at its old watermark. This happens when a schedule was posted late, or when a venue goes silent a second time on a stamp older than its window: that second silence has no freeze at all. The signal is four conditions that all hold. `aycStatus()` lists the venue as unreadable. `silentSince` is not 0, and either `silentSince(venue) + freezeWindow` (the window from `admissionParams(venue)`) is already in the past, or it is close and no write-down is scheduled to be valid before it. No write-down has landed for this silence: the venue has no `AdapterWrittenDown` log with a block time at or after `silentSince`, and `aycMarked(venue)` is above 0. Do not pause when `silentSince` is 0: the doors are shut then, and a `markYield` stamps the silence. Do not pause for a venue already written down for this silence: after `endsAt` the vault prices it at the Curator's value. Then:
 
 1. Pause globally before `endsAt`, or at once for a stale stamp. Use the global row of Step 3 with a duration longer than the Curator delay (read it from the live Curator role, as Step 3 of the write-down runbook says) and the time the write-down needs, and at most `pauseMax`. The pause closes `deposit`, `mint` and `fulfillEpoch`. It does not stop `writeDown`, `forceDelistAdapter` or `recoverRetiredVenue`.
 2. The Curator executes the write-down.
@@ -96,7 +96,7 @@ Every pause is one call to `MetaVifi` with no ETH. Copy the calldata from this t
 Every row starts with `0xf3facf42` (the `pause` function) and ends with `093a80` (604,800 seconds). A currency row works only for a currency that is admitted: `pause` reverts for an unknown currency id. A global row must carry an all-zero `ccy`.
 
 1. Open the Guardian Safe from your bookmark at <https://app.safe.global>, on the right network.
-2. **Apps → Transaction Builder.** Enter the `MetaVifi` address from the [deployment record](../../../deployments/84532.md). Use the current deployment at the top of the record, not an older deployment further down.
+2. **Apps → Transaction Builder.** Enter the `MetaVifi` address (the proxy, not the logic contract) from the [deployment record](../../../deployments/84532.md). Use the current deployment at the top of the record, not an older deployment further down.
 3. Turn on **Custom data**. Set the value to 0 and paste the calldata for your pause.
 4. **Add transaction → Create batch → Send batch.** As an owner, sending it signs it. Check the device as in Step 4 first.
 5. Post in the channel: which pause, the Safe nonce, and the three hashes your device showed.
@@ -107,7 +107,7 @@ Each signer, including the one who queued it:
 
 - [ ] The Safe is the Guardian Safe, on the right network, opened from your own bookmark.
 - [ ] The transaction is a single call: no Multisend, no delegatecall, value 0.
-- [ ] The call goes to `MetaVifi`, at the address in the deployment record.
+- [ ] The call goes to `MetaVifi`, at the address in the deployment record (the proxy, not the logic contract).
 - [ ] Safe{Wallet} decodes it as `pause` with the arguments you agreed: `isGlobal` true and `ccy` all zeros, or `isGlobal` false and `ccy` the currency's id from the table above; `duration` 604800.
 - [ ] Your device shows the Guardian Safe's domain hash from the [deployment record](../../../deployments/84532.md#governance). A different domain hash means the wrong Safe or the wrong network.
 - [ ] Your device shows the same message hash as the signer who queued it. Compare it by voice or in the channel.

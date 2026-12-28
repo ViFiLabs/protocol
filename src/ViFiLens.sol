@@ -22,8 +22,8 @@ __      ___ ______ _   _
     \/   |_|_|    |_| |______\___|_| |_|___/
 */
 
-/// @notice The read lens: named getters over the core's public functions. Writes nothing and assumes no
-/// storage layout.
+/// @notice The read lens: named getters over the core's public functions and, through extsload, its storage.
+/// Writes nothing.
 contract ViFiLens is ViFiLensStorage, IViFiLens {
     using CoreStateLib for MetaVifi;
 

@@ -1,7 +1,7 @@
 # Respond to a pending loss
 
 **For:** proposers, the engineers who watch the protocol and build the Safes' transactions.
-**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi` and `VifiKeeper` addresses.
+**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi` and `VifiKeeper` addresses. `MetaVifi` is the proxy, never the logic contract.
 **Checked against:** the branch that adds the pending-loss window (protocol issue #416), before its release tag.
 
 A venue loss that the pools cannot raise and that the live currencies' equity covers stays pending. The vault refuses `deposit`, `mint`, `fulfillEpoch` and `setFees` with `Vault__LossNotMarked`, and no redemption epoch is priced. When the loss has stood for longer than `pendingLossWindow` (7 days), the next `markYield` or `realizeForLoss` terminates live currencies in registry order until the loss is booked. A termination is final. Until then, sending the missing dollars to the core ends the loss and nothing is terminated.
@@ -34,7 +34,7 @@ The raise also emits `Realized(residual, realized, unmet)`. A nonzero `unmet` af
 ## Step 2: Find the remainder
 
 1. The books less the backing is the remainder: `MetaVifi.aU()` plus `tU()` plus each currency's escrow, less the core's USDC balance and `aycStatus()`'s first value. The test suite's `BackingBound` library has the same sum.
-2. Check whether a recovery is coming: `MetaVifi.aycStatus()` lists unreadable venues, and `silentSince(venue)` shows a silent one ([read-core-state](read-core-state.md)). A venue that reads silent at a mark counts at its watermark and hides what it lost, so a mark made while it is silent can end the record, and the window starts again when it answers with the loss standing. Read the loss as the books less the backing with the venue's own last value, not as `pendingLossSince` alone. If the venue is silent at a mark again and again, the record restarts at each silence and the window never lapses. Check how often the venue goes silent: read `silentSince(venue)` after each mark and note each time it is not zero.
+2. Check whether a recovery is coming: `MetaVifi.aycStatus()` lists unreadable venues, and `silentSince` shows a silent one ([read-core-state](read-core-state.md)). A venue that reads silent at a mark counts at its watermark and hides what it lost, so a mark made while it is silent can end the record, and the window starts again when it answers with the loss standing. Read the loss as the books less the backing with the venue's own last value, not as `pendingLossSince` alone. If the venue is silent at a mark again and again, the record restarts at each silence and the window never lapses. Check how often the venue goes silent: read `silentSince` after each mark and note each time it is not zero.
 
 ## Step 3: Respond before the deadline
 

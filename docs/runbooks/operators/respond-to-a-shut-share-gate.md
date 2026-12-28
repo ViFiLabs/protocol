@@ -1,7 +1,7 @@
 # Respond to a shut share gate
 
 **For:** proposers, the engineers who watch the protocol. The Curator and the Guardian decide any termination.
-**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi`, `VifiKeeper` and `VifiUSDC` addresses.
+**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi`, `VifiKeeper` and `VifiUSDC` addresses. `MetaVifi` is the proxy, never the logic contract.
 **Checked against:** the code at commit `629eecb` (`origin/main`).
 
 The share gate is `MetaVifi.terminationPending()`. While it reads `true`, the vault refuses `deposit`, `mint` and `fulfillEpoch` with `Vault__TerminationPending`, and `maxDeposit` and `maxMint` read zero. The gate terminates no currency. A holder who cycles one currency's theta can hold the gate shut with no termination due. The cost is liveness only: no funds move. Against a holder who keeps cycling, only a governance termination ends it. [Section 8 of `AUDIT_READINESS.md`](../../../AUDIT_READINESS.md) describes the cycle.

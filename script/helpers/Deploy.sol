@@ -494,15 +494,16 @@ library Deploy {
         return _tolerantUint(toml, ".fees.max_gamma");
     }
 
-    /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
-    /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
-    /// (`Core__PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
+    /// @dev The delay of the upgrade timelock, seconds
     function resolveUpgradeDelay(string memory toml, uint256 chainId) internal pure returns (uint256 delay) {
         delay = _tolerantUint(toml, string.concat(".upgrade.", StdConstants.VM.toString(chainId), ".delay"));
         // A mainnet upgrade always leaves at least a week between the queue and the run.
         require(chainId != Addresses.BASE || delay >= MIN_MAINNET_UPGRADE_DELAY, "upgradeDelay");
     }
 
+    /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
+    /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
+    /// (`Core__PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
     function resolvePauseMax(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".governance.windows.pause_max");
     }
