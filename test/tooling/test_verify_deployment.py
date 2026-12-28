@@ -28,6 +28,10 @@ USDC = addr(0xC0)
 HOLDERS = {"admin": addr(0xA1), "owner": addr(0xA2), "curator": addr(0xA3), "allocator": addr(0xA4), "guardian": addr(0xA5)}
 ROLE_IDS = {"ADMIN_ROLE": 0, "OWNER_ROLE": 4, "CURATOR_ROLE": 1, "ALLOCATOR_ROLE": 2, "GUARDIAN_ROLE": 3}
 NAMES = {name: addr(0x1000 + i) for i, name in enumerate(vd.LIBRARIES + vd.CONTRACTS)}
+# The core is the proxy. NAMES["MetaVifi"] is the logic contract behind it.
+CORE, LOGIC, TIMELOCK = NAMES["ERC1967Proxy"], NAMES["MetaVifi"], NAMES["TimelockController"]
+TIMELOCK_IDS = {"PROPOSER_ROLE": "0x" + "01" * 32, "EXECUTOR_ROLE": "0x" + "02" * 32,
+                "CANCELLER_ROLE": "0x" + "03" * 32}
 VAULT_SLOT, VAULT_OFFSET = 7, 4
 # Stand-ins for the pinned third-party addresses, written into the checkout's Addresses.sol so the tool reads them
 # there. PM and RECLAIM are Base Sepolia's, MAINNET_* are Base's, and Permit2 is one address on both.
@@ -47,11 +51,12 @@ ADDRESSES_SOL = (
     "}\n"
 )
 # Address-valued immutable slots per build. Every other build has one slot, which holds its own address.
-IMMUTABLE_SLOTS = {"OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7}
+IMMUTABLE_SLOTS = {"MetaVifi": 5, "OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7}
 CURRENCY = "0x" + "c1" * 32
 CONFIG = (
     f"[governance.{CHAIN}]\n"
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
+    + f'[upgrade.{CHAIN}]\ndelay = "3600"\n'
 )
 
 
@@ -73,12 +78,13 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
     """What each immutable slot of a correctly deployed contract holds."""
     governance = NAMES["VifiGovernance"]
     values = {
+        "MetaVifi": [governance, usdc, pm, TIMELOCK, where],
         "OracleGate": [governance, NAMES["OracleZk"]],
         "OracleZk": [NAMES["OracleGate"]],
-        "VifiKeeper": [pm, NAMES["MetaVifi"], NAMES["ViFiFactory"], permit2, usdc, governance],
+        "VifiKeeper": [pm, CORE, NAMES["ViFiFactory"], permit2, usdc, governance],
         # The asset twice (the ERC-4626 base and the vault's own), the core, the governance, the cached EIP-712
         # address, then a decimals count and a hash, which are not addresses.
-        "VifiUSDC": [usdc, usdc, NAMES["MetaVifi"], governance, where, 6, (1 << 200) | 5],
+        "VifiUSDC": [usdc, usdc, CORE, governance, where, 6, (1 << 200) | 5],
     }.get(name, [where])
     return [int(value, 16) if isinstance(value, str) else value for value in values]
 
@@ -88,7 +94,7 @@ def artifact(name):
     text = "0x" + code.hex()
     link = {}
     if name == "MetaVifi":
-        start = 1 + 16 + 32
+        start = 1 + 16 + 32 * slots(name)
         placeholder = "__$" + "ab" * 17 + "$__"
         text = text[:2 + 2 * start] + placeholder + text[2 + 2 * (start + 20):]
         link = {"src/lib/AycLib.sol": {"AycLib": [{"start": start, "length": 20}]}}
@@ -111,7 +117,8 @@ def onchain_code(name, where, **pins):
     for i, word in enumerate(immutable_words(name, where, **pins)):
         code[17 + 32 * i:49 + 32 * i] = word.to_bytes(32, "big")
     if name == "MetaVifi":
-        code[49:69] = bytes.fromhex(NAMES["AycLib"][2:])
+        link = 17 + 32 * slots(name)
+        code[link:link + 20] = bytes.fromhex(NAMES["AycLib"][2:])
     return "0x" + code.hex()
 
 
@@ -125,20 +132,32 @@ class FakeCast:
             ("core", "governance()(address)"): NAMES["VifiGovernance"],
             ("core", "usdc()(address)"): USDC,
             ("core", "poolManager()(address)"): PM,
-            ("keeper", "metaVifi()(address)"): NAMES["MetaVifi"],
+            ("keeper", "metaVifi()(address)"): CORE,
             ("keeper", "factory()(address)"): NAMES["ViFiFactory"],
             ("keeper", "poolManager()(address)"): PM,
             ("keeper", "permit2()(address)"): PERMIT2,
             ("keeper", "usdc()(address)"): USDC,
             ("factory", "vpammHook()(address)"): NAMES["vpAMMHook"],
-            ("factory", "meta()(address)"): NAMES["MetaVifi"],
+            ("factory", "meta()(address)"): CORE,
             ("factory", "oracleGate()(address)"): NAMES["OracleGate"],
             ("gate", "zk()(address)"): NAMES["OracleZk"],
             ("zk", "gate()(address)"): NAMES["OracleGate"],
-            ("hook", "metaVifi()(address)"): NAMES["MetaVifi"],
+            ("hook", "metaVifi()(address)"): CORE,
             ("hook", "poolManager()(address)"): PM,
             ("vault", "asset()(address)"): USDC,
+            ("core", "upgrader()(address)"): TIMELOCK,
         }
+        self.implementation = LOGIC
+        self.locked = False
+        self.min_delay = 3600
+        anyone_but = [("PROPOSER_ROLE", "owner"), ("EXECUTOR_ROLE", "guardian"), ("CANCELLER_ROLE", "owner"),
+                      ("CANCELLER_ROLE", "guardian")]
+        self.timelock_members = {(TIMELOCK_IDS[role], HOLDERS[key]) for role, key in anyone_but}
+        self.timelock_members.add((vd.DEFAULT_ADMIN_ROLE, TIMELOCK))
+        # Genesis: the deploy key is admin only while it adds the second canceller.
+        self.timelock_events = [timelock_grant(role, account) for role, account in sorted(self.timelock_members)]
+        self.timelock_events += [timelock_grant(vd.DEFAULT_ADMIN_ROLE, DEPLOYER),
+                                 timelock_revoke(vd.DEFAULT_ADMIN_ROLE, DEPLOYER)]
         self.vault_word = int(NAMES["VifiUSDC"], 16) << (8 * VAULT_OFFSET)
         self.chain = CHAIN
         # None maps every gate door to the role it should hold; a number maps every door to that role.
@@ -168,7 +187,7 @@ class FakeCast:
                            (("keeper", "poolManager()(address)"), pm), (("hook", "poolManager()(address)"), pm),
                            (("keeper", "permit2()(address)"), permit2)):
             self.pointers[key] = value
-        for name in ("VifiKeeper", "VifiUSDC"):
+        for name in ("MetaVifi", "VifiKeeper", "VifiUSDC"):
             self.codes[NAMES[name]] = onchain_code(name, NAMES[name], usdc=usdc, pm=pm, permit2=permit2)
 
     def chain_id(self):
@@ -182,7 +201,8 @@ class FakeCast:
 
     def logs(self, where, from_block):
         assert from_block == 7
-        return {NAMES["VifiGovernance"]: self.events, NAMES["OracleZk"]: self.zk_events}[where.lower()]
+        return {NAMES["VifiGovernance"]: self.events, NAMES["OracleZk"]: self.zk_events,
+                TIMELOCK: self.timelock_events}[where.lower()]
 
     def receipt_logs(self, tx_hash):
         return self.receipt_events.get(tx_hash, [])
@@ -196,7 +216,10 @@ class FakeCast:
         return self.receipts[tx_hash][field]
 
     def storage(self, to, slot):
-        assert to.lower() == NAMES["MetaVifi"] and int(slot) == VAULT_SLOT
+        assert to.lower() == CORE
+        if str(slot) == vd.IMPLEMENTATION_SLOT:
+            return "0x" + self.implementation[2:].rjust(64, "0")
+        assert int(slot) == VAULT_SLOT
         return hex(self.vault_word)
 
     def call(self, to, signature, *args):
@@ -221,7 +244,15 @@ class FakeCast:
             if door in vd.GUARDIAN_GATE_DOORS:
                 return [str(self.guardian_door_role)]
             return [str(ROLE_IDS["CURATOR_ROLE"])]
-        holder = {NAMES["MetaVifi"]: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
+        if to == TIMELOCK:
+            if signature == "getMinDelay()(uint256)":
+                return [f"{self.min_delay} [{self.min_delay:e}]"]
+            if signature == "hasRole(bytes32,address)(bool)":
+                return ["true" if (args[0], args[1].lower()) in self.timelock_members else "false"]
+            return [TIMELOCK_IDS[signature.split("(")[0]]]
+        if signature == "upgradesLocked()(bool)":
+            return ["true" if self.locked else "false"]
+        holder = {CORE: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
                   NAMES["OracleGate"]: "gate", NAMES["VifiUSDC"]: "vault", NAMES["OracleZk"]: "zk",
                   NAMES["vpAMMHook"]: "hook"}[to]
         return [self.pointers[(holder, signature)]]
@@ -244,15 +275,29 @@ def revoke(role, account, tx=tx_hash("VifiGovernance")):
     return event(vd.ROLE_REVOKED, role, account, tx)
 
 
+def timelock_log(topic, role, account, tx):
+    return {"address": TIMELOCK, "topics": [topic, role, "0x" + account[2:].rjust(64, "0")],
+            "data": "0x", "transactionHash": tx}
+
+
+def timelock_grant(role, account, tx=tx_hash("TimelockController")):
+    return timelock_log(vd.TIMELOCK_ROLE_GRANTED, role, account, tx)
+
+
+def timelock_revoke(role, account, tx=tx_hash("TimelockController")):
+    return timelock_log(vd.TIMELOCK_ROLE_REVOKED, role, account, tx)
+
+
 def make_record(commit):
     chain = {"from": DEPLOYER, "chainId": "0x14a34"}
     txs = []
-    for name in ("VifiGovernance", "MetaVifi", "vpAMMHook", "ViFiFactory", "VifiKeeper"):
+    for name in ("VifiGovernance", "MetaVifi", "ERC1967Proxy", "TimelockController", "vpAMMHook", "ViFiFactory",
+                 "VifiKeeper"):
         txs.append({"hash": tx_hash(name), "transactionType": "CREATE", "contractName": name,
                     "contractAddress": NAMES[name], "arguments": ["x"], "transaction": chain})
     txs.append({"hash": tx_hash("VifiUSDC"), "transactionType": "CREATE", "contractName": "VifiUSDC",
                 "contractAddress": NAMES["VifiUSDC"],
-                "arguments": [NAMES["MetaVifi"], USDC, NAMES["VifiGovernance"], "86400", "172800"],
+                "arguments": [CORE, USDC, NAMES["VifiGovernance"], "86400", "172800"],
                 "transaction": chain})
     txs.append({"hash": tx_hash("OracleGate"), "transactionType": "CREATE", "contractName": "OracleGate",
                 "contractAddress": NAMES["OracleGate"], "arguments": ["x"], "transaction": chain,
@@ -297,7 +342,9 @@ class DeploymentVerifierTest(unittest.TestCase):
             if tx.get("contractName") == "VifiUSDC":
                 tx["arguments"][1] = MAINNET_USDC
         self.cast.set_pins(usdc=MAINNET_USDC, pm=MAINNET_PM)
-        (self.root / "config.toml").write_text(CONFIG.replace(f"governance.{CHAIN}", "governance.8453"), encoding="utf-8")
+        self.cast.min_delay = 604_800
+        config = CONFIG.replace(f"governance.{CHAIN}", "governance.8453").replace(f"upgrade.{CHAIN}", "upgrade.8453")
+        (self.root / "config.toml").write_text(config.replace('delay = "3600"', 'delay = "604800"'), encoding="utf-8")
 
     def write_record(self):
         path = self.root / "broadcast" / vd.GENESIS / str(self.chain) / "run-latest.json"
@@ -319,10 +366,75 @@ class DeploymentVerifierTest(unittest.TestCase):
     def test_the_recorded_and_built_deployment_passes(self):
         errors, names = self.run_verify()
         self.assertEqual(errors, [])
-        self.assertEqual(names["MetaVifi"], NAMES["MetaVifi"])
+        self.assertEqual(names["MetaVifi"], CORE)
+
+    def test_the_core_input_is_the_proxy_and_not_the_logic_contract(self):
+        self.assertRefused(self.run_verify(supplied={"core": LOGIC})[0], "CORE")
+
+    def test_a_proxy_over_another_logic_contract_is_refused(self):
+        self.cast.implementation = addr(0xBAD)
+        self.assertRefused(self.run_verify()[0], "the proxy's implementation")
+
+    def test_a_proxy_with_other_code_is_refused(self):
+        self.cast.codes[CORE] += "00"
+        self.assertRefused(self.run_verify()[0], "ERC1967Proxy")
+
+    def test_an_upgrader_that_is_not_the_timelock_is_refused(self):
+        self.cast.pointers[("core", "upgrader()(address)")] = addr(0xBAD)
+        self.assertRefused(self.run_verify()[0], "core.upgrader()")
+
+    def test_a_logic_contract_built_over_another_upgrader_is_refused(self):
+        code = bytearray.fromhex(self.cast.codes[LOGIC][2:])
+        code[17 + 32 * 3:49 + 32 * 3] = int(addr(0xBAD), 16).to_bytes(32, "big")
+        self.cast.codes[LOGIC] = "0x" + code.hex()
+        self.assertRefused(self.run_verify()[0], "as an immutable")
+
+    def test_a_delay_other_than_the_configured_one_is_refused(self):
+        self.cast.min_delay = 60
+        self.assertRefused(self.run_verify()[0], "the upgrade delay is 60 s")
+
+    def test_a_short_delay_is_refused_on_mainnet_even_when_configured(self):
+        self.use_mainnet()
+        self.cast.min_delay = 3600
+        config = (self.root / "config.toml").read_text(encoding="utf-8").replace('"604800"', '"3600"')
+        (self.root / "config.toml").write_text(config, encoding="utf-8")
+        errors = []
+        vd.check_upgrade(self.cast, config, vd.MAINNET_CHAIN_ID,
+                         {"MetaVifi": CORE, "TimelockController": TIMELOCK, vd.IMPLEMENTATION: LOGIC}, errors, [])
+        self.assertRefused(errors, "mainnet minimum")
+
+    def test_locked_upgrades_are_noted_and_not_an_error(self):
+        self.cast.locked = True
+        self.assertEqual(self.run_verify()[0], [])
+        self.assertNoted("upgrades are locked")
+
+    def test_a_missing_timelock_role_is_refused(self):
+        self.cast.timelock_members.discard((TIMELOCK_IDS["EXECUTOR_ROLE"], HOLDERS["guardian"]))
+        self.assertRefused(self.run_verify()[0], "does not hold the timelock's EXECUTOR_ROLE")
+
+    def test_a_deploy_key_left_in_a_timelock_role_is_refused(self):
+        self.cast.timelock_members.add((vd.DEFAULT_ADMIN_ROLE, DEPLOYER))
+        self.assertRefused(self.run_verify()[0], "the deploy key holds the timelock's DEFAULT_ADMIN_ROLE")
+
+    def test_an_open_executor_role_is_refused(self):
+        self.cast.timelock_members.add((TIMELOCK_IDS["EXECUTOR_ROLE"], "0x" + "0" * 40))
+        self.assertRefused(self.run_verify()[0], "any account")
+
+    def test_an_extra_proposer_added_outside_genesis_is_refused(self):
+        tx = "0x" + "ee" * 32
+        self.cast.timelock_events.append(timelock_grant(TIMELOCK_IDS["PROPOSER_ROLE"], addr(0xBAD), tx))
+        errors = self.run_verify()[0]
+        self.assertRefused(errors, "not a genesis transaction or a Safe execution")
+        self.assertRefused(errors, "nothing gives it that role")
+
+    def test_a_grant_and_revoke_outside_genesis_is_still_refused(self):
+        tx = "0x" + "ee" * 32
+        role = TIMELOCK_IDS["PROPOSER_ROLE"]
+        self.cast.timelock_events += [timelock_grant(role, addr(0xBAD), tx), timelock_revoke(role, addr(0xBAD), tx)]
+        self.assertRefused(self.run_verify()[0], "not a genesis transaction or a Safe execution")
 
     def test_operator_inputs_that_match_the_record_pass(self):
-        supplied = {"core": NAMES["MetaVifi"].upper().replace("0X", "0x"), "keeper": NAMES["VifiKeeper"],
+        supplied = {"core": CORE.upper().replace("0X", "0x"), "keeper": NAMES["VifiKeeper"],
                     "oracle_gate": NAMES["OracleGate"], "lp_vault": NAMES["VifiUSDC"], "governance": NAMES["VifiGovernance"]}
         self.assertEqual(self.run_verify(supplied=supplied)[0], [])
 
@@ -555,7 +667,7 @@ class DeploymentVerifierTest(unittest.TestCase):
             path = self.root / "out" / f"{name}.sol" / f"{name}.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(artifact(name)), encoding="utf-8")
-        self.cast.pointers[("adapter", "metaVifi()(address)")] = NAMES["MetaVifi"]
+        self.cast.pointers[("adapter", "metaVifi()(address)")] = CORE
         self.cast.pointers[("adapter", "usdc()(address)")] = USDC
         self.cast.pointers[("adapter", "psm()(address)")] = PSM3
         self.cast.pointers[("adapter", "susds()(address)")] = SUSDS
