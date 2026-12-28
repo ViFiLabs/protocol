@@ -22,11 +22,12 @@ COPY = Path(__file__).resolve().parent / 'oracle' / 'OracleZk.sol'  # beside thi
 
 # sha256 of src/oracle/OracleZk.sol the patch was reviewed against (the client's main, 09b858ed; the patch is
 # unchanged from the audit-fixes file c79c3891; the replaced line moved from 63 to 74 and the helper's anchor from
-# 140 to 187 under the source age check of registerProofRequest and publishRate; the copy equals the client's own
-# re-pointed copy, certora/munged/oracle/OracleZk.sol at af13865d)
-SRC_SHA256 = 'bd6cfb6fe1a27a210ee63e0eacb79c322e6563de9da39087e44697e6825fa795'
+# 140 to 187 under the source age check of registerProofRequest and publishRate; the copy equalled the client's own
+# re-pointed copy, certora/munged/oracle/OracleZk.sol at af13865d; re-pointed since for comments of
+# registerProofRequest and publishRate, with no code, patch or line number change)
+SRC_SHA256 = '12144e1087d8b2d29c02f68980962e10e28a591cf49418a649d8123e22051b06'
 # sha256 of the copy the reviewed patch yields
-COPY_SHA256 = 'da028d7e99657fc7b33f560b69051ebd66eff72350e71300d6c9fb7a4a7463a2'
+COPY_SHA256 = 'aac254c40295af5ea47c4725d17983951c9099dd70e04b5573663c8e439cd2a1'
 
 SRC_LINE_COUNT = 188
 LAST = SRC_LINE_COUNT - 1   # the last function's closing brace; the helper goes after it
