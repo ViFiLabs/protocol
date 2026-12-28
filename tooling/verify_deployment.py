@@ -50,6 +50,11 @@ IMPLEMENTATION = "MetaVifiImplementation"
 CODE_AT = {"MetaVifi": IMPLEMENTATION, "ERC1967Proxy": "MetaVifi"}
 # The ERC-1967 implementation slot of a proxy.
 IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+# OpenZeppelin Initializable's namespaced slot: the low 8 bytes are the version initialize ran.
+INITIALIZABLE_SLOT = "0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00"
+# The venue cap ramp: the fifth member of the registry at slot 21, one word per bound.
+RAMP_SLOT = 25
+RAMP_KEYS = ("initial_bps", "step_bps", "ceiling_bps", "window")
 # The shortest upgrade delay the deploy accepts on Base mainnet, as in script/helpers/Deploy.sol.
 MIN_MAINNET_UPGRADE_DELAY = 7 * 24 * 3600
 # RoleGranted(bytes32,address,address) and RoleRevoked(bytes32,address,address), which the timelock emits.
@@ -504,6 +509,19 @@ def check_immutables(cast, root, names, errors):
     section(errors, "MetaVifi", check_immutable_addresses, cast, root, "MetaVifi", logic, core_values, errors)
 
 
+def check_initialized(cast, config_text, core, errors):
+    """initialize ran once, with the ramp of config.toml. A proxy built without it lets anyone call it."""
+    version = int(cast.storage(core, INITIALIZABLE_SLOT), 16) % 2**64
+    if version != 1:
+        errors.append(f"the proxy's initialized version is {version}, expected 1")
+    ramp = read_table(config_text, "ayc.ramp")
+    for offset, key in enumerate(RAMP_KEYS):
+        actual = int(cast.storage(core, RAMP_SLOT + offset), 16)
+        wanted = int(ramp[key])
+        if actual != wanted:
+            errors.append(f"the ramp's {key} is {actual}, config.toml gives {wanted}")
+
+
 def check_upgrade(cast, config_text, chain, names, errors, notes):
     """The proxy runs the recorded logic contract, and only the timelock can replace it.
 
@@ -513,6 +531,7 @@ def check_upgrade(cast, config_text, chain, names, errors, notes):
     word = int(cast.storage(core, IMPLEMENTATION_SLOT), 16)
     check_pointer(errors, "the proxy's implementation", "0x" + format(word, "040x"), names[IMPLEMENTATION])
     check_pointer(errors, "core.upgrader()", cast.call(core, "upgrader()(address)")[0], timelock)
+    check_initialized(cast, config_text, core, errors)
     delay = int(cast.call(timelock, "getMinDelay()(uint256)")[0].split()[0])
     wanted = int(read_table(config_text, f"upgrade.{chain}")["delay"].strip('"').replace("_", ""))
     if delay != wanted:

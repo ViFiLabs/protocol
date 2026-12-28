@@ -57,6 +57,7 @@ CONFIG = (
     f"[governance.{CHAIN}]\n"
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
     + f'[upgrade.{CHAIN}]\ndelay = "3600"\n'
+    + '[ayc.ramp]\ninitial_bps = 500\nstep_bps    = 500\nceiling_bps = 4_000\nwindow      = 604_800\n'
 )
 
 
@@ -148,6 +149,8 @@ class FakeCast:
             ("core", "upgrader()(address)"): TIMELOCK,
         }
         self.implementation = LOGIC
+        self.initialized = 1
+        self.ramp = [500, 500, 4_000, 604_800]
         self.locked = False
         self.min_delay = 3600
         anyone_but = [("PROPOSER_ROLE", "owner"), ("EXECUTOR_ROLE", "guardian"), ("CANCELLER_ROLE", "owner"),
@@ -217,6 +220,10 @@ class FakeCast:
 
     def storage(self, to, slot):
         assert to.lower() == CORE
+        if str(slot) == vd.INITIALIZABLE_SLOT:
+            return hex(self.initialized)
+        if str(slot).isdigit() and vd.RAMP_SLOT <= int(slot) < vd.RAMP_SLOT + len(self.ramp):
+            return hex(self.ramp[int(slot) - vd.RAMP_SLOT])
         if str(slot) == vd.IMPLEMENTATION_SLOT:
             return "0x" + self.implementation[2:].rjust(64, "0")
         assert int(slot) == VAULT_SLOT
@@ -367,6 +374,14 @@ class DeploymentVerifierTest(unittest.TestCase):
         errors, names = self.run_verify()
         self.assertEqual(errors, [])
         self.assertEqual(names["MetaVifi"], CORE)
+
+    def test_a_proxy_that_was_never_initialized_is_refused(self):
+        self.cast.initialized = 0
+        self.assertRefused(self.run_verify()[0], "initialized version is 0")
+
+    def test_a_proxy_initialized_with_another_ramp_is_refused(self):
+        self.cast.ramp = [500, 500, 10_000, 604_800]
+        self.assertRefused(self.run_verify()[0], "ramp's ceiling_bps is 10000")
 
     def test_the_core_input_is_the_proxy_and_not_the_logic_contract(self):
         self.assertRefused(self.run_verify(supplied={"core": LOGIC})[0], "CORE")
