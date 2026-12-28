@@ -35,12 +35,25 @@ rule rvMvAPayoutNeverRefusesWhileTheVenuesCanPayIt(env e, uint256 amount) {
     setupMvVenueSlicePayable(e);
     require(mvVenueSliceListsTheTwoCapacityVenues(), "SCOPE: the registry lists the two capacity venues");
     mathint cover = requireTwoPayableVenues();
+    require(e.msg.value == 0, "SCOPE: fund is a library call of the core; its harness wrapper takes no ether");
+    require(MV_IDLE_AND_VENUES_COVER_THE_PAYOUT(cover, amount));
 
     _WaterfallMark.fund@withrevert(e, amount);
-    bool refused = lastReverted;
 
-    assert(e.msg.value == 0 && cover >= to_mathint(amount) => !refused,
-        "a payout the idle USDC and the venues can pay goes through");
+    assert(!lastReverted, "a payout the idle USDC and the venues can pay goes through");
+}
+
+// MV-RV-155b: a payout refuses when the idle USDC and both venues' payable fall short.
+rule rvMvAPayoutRefusesWhenTheVenuesCannotCoverIt(env e, uint256 amount) {
+    setupMvVenueSlicePayable(e);
+    require(mvVenueSliceListsTheTwoCapacityVenues(), "SCOPE: the registry lists the two capacity venues");
+    mathint cover = requireTwoPayableVenues();
+    require(e.msg.value == 0, "SCOPE: fund is a library call of the core; its harness wrapper takes no ether");
+    require(!MV_IDLE_AND_VENUES_COVER_THE_PAYOUT(cover, amount));
+
+    _WaterfallMark.fund@withrevert(e, amount);
+
+    assert(lastReverted, "a payout the idle USDC and the venues cannot pay refuses");
 }
 
 // MV-RC-71: a payout can refuse while the venues together can pay it.

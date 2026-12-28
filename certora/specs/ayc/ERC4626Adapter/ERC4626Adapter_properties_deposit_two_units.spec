@@ -11,10 +11,10 @@ override function setupERC4626AdapterModels() {
 
 // The adapter's deposit at its own friction bound of two raw units, over a vault that keeps its own share accounting.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// EA-UT-12a: a deposit into an AYC venue raises its shares' value by at least its USDC less two raw units.
-rule utAyADepositRaisesTheSharesValueByItsUsdcLessTwoUnits(env e, uint256 usdcIn) {
+// EA-HL-15a: a deposit raises the shares' value by at least its USDC less two raw units.
+rule hlAyADepositRaisesTheSharesValueByItsUsdcLessTwoUnits(env e, uint256 usdcIn) {
     setupBaseAYCAdapterValidState(e);
     mathint grossBefore = grossValueOfTheAdaptersShares();
 
@@ -27,7 +27,7 @@ rule utAyADepositRaisesTheSharesValueByItsUsdcLessTwoUnits(env e, uint256 usdcIn
 
 // --- reachability ---
 
-// EA-RC-07a: a deposit into an AYC venue can go through with its shares' value two raw units short of its USDC.
+// EA-RC-07a: a deposit can leave the shares' gain exactly two raw units below its USDC.
 rule rcAyADepositCanGoThroughWithTheSharesValueTwoUnitsShort(env e, uint256 usdcIn) {
     setupBaseAYCAdapterValidState(e);
     mathint grossBefore = grossValueOfTheAdaptersShares();

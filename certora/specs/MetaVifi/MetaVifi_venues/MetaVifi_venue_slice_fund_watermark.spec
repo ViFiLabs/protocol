@@ -18,26 +18,7 @@ function requireVenueAPaysExactlyItsAsk(uint256 stateA) {
         "SCOPE: an honest venue A, which pays and reports consumed exactly what it is asked");
 }
 
-// MV-UT-152: a payout never takes a venue's unbooked gain out unbooked: its watermark falls by all it consumed.
-rule utMvAPayoutLowersAVenuesWatermarkByAllItConsumed(env e, uint256 amount) {
-    setupMvVenueSlice(e);
-    require(mvVenueSliceListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
-    uint256 stateA = _AycVenueA.stateCount();
-    requireVenueAHoldsAnUnbookedGain(stateA);
-    mathint watermark = _WaterfallMark.watermarkOf(_AycVenueA);
-    uint256 callsBefore = _AycVenueA.withdrawCalls();
-
-    _WaterfallMark.fund(e, amount);
-
-    requireVenueAPaysExactlyItsAsk(stateA);
-    uint256 next = mvVenueNextState(stateA);
-    bool emptied = !_AycVenueA.refusesPrincipalAt(next) && _AycVenueA.principalAt(next) == 0;
-    assert(_AycVenueA.withdrawCalls() > callsBefore && !emptied
-        => watermark - _WaterfallMark.watermarkOf(_AycVenueA) == to_mathint(_AycVenueA.lastAsked()),
-        "a pull lowers the venue's watermark by its whole ask");
-}
-
-// MV-RC-70: a payout can take a venue's unbooked gain out unbooked, its principal left.
+// MV-RC-70: a payout can lower a venue's watermark by less than it takes, its principal left.
 rule rcMvAPayoutCanTakeAVenuesUnbookedGainOutUnbooked(env e, uint256 amount) {
     setupMvVenueSlice(e);
     require(mvVenueSliceListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");

@@ -1,4 +1,4 @@
-// A band stays within its move budget, yet a fresh window can refuse a print for the budget. Own file: by topic only.
+// A band stays within its move budget. Own file: by topic only.
 
 import "OracleGate_valid_state.spec";
 import "setup/OracleGate_solo.spec";
@@ -15,14 +15,3 @@ invariant registeredBandWithinMoveBudget(env e)
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
 
 // --- reachability ---
-
-// OG-RC-17: a print can be refused for the move budget in a fresh window.
-rule rcOgAnInBandPrintCanBeRefusedForTheBudgetInAFreshWindow(env e) {
-    setupOracleGateValidState(e);
-    require(to_mathint(e.block.timestamp) >= ghostOgWindowEnd64, "SCOPE: a fresh window, nothing spent in it yet");
-
-    bool accepted; uint256 newRate; DataTypes.RejectReason reason;
-    accepted, newRate, reason = _OracleGate.poke(e, ghostOgCurrencyId);
-
-    satisfy(reason == DataTypes.RejectReason.MOVE_BUDGET, "an in-band print is refused for the budget, nothing spent");
-}

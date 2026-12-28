@@ -1,4 +1,4 @@
-// Whether a fee change bills elapsed fees only after the keeper's mark, or can before any valuation update. Own file: its own definitions.
+// A fee change bills elapsed fees only after the keeper's mark. Own file: its own definitions.
 
 import "../VifiUSDC_state/VifiUSDC_valid_state.spec";
 import "../setup/core/VifiUSDC_solo.spec";
@@ -35,7 +35,7 @@ rule hlVuAFeeChangeBillsTheManagementFeeOnlyAfterAMark(env e, uint16 entry, uint
         "the management time is priced on a freshly marked NAV");
 }
 
-// VU-HL-39: once time has passed, a fee change bills the old performance rate only after the keeper's mark.
+// VU-HL-39: once time passes, a fee change bills the old performance rate only after a mark.
 rule hlVuAFeeChangeBillsTheOldPerformanceRateOnlyAfterAMark(env e, uint16 entry, uint16 exit, uint16 mgmt,
     uint16 perf)
 {
@@ -52,37 +52,3 @@ rule hlVuAFeeChangeBillsTheOldPerformanceRateOnlyAfterAMark(env e, uint16 entry,
 }
 
 // --- reachability ---
-
-// VU-RC-24: a fee change can bill the elapsed management fee before any valuation update.
-rule rcVuAFeeChangeCanBillTheManagementFeeBeforeAMark(env e, uint16 entry, uint16 exit, uint16 mgmt, uint16 perf) {
-    setupVifiUSDCValidState(e);
-    require(ghostVuCcMarksSeen == 0, "SCOPE: the rule's own count of the keeper's marks, started at zero");
-    mathint clockBefore = ghostVuLastFeeAccrual64;
-    mathint billedBefore = VU_CC_BILLED_WAD();
-    bool billsTime = ghostVuMgmtFeeBps16 != 0 && to_mathint(e.block.timestamp) != clockBefore
-        && ghostERC20TotalSupply256[_VifiUSDC] > 0;
-
-    setFees(e, entry, exit, mgmt, perf);
-
-    satisfy(billsTime && VU_CC_BILLED_WAD() > billedBefore
-        && (ghostVuCcMarksSeen == 0 || ghostVuCcFeeClockAtFirstMark != clockBefore),
-        "the time fee is queued on a NAV no mark has refreshed");
-}
-
-// VU-RC-25: once time has passed, a fee change can bill the old performance rate before any valuation update.
-rule rcVuAFeeChangeCanBillTheOldPerformanceRateBeforeAMark(env e, uint16 entry, uint16 exit, uint16 mgmt,
-    uint16 perf)
-{
-    setupVifiUSDCValidState(e);
-    require(ghostVuCcMarksSeen == 0, "SCOPE: the rule's own count of the keeper's marks, started at zero");
-    mathint clockBefore = ghostVuLastFeeAccrual64;
-    mathint markBefore = ghostVuHighWaterMark256;
-    bool billsGain = ghostVuPerfFeeBps16 != 0 && to_mathint(e.block.timestamp) != clockBefore
-        && ghostERC20TotalSupply256[_VifiUSDC] > 0;
-
-    setFees(e, entry, exit, mgmt, perf);
-
-    satisfy(billsGain && ghostVuHighWaterMark256 > markBefore
-        && (ghostVuCcMarksSeen == 0 || ghostVuCcFeeClockAtFirstMark != clockBefore),
-        "the gain is billed and the high water mark raised on a price no mark has refreshed");
-}

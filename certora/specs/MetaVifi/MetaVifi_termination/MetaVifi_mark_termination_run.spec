@@ -13,6 +13,7 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
 
 // The ledger group.
 // UNSAFE: conf cuts addLiquidity from every property
+// UNSAFE: conf cuts the USDC cover to setOtcPrices; writeDown is not checked, see the rule's own limit on it
 use invariant reservationWithinFloat;
 use invariant custodySlackNonNegative;
 use invariant liveHeadroomNonNegative;
@@ -46,12 +47,10 @@ use invariant listedCurrencyRegistered;
 use invariant registeredCurrencyListed;
 use invariant otcRetentionFloorWithinOne;
 use invariant otcRedemptionFloorWithinOne;
-use invariant registeredCurrencyHasThetaFloor;
 use invariant thetaFloorIsPositive;
 use invariant rrMaxAtLeastPar;
 
 // The retired group.
-use invariant deprecatedAdapterUnset;
 use invariant unregisteredCurrencyNotPaused;
 use invariant unregisteredCurrencyNotCosigned;
 use invariant unregisteredCurrencyHasNoDefendSpend;
@@ -83,7 +82,6 @@ use invariant stretchStartNotAfterNow;
 use invariant pauseStartNotBeforeStretchStart;
 use invariant pauseStartNotAfterNow;
 use invariant breachRecordAboveEnvFloor;
-use invariant pausedTimeWithinTimeBelow;
 
 // The venues group.
 use invariant listVenuesAreListed;

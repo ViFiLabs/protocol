@@ -9,6 +9,5 @@ function setupBaseAYCAdapterInstance(env e) {
 function setupBaseAYCAdapterValidState(env e) {
     setupBaseAYCAdapterInstance(e);
     requireInvariant premiumBoundIsAtMostTheMaximum();
-    requireInvariant adapterUsdcIsTheBaseUsdc();
     requireInvariant adapterCoreIsNonzero();
 }

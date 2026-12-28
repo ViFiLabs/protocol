@@ -12,9 +12,9 @@ override function ogIsStaleCVL(address gate, bytes32 currencyId, env e) returns 
     return e.block.timestamp - ghostOgCvlAcceptedAt64[gate][currencyId] > ghostOgCvlTauStale64[gate][currencyId];
 }
 
-// MV-VT-74: an expansion with the desk off never asks the oracle whether its rate is stale.
+// MV-HL-118: an expansion with the desk off never asks the oracle whether its rate is stale.
 // NOTE: Its funding rate thus comes from the served rate and the books alone; staleness alone never sets it to one.
-rule vtMvADeskOffExpansionNeverAsksTheOracle(env e, bytes32 id, int256 amount, address recipient, bytes data) {
+rule hlMvADeskOffExpansionNeverAsksTheOracle(env e, bytes32 id, int256 amount, address recipient, bytes data) {
     SETUP_MV(e, e);
     require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");
     require(ghostMvOneOtcPremiumLimit128 == 0 && ghostMvOneOtcPRev128 == 0,
@@ -26,7 +26,7 @@ rule vtMvADeskOffExpansionNeverAsksTheOracle(env e, bytes32 id, int256 amount, a
     assert(ghostMvStaleReads == 0, "the mint prices with no staleness check");
 }
 
-// MV-RC-269: with the desk off, an expansion can complete at a stale oracle with a funding rate above one.
+// MV-RC-269: with the desk off, a stale-rate expansion can complete with lambda above one.
 rule rcMvAnExpansionAtAStaleOracleCanFundAboveOne(env e, bytes32 id, int256 amount, address recipient, bytes data) {
     SETUP_MV(e, e);
     require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");

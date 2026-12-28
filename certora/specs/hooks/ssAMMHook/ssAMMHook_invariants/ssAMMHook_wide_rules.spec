@@ -9,7 +9,7 @@ override function setupssAMMHookModels() {
     setupssAMMHookNeighbours();
 }
 
-// SS-AC-11: the ssAMM hook refuses every call of a pool callback it does not implement, whoever makes it.
+// SS-AC-11: the stable pool refuses every call of a pool callback it does not implement.
 // NOTE: The family: afterInitialize, afterAddLiquidity, afterRemoveLiquidity, afterSwap, beforeDonate, afterDonate.
 rule acSsEveryCallbackTheHookDoesNotImplementRefusesEveryCall(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
@@ -29,15 +29,16 @@ rule rcSsThePoolManagersAfterSwapCallMeetsTheHooksRefusal(env e, address sender,
 {
     setupssAMMHookValidState(e);
     require(e.msg.sender == _ssAMMHook.poolManager(), "SCOPE: the PoolManager's own call, past its gate");
+    require(ssNoEtherSent(e), "SCOPE: the PoolManager sends no ether with a callback");
 
     _ssAMMHook.afterSwap@withrevert(e, sender, key, params, delta, hookData);
 
     satisfy(lastReverted, "the PoolManager reaches a callback the hook leaves unimplemented and is refused");
 }
 
-// SS-UT-25: of the fourteen hook permission flags, the ssAMM hook sets exactly its five and leaves nine off.
+// SS-HL-72: the stable pool sets exactly its five permission flags and leaves the other nine off.
 // NOTE: The five: beforeInitialize, beforeAddLiquidity, beforeRemoveLiquidity, beforeSwap, beforeSwapReturnDelta.
-rule utSsHookAsksForItsWholePermissionSetAndNothingElse(env e) {
+rule hlSsHookAsksForItsWholePermissionSetAndNothingElse(env e) {
     setupssAMMHookValidState(e);
 
     Hooks.Permissions permissions = _ssAMMHook.getHookPermissions(e);
@@ -45,7 +46,7 @@ rule utSsHookAsksForItsWholePermissionSetAndNothingElse(env e) {
     assert(ssPermissionSetIsTheHooksOwn(permissions), "the hook asks for its five flags and for none of the others");
 }
 
-// SS-AC-12: no caller but the bound core gets through any of the ssAMM hook's six core-only entries.
+// SS-AC-12: only the bound protocol gets through any of the stable pool's six protocol-only functions.
 // NOTE: The six: addLiquidity, requestRemoveLiquidity, removeLiquidity, claimBook, sweep and settleRent.
 rule acSsACallerOtherThanTheCoreIsRefusedAtEveryCoreOnlyEntry(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
@@ -60,7 +61,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     assert(coreOnly && callerNotCore => reverted, "a core-only entry completes for the bound core alone");
 }
 
-// SS-RC-27: a deposit from a caller other than the bound core can reach the ssAMM hook's core gate and fail.
+// SS-RC-27: a deposit by a caller other than the bound protocol can be refused.
 rule rcSsADepositFromACallerOtherThanTheCoreMeetsItsGate(env e, BaseCustomAccounting.AddLiquidityParams params) {
     setupssAMMHookValidState(e);
     require(e.msg.sender != ghostSsCore, "SCOPE: a caller other than the bound core");

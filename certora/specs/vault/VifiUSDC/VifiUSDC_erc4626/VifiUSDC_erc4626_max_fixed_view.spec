@@ -34,7 +34,7 @@ override function mvVaultLiquidityCVL() returns (uint256, uint256, bool) {
 
 // --- erc4626 ---
 
-// ERC4626-16a: a frozen venue, an unmarked loss above the dust, a pending termination or no price closes deposits.
+// ERC4626-16a: a frozen venue, large unmarked loss, pending termination or missing price zeroes the deposit limit.
 // "MUST return a limited value if receiver is subject to some deposit limit."
 rule maxDepositIsZeroWhileDepositsAreClosedOnTheFixedViews(env e, address receiver) {
     setupVifiUSDCValidState(e);
@@ -52,7 +52,7 @@ rule maxDepositIsZeroWhileDepositsAreClosedOnTheFixedViews(env e, address receiv
         "no deposit is offered while deposits are closed");
 }
 
-// ERC4626-17a: a frozen venue, an unmarked loss above the dust, a pending termination or no price closes mints.
+// ERC4626-17a: a frozen venue, large unmarked loss, pending termination or missing price zeroes the mint limit.
 // "MUST return a limited value if receiver is subject to some mint limit."
 rule maxMintIsZeroWhileDepositsAreClosedOnTheFixedViews(env e, address receiver) {
     setupVifiUSDCValidState(e);

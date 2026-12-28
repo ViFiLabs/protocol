@@ -12,7 +12,8 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
     return false;
 }
 
-// MV-VT-73: a mark, a loss realization or a termination calls a hook mutator only on the registered ssAMM hook.
+// MV-VT-73: a mark, loss realization or termination calls hook mutators only on the registered ssAMM hook.
+// UNSAFE: the yield mark, a raise's hub write-down and depth removal write nothing here; we lose their writes
 rule vtMvAMarkALossOrATerminationCallsAHookMutatorOnlyOnTheRegisteredSsammHook(env e, method f, calldataarg args,
     address other)
 filtered {

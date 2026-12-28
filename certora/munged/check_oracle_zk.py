@@ -4,7 +4,7 @@ The OracleZk and OracleGate_LinkedOracleZk scenes compile this copy instead of t
 source in one changed line and five added lines, each marked // FV:: the provider check of publishRate calls a
 helper, _isHttp, that compares the provider's bytes with "http" instead of comparing keccak256 hashes, because the
 prover's hash of the provider bytes never equals the constant the compiler folds for keccak256("http"). Lines 1 to
-140 keep their text and their numbers except line 63; the helper sits before the closing brace.
+187 keep their text and their numbers except line 74; the helper sits before the closing brace.
 
 The script reads both files, rebuilds the copy from the source in memory and compares. It writes nothing.
 Exit 0: the source is the reviewed one and the copy equals its rebuild.
@@ -20,9 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src' / 'oracle' / 'OracleZk.sol'
 COPY = Path(__file__).resolve().parent / 'oracle' / 'OracleZk.sol'  # beside this script, whatever the tree is named
 
-# sha256 of src/oracle/OracleZk.sol the patch was reviewed against (the client's final file, audit-fixes c79c3891;
-# the patch is unchanged from the earlier file; the helper's anchor moved from line 136 to 140 under latestPrint's
-# epoch read)
+# sha256 of src/oracle/OracleZk.sol the patch was reviewed against (the client's main, 09b858ed; the patch is
+# unchanged from the audit-fixes file c79c3891; the replaced line moved from 63 to 74 and the helper's anchor from
+# 140 to 187 under the source age check of registerProofRequest and publishRate; the copy equals the client's own
+# re-pointed copy, certora/munged/oracle/OracleZk.sol at af13865d)
 SRC_SHA256 = 'bd6cfb6fe1a27a210ee63e0eacb79c322e6563de9da39087e44697e6825fa795'
 # sha256 of the copy the reviewed patch yields
 COPY_SHA256 = 'da028d7e99657fc7b33f560b69051ebd66eff72350e71300d6c9fb7a4a7463a2'
@@ -39,7 +40,7 @@ ANCHORS = [
     (SRC_LINE_COUNT, '}'),
 ]
 
-NEW_63 = ('            _isHttp(proof.claimInfo.provider) '
+NEW_74 = ('            _isHttp(proof.claimInfo.provider) '
           '// FV: the provider check calls a helper that compares bytes, not hashes')
 HELPER = [
     ('    // FV: helper added for the specification; '
@@ -84,7 +85,7 @@ def main():
     if src_sha != SRC_SHA256:
         fails.append('the source sha256 is %s, reviewed %s' % (src_sha, SRC_SHA256))
 
-    rebuilt = ('\n'.join(lines[:73] + [NEW_63] + lines[74:LAST] + HELPER + lines[LAST:]) + '\n').encode('utf-8')
+    rebuilt = ('\n'.join(lines[:73] + [NEW_74] + lines[74:LAST] + HELPER + lines[LAST:]) + '\n').encode('utf-8')
     rebuilt_sha = hashlib.sha256(rebuilt).hexdigest()
     if not fails and rebuilt_sha != COPY_SHA256:
         fails.append('the rebuild of the reviewed source has sha256 %s, reviewed %s' % (rebuilt_sha, COPY_SHA256))

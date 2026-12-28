@@ -5,8 +5,8 @@ import "../../shared/math.spec";
 import "../../ayc/BaseAYCAdapter/setup/BaseAYCAdapter_cvl.spec";
 import "../setup/venues/MetaVifi_venue_status_reads_definitions.spec";
 
-// MV-UT-247: a silent or stale venue reads its watermark, untrusted, or a trusted zero once its principal answers zero.
-rule utMvASilentVenueReadsItsWatermarkUnlessItsPrincipalAnswersZero(env e) {
+// MV-HL-315: a silent or stale venue reads its watermark, or zero once its principal reads zero.
+rule hlMvASilentVenueReadsItsWatermarkUnlessItsPrincipalAnswersZero(env e) {
     setupMvVenueStatus(e);
     require(mvVenueStatusListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
     uint256 s = _AycVenueA.stateCount();
@@ -22,8 +22,8 @@ rule utMvASilentVenueReadsItsWatermarkUnlessItsPrincipalAnswersZero(env e) {
         "a silent or stale venue reads its watermark, or a trusted zero once its principal answers zero");
 }
 
-// MV-UT-248: a fresh venue reads trusted at its live valuation, a zero-cap one held to its watermark.
-rule utMvAFreshVenueReadsTrustedAtItsLiveValuation(env e) {
+// MV-HL-316: a fresh venue reads trusted at live value, a zero-cap one within its watermark.
+rule hlMvAFreshVenueReadsTrustedAtItsLiveValuation(env e) {
     setupMvVenueStatus(e);
     require(mvVenueStatusListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
     uint256 s = _AycVenueA.stateCount();

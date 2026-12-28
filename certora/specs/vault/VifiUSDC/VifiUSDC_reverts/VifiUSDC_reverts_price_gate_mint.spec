@@ -33,7 +33,7 @@ rule rvVuFirstMintRefusesWhileTheMarkedNavIsShortOfTheSeniorClaims(env e, uint25
         "no first mint goes through on a marked NAV below the senior claims");
 }
 
-// VU-RV-45: with shares live, a mint fails when the new valuation leaves no equity over debts and fees.
+// VU-RV-45: with shares live, a mint fails when the new valuation leaves no equity.
 rule rvVuMintRefusesWhileTheMarkedNavLeavesTheHoldersNoEquity(env e, uint256 shares, address receiver) {
     setupVifiUSDCValidState(e);
 

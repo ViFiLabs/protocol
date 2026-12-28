@@ -31,7 +31,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         => !pricedBefore && ghostVuEpochFulfilled[ep], "the strike's two figures are written by the call that strikes");
 }
 
-// VU-VT-25: an epoch's funding rises only by the USDC the protocol newly reserves in the same call.
+// VU-VT-25: an epoch's funding rises only by the USDC the core newly reserves in that call.
 rule vtVuAnEpochsPaidRisesOnlyByTheCoresNewReservation(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;

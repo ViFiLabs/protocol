@@ -2,10 +2,10 @@
 
 import "setup/ViFiFactory_base.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// VF-UT-01: the seed's fiat is construct's figure over the record's provision in WAD, rate, premium and buffer.
-rule utVfSeedFiatIsConstructOverTheRecordsFields(env e, bytes32 id) {
+// VF-HL-01: the seed's fiat is construct's figure over the recorded provision, rate, premium and buffer.
+rule hlVfSeedFiatIsConstructOverTheRecordsFields(env e, bytes32 id) {
     setupViFiFactory(e);
 
     uint256 fiat;
@@ -25,8 +25,8 @@ rule utVfSeedFiatIsConstructOverTheRecordsFields(env e, bytes32 id) {
     assert(!lastReverted && fiat == wF, "the seed's fiat is construct's over the record's fields");
 }
 
-// VF-UT-02: the seed's rwaFiat is its fiat in the rwaFiat token's frozen scale, rounded up.
-rule utVfSeedRwaFiatIsTheFiatInTheLegsScaleRoundedUp(env e, bytes32 id) {
+// VF-HL-02: the seed's rwaFiat is its fiat in the rwaFiat token's frozen scale, rounded up.
+rule hlVfSeedRwaFiatIsTheFiatInTheLegsScaleRoundedUp(env e, bytes32 id) {
     setupViFiFactory(e);
 
     uint256 fiat;

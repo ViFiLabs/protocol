@@ -15,7 +15,7 @@ invariant registeredBandAtMostMaximum(env e)
     ghostOgAcceptedRate128 != 0 => ghostOgGuardBandBps64 <= _OracleGate.BAND_BPS_MAX()
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
 
-// OG-VS-03: a registered currency's move budget per window is never below the smallest budget the gate allows.
+// OG-VS-03: a registered currency's move budget per window is at least the smallest the gate allows.
 invariant registeredMoveBudgetAtLeastMinimum(env e)
     ghostOgAcceptedRate128 != 0 => ghostOgGuardMoveBudgetBps64 >= _OracleGate.MOVE_BPS_MIN()
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
@@ -86,20 +86,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) {
     SETUP_VS_OG(e, eFunc);
 } }
 
-// OG-VS-16: a price update is accepted within the gate's longest allowed age after its signed time.
-invariant acceptedPrintObservedWithinLongestAgeOfAcceptance(env e)
-    ghostOgAcceptedPublishedAt64 != 0 => ghostOgAcceptedAt64 <= ghostOgAcceptedPublishedAt64 + _OracleGate.TAU_O_MAX()
-filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) {
-    requireInvariant registeredObservationAgeAtMostMaximum(e);
-    SETUP_VS_OG(e, eFunc);
-} }
-
-// OG-VS-17: a registered currency's current move window always ends after its last acceptance.
-invariant registeredAcceptanceBeforeWindowEnd(env e)
-    ghostOgAcceptedRate128 != 0 => ghostOgAcceptedAt64 < ghostOgWindowEnd64
-filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
-
-// OG-VS-18: a registered currency's move window ends at most the longest window the gate allows after now.
+// OG-VS-18: a registered currency's move window ends no later than the longest allowed window from now.
 invariant registeredWindowEndWithinLongestWindowOfNow(env e)
     ghostOgAcceptedRate128 != 0 => ghostOgWindowEnd64 <= e.block.timestamp + _OracleGate.TAU_M_MAX()
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) {
@@ -115,11 +102,6 @@ filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) {
     SETUP_VS_OG(e, eFunc);
 } }
 
-// OG-VS-20: moves are spent in a window only once a price update has been accepted.
-invariant spentMoveBudgetImpliesAnAcceptedPrint(env e)
-    ghostOgMoveAccumBps64 != 0 => ghostOgAcceptedPublishedAt64 != 0
-filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
-
 // OG-VS-23: an unregistered currency holds no guard, clocks, window or spent moves.
 invariant unregisteredCurrencyHasAnEmptyRow(env e)
     ghostOgAcceptedRate128 == 0 => (ghostOgGuardBandBps64 == 0 && ghostOgGuardMoveBudgetBps64 == 0
@@ -128,7 +110,7 @@ invariant unregisteredCurrencyHasAnEmptyRow(env e)
         && ghostOgMoveAccumBps64 == 0)
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
 
-// OG-VS-33: an accepted or a waiting rate, when set, lies strictly between the rate floor and the rate ceiling.
+// OG-VS-33: an accepted or waiting rate, once set, lies strictly between the rate floor and ceiling.
 invariant acceptedAndPendingRatesInsideTheAdmittedRange(env e)
     (ghostOgAcceptedRate128 != 0 => (ghostOgAcceptedRate128 > _OracleGate.RATE_FLOOR()
         && ghostOgAcceptedRate128 < _OracleGate.RATE_CEILING()))

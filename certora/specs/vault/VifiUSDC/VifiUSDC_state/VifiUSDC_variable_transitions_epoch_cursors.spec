@@ -29,7 +29,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "escrowed shares leave the vault only by the burn that prices an epoch");
 }
 
-// VU-VT-20: the share supply moves only by a deposit, a mint or the pricing of an epoch.
+// VU-VT-20: the share supply moves only by a deposit, a mint or an epoch pricing.
 rule vtVuShareSupplyMovesOnlyByADepositAMintOrAPricing(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;

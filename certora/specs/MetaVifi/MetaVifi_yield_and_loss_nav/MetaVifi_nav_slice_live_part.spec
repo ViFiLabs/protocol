@@ -72,10 +72,27 @@ function navSliceOneLiveCurrency(bytes32 id) returns bool {
 
 // --- reachability ---
 
-// MV-RC-47: nav can read a live currency with redemption tokens in issue at a nonzero pool price.
+// MV-RC-47: the spot-price nav can read a live currency with redemption tokens at a nonzero price.
+// NOTE: The example's start is not real: the redemption token and the pool manager sit at address 0. The code cannot
+// hold it. The nav never compares either address.
 rule rcMvNavCanReadALiveCurrencyAtANonzeroPrice() {
     bytes32 id = _NavSlice.currencyAt(0);
     bool live = navSliceOneLiveCurrency(id);
+    require(_NavSlice.redemptionTokenOf(id) != _NavSlice.fiatTokenOf(id), "SCOPE: the currency's two tokens differ");
+    mathint supplyF = ghostWfTokenSupply[_NavSlice.fiatTokenOf(id)];
+    mathint poolR = ghostNavSlicePoolRedemption;
+    mathint poolF = ghostNavSlicePoolFiat;
+    require(poolR >= 10^18 && poolF >= 10^18, "SCOPE: a pool position of at least one whole token on each side");
+    mathint bookR = _NavSlice.positionRedemptionOf(id);
+    require(poolR <= bookR && bookR <= poolR + 1,
+        "SCOPE: the position's book is the pool's redemption tokens, or one unit more where the pool rounded up");
+    require(poolF + _NavSlice.parkedFiatOf(id) <= supplyF && supplyF <= 10^36,
+        "SCOPE: the pool's and the parked fiat within the fiat supply, itself within 10^18 whole tokens");
+    mathint poolValue = ghostNavSliceRho * poolR;
+    require(poolValue * 10^9 <= poolF * (10^27 + 10^18) && poolValue * 10^9 >= poolF * (10^27 - 10^18),
+        "SCOPE: the spot price is the pool's fiat over its redemption tokens, within one part in 10^9");
+    require(_NavSlice.floatOf() + _NavSlice.escrowOf(id) + _NavSlice.hubOf(id) + _NavSlice.vaultFeeOf(id) <= 10^17,
+        "SCOPE: the dollar books within 100 billion USDC");
 
     uint256 navWad = _NavSlice.navWad();
 

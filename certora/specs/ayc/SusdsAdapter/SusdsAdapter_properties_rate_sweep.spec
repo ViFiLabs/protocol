@@ -11,10 +11,10 @@ override function setupSusdsAdapterModels() {
 
 // The core's sweep of an sUSDS venue with no basis, as its delisting makes it, over PSM3 priced at one rate per block.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// SA-UT-10a: a sweep of the sUSDS venue with no basis pays the core the whole worth of its sUSDS and leaves none.
-rule utAySusdsASweepWithNoBasisPaysTheCoreAllItsSusdsIsWorth(env e) {
+// SA-HL-13a: a sweep of the basis-free sUSDS venue pays its sUSDS's full worth when PSM3 can.
+rule hlAySusdsASweepWithNoBasisPaysTheCoreAllItsSusdsIsWorth(env e) {
     setupBaseAYCAdapterValidState(e);
     requireASusdsSweepByTheCore(e);
 
@@ -33,7 +33,7 @@ rule utAySusdsASweepWithNoBasisPaysTheCoreAllItsSusdsIsWorth(env e) {
 
 // --- reachability ---
 
-// SA-RC-07a: a sweep of the sUSDS venue with no basis can pay the core a value above zero.
+// SA-RC-07a: a sweep of the basis-free sUSDS venue can pay the core more than zero.
 rule rcAySusdsASweepWithNoBasisCanPayTheCoreAValueAboveZero(env e) {
     setupBaseAYCAdapterValidState(e);
     requireASusdsSweepByTheCore(e);

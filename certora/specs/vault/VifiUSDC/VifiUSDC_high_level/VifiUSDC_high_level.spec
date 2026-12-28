@@ -1,4 +1,4 @@
-// In a funded vault, dust clearing moves no other claim; a claim under an unmarked loss starts no one's wait. Own file: by topic only.
+// What a redemption and dust clearing pay, and leave to every other claim. Own file: by topic only.
 
 import "../VifiUSDC_state/VifiUSDC_valid_state.spec";
 import "../setup/core/VifiUSDC_solo.spec";
@@ -28,21 +28,67 @@ rule hlVuDustClearingLeavesAnotherControllersClaimUnchanged(env e, address contr
         "clearing one claimant's dust never moves another claimant's share");
 }
 
-// VU-HL-05: a claim under an unmarked loss never starts the wait for every other claimant.
-rule hlVuAClaimUnderAnUnmarkedLossNeverShutsOtherClaimantsOut(env e, uint256 shares, address receiver,
-    address controller, address other, uint64 ep)
-{
+// VU-HL-37: dust clearing closes only priced requests worth less than one smallest USDC unit.
+// NOTE: The clearing loop is checked over lists of at most two entries.
+rule hlVuDustClearingDischargesOnlyWhatCannotPay(env e, address controller, uint64 ep) {
     setupVifiUSDCValidState(e);
-    requireInvariant controllerRequestAtMostTheBatch(e);
-    require(other != controller, "SCOPE: the claim is about a controller other than the one redeeming");
-    require(ghostMvCvlResidual256 != 0,
-        "SCOPE: a loss awaits its mark; with none, a claim cannot break the cover and VU-HL-02 carries the claim");
 
-    bool coversBefore = VU_FLOAT_COVERS_THE_RESERVATION();
-    uint256 otherBefore = claimableExt(e, ep, other);
+    bool pricedBefore = ghostVuEpochFulfilled[ep];
+    mathint claimedBefore = ghostVuClaimed256[ep][controller];
+    uint256 remaining = require_uint256(ghostVuRequested256[ep][controller] - claimedBefore);
+    mathint payable = settlementAssetsExt(e, ep, remaining);
+
+    clearDust(e, controller);
+
+    assert(ghostVuClaimed256[ep][controller] > claimedBefore => pricedBefore && payable == 0,
+        "only a request worth less than one raw unit is cleared as dust");
+}
+
+// VU-HL-01: a redemption reports exactly its shares' price in the user's oldest unclaimed epoch.
+// NOTE: A split redemption never pricing more than the whole follows by the mulDiv floors, not checked as one rule.
+rule hlVuOneRedemptionPricesAtTheHead(env e, uint256 shares, address receiver, address controller) {
+    setupVifiUSDCValidState(e);
+
+    uint64 head;
+    bool found;
+    head, found = peekHeadExt(e, controller);
+    uint256 priced = settlementAssetsExt(e, head, shares);
+
+    uint256 assets = redeem(e, shares, receiver, controller);
+
+    assert(assets == priced, "a redemption pays the head epoch's price for its shares");
+}
+
+// VU-HL-01c: a redemption leaves the obligation and batch of the user's oldest unclaimed epoch unchanged.
+rule hlVuOneRedemptionLeavesTheHeadEpochsTotals(env e, uint256 shares, address receiver, address controller) {
+    setupVifiUSDCValidState(e);
+
+    uint64 head;
+    bool found;
+    head, found = peekHeadExt(e, controller);
+    mathint obligationBefore = ghostVuEpochObligation256[head];
+    mathint batchBefore = ghostVuEpochSharesRequested256[head];
 
     redeem(e, shares, receiver, controller);
 
-    assert(coversBefore && otherBefore > 0 => claimableExt(e, ep, other) > 0,
-        "one claimant's redemption never leaves another claimant with nothing to claim");
+    assert(ghostVuEpochObligation256[head] == obligationBefore && ghostVuEpochSharesRequested256[head] == batchBefore,
+        "a redemption leaves the head epoch's obligation and batch as they were");
+}
+
+// --- reachability ---
+
+// VU-RC-43: while the vault stays funded, a redemption can lower its own user's claim.
+rule rcVuWhileFundedARedemptionCanLowerItsOwnUsersClaim(env e, uint256 shares, address receiver, address controller,
+    uint64 ep)
+{
+    setupVifiUSDCValidState(e);
+    requireInvariant controllerRequestAtMostTheBatch(e);
+
+    bool coversBefore = VU_FLOAT_COVERS_THE_RESERVATION();
+    uint256 claimBefore = claimableExt(e, ep, controller);
+
+    redeem(e, shares, receiver, controller);
+
+    satisfy(coversBefore && VU_FLOAT_COVERS_THE_RESERVATION() && claimableExt(e, ep, controller) < claimBefore,
+        "a redemption lowers its own user's claim while the vault stays funded");
 }

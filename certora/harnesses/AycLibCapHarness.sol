@@ -6,7 +6,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {AycLib} from "src/lib/AycLib.sol";
 import {AYC_KEEP_GAS_CAP} from "src/interfaces/core/IAYCRegistry.sol";
 
-// AycLib's cap step and venue read on a scene of their own (MV-RV-129, MV-UT-37). The registry and the watermarks are
+// AycLib's cap step and venue read on a scene of their own (MV-RV-129, MV-HL-181). The registry and the watermarks are
 // this contract's storage, left free, and usdc() answers a free token, the slice's model of the core's USDC.
 contract AycLibCapHarness {
     DataTypes.AycRegistry internal ayc;

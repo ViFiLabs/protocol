@@ -101,7 +101,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only a caller the governance allows sets the epoch length");
 }
 
-// VU-AC-07: a user's claim in an epoch is paid out only in a call by that user or their operator.
+// VU-AC-07: a user's claim is paid out only in a call by them or their operator.
 rule acVuOnlyTheControllerOrItsOperatorIsPaidItsClaim(env e, method f, calldataarg args, uint64 ep, address c)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -117,7 +117,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only a controller or its operator has the controller's claim paid out");
 }
 
-// VU-AC-08: an owner's shares go into a redemption request only in a call by that owner or their operator.
+// VU-AC-08: only an owner or their operator can put the owner's shares into a redemption request.
 rule acVuOnlyTheOwnerOrItsOperatorEscrowsItsShares(env e, method f, calldataarg args, uint64 ep, address o)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -146,7 +146,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(ghostVuOperators[c][o] != approvedBefore => e.msg.sender == c, "only a controller names its own operators");
 }
 
-// VU-AC-10: save vault escrow, a holder's shares fall only in a call by it, its approved spender or operator.
+// VU-AC-10: ⭐ escrow aside, only a holder, its approved spender or its operator can lower its shares.
 rule acVuOnlyTheHolderOrItsDelegatesLowerItsShares(env e, method f, calldataarg args, address u)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;

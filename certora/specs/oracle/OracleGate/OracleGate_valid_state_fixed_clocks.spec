@@ -5,7 +5,7 @@ import "setup/OracleGate_fixed_clocks_definitions.spec";
 
 // The fixed gate's clocks: a waiting print is dated by its deadline when it goes live, one delay after its poke.
 
-// OG-VS-28: a print waiting to go live is due at most the longest print age and one delay after its signed time.
+// OG-VS-28: a waiting print falls due within the longest allowed age plus one delay after signing.
 invariant pendingDeadlineWithinTheLongestAgeAndOneDelayOfItsSignature(env e)
     ghostOgPendingRate128 != 0 => ghostOgPendingDeadline64
         <= ghostOgPendingPublishedAt64 + _OracleGate.TAU_O_MAX() + _OracleGate.ACTIVATION_DELAY()
@@ -14,7 +14,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) {
     SETUP_VS_OG(e, eFunc);
 } }
 
-// OG-VS-16a: a price update goes live within the gate's longest allowed age and one delay after its signed time.
+// OG-VS-16a: a price update goes live within the longest allowed age plus one delay after signing.
 // NOTE: The fixed gate dates a waiting print's acceptance at its deadline, one delay after the poke that judged it.
 invariant acceptedPrintObservedWithinTheLongestAgeAndOneDelayOfAcceptance(env e)
     ghostOgAcceptedPublishedAt64 != 0 => ghostOgAcceptedAt64
@@ -25,7 +25,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) {
     SETUP_VS_OG(e, eFunc);
 } }
 
-// OG-VS-17a: a registered currency's live rate went live before its move window ends, unless that window has ended.
+// OG-VS-17a: a registered currency's rate went live before its move window's end, unless that has passed.
 // NOTE: An activation dates the live rate at its deadline, and a door that rejects or rebinds rolls no window.
 invariant registeredAcceptanceBeforeWindowEndUnlessTheWindowEnded(env e)
     ghostOgAcceptedRate128 != 0 => (ghostOgAcceptedAt64 < ghostOgWindowEnd64

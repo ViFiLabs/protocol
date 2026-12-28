@@ -47,7 +47,7 @@ rule rcSsThePoolManagerCanCarryAnExactOutputSwap(env e, address sender, PoolIdLi
         "a trade sized by its output moves both reserves");
 }
 
-// SS-RC-03: the protocol can open an empty stable pool, its first deposit minting more than the locked minimum.
+// SS-RC-03: the protocol's first deposit can open an empty pool, minting more than the locked minimum.
 rule rcSsTheCoreCanOpenThePoolWithAFirstDeposit(env e, BaseCustomAccounting.AddLiquidityParams params) {
     setupssAMMHookValidState(e);
 
@@ -71,7 +71,7 @@ rule rcSsTheCoreCanAddToAFundedPool(env e, BaseCustomAccounting.AddLiquidityPara
     satisfy(supplyBefore != 0 && ghostSsTotalShares256 > activeBefore, "a later Guarantor can join the pool");
 }
 
-// SS-RC-06: the protocol can pay out an owner's pending shares once their lock has run, lowering both reserves.
+// SS-RC-06: the protocol can pay out an owner's pending shares after their lock, lowering both reserves.
 rule rcSsTheCoreCanPayOutAnOwnersPendingShares(env e, address owner,
     BaseCustomAccounting.RemoveLiquidityParams params)
 {
@@ -87,7 +87,7 @@ rule rcSsTheCoreCanPayOutAnOwnersPendingShares(env e, address owner,
         "a Guarantor whose lock ran out can be paid both currencies");
 }
 
-// SS-RC-08: the protocol can sweep a stable pool holding only its locked minimum back to an empty pool.
+// SS-RC-08: the protocol can sweep a pool holding only its locked minimum back to empty.
 rule rcSsTheCoreCanSweepAnAbandonedPoolBackToEmpty(env e, address to0, address to1) {
     setupssAMMHookValidState(e);
 
@@ -97,5 +97,35 @@ rule rcSsTheCoreCanSweepAnAbandonedPoolBackToEmpty(env e, address to0, address t
 
     satisfy(activeBefore == MINIMUM_LIQUIDITY_SS_CVL() && ghostSsTotalShares256 == 0,
         "an abandoned pool can be emptied for its next opening");
+}
+
+// SS-RC-18: the PoolManager can carry a fixed-input swap whose solved reserve needs the final correction.
+// NOTE: d and y are free monotone summaries; the three short answers are the model's, unshown for the real curve.
+rule rcSsThePoolManagerCanCarryAnExactInputSwapOnTheLastCorrection(env e, address sender,
+    PoolIdLibrary.PoolKey key, Hooks.SwapParams params, bytes hookData)
+{
+    setupssAMMHookValidState(e);
+    requireSsSwapOnTheBoundPool(key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks);
+    setupssAMMHookInSwap();
+    require(ghostSsWadScaleZero64 == 1 && ghostSsWadScaleOne64 == 1,
+        "SCOPE: two 18-decimal legs, where each reserve is its own WAD value");
+
+    mathint inBefore = params.zeroForOne ? ghostSsReserveZero128 : ghostSsReserveOne128;
+    mathint outBefore = params.zeroForOne ? ghostSsReserveOne128 : ghostSsReserveZero128;
+    uint256 a = _ssAMMHook.amplification();
+    uint256 dBefore = ghostSsAMMMathD(require_uint256(inBefore), require_uint256(outBefore), a);
+    uint256 known = require_uint256(inBefore - params.amountSpecified);
+    mathint first = ghostSsAMMMathY(known, dBefore, a);
+    require(ghostSsAMMMathD(known, require_uint256(first), a) < dBefore
+        && ghostSsAMMMathD(known, require_uint256(first + 1), a) < dBefore
+        && ghostSsAMMMathD(known, require_uint256(first + 2), a) < dBefore,
+        "SCOPE: the curve's answer and the next two candidates fall short of the invariant");
+
+    _ssAMMHook.beforeSwap(e, sender, key, params, hookData);
+
+    mathint inAfter = params.zeroForOne ? ghostSsReserveZero128 : ghostSsReserveOne128;
+    mathint outAfter = params.zeroForOne ? ghostSsReserveOne128 : ghostSsReserveZero128;
+    satisfy(params.amountSpecified < 0 && inAfter > inBefore && outAfter < outBefore,
+        "a trade sized by its input moves both reserves");
 }
 

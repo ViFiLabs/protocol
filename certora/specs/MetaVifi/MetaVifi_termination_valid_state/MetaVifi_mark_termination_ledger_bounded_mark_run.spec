@@ -13,7 +13,9 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
 
 // The ledger group.
 // UNSAFE: conf cuts addLiquidity from every property
+// UNSAFE: conf cuts the USDC cover to declareTermination, enforceTermination
 use invariant reservationWithinFloat;
+// UNSAFE: the mark inside these calls never raises the float, and moves no book and no venue's watermark
 use invariant custodySlackNonNegative;
 use invariant liveHeadroomNonNegative;
 use invariant redemptionSupplyIsPositionPlusParked;

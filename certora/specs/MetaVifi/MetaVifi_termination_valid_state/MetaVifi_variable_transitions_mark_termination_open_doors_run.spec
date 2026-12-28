@@ -1,4 +1,4 @@
-// Entry file for seven mark-scene variable transitions at the two doors a Timeout left open. Own file: the door twins.
+// Entry file for six mark transitions at two external functions a Timeout left open. Own file: two run files use it.
 
 import "../MetaVifi_state_variable_transitions/MetaVifi_variable_transitions.spec";
 import "../setup/termination/MetaVifi_mark_termination_solo.spec";
@@ -13,13 +13,12 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
 
 // UNSAFE: conf cuts addLiquidity from every property
 
-// Every other door read Verified in mark_termination_variable_transitions.conf, so a row fills only door by door:
-// those shipped legs plus both twins here, never one twin alone.
-// SCOPE: each conf runs these rules at one door by its "method" key, markYield or realizeForLoss, the two left open
-use rule vtMvTerminatedEscrowFallsOnlyByAFiatClaim;
+// Every other external function read Verified in mark_termination_variable_transitions.conf, so a row fills only
+// function by function: those shipped legs plus both twins here, never one twin alone.
+// SCOPE: each conf runs these rules at one external function by its "method" key, markYield or realizeForLoss
+use rule vtMvTerminatedEscrowNeverRises;
 use rule vtMvTerminatedEscrowFallsAtMostByTheBurnedValue;
-use rule vtMvRentBookFallsOnlyByARentClaim;
 use rule vtMvReservationMovesOnlyThroughItsVaultCalls;
 use rule vtMvManagerPurseMovesOnlyThroughItsFees;
-use rule vtMvLiveFeeBookFallsOnlyByTheMarkOrTermination;
 use rule vtMvRegisteredCurrencyKeepsItsTerms;
+use rule vtMvRegisteredCurrencyThetaFloorMovesOnlyThroughSetThetaMin;

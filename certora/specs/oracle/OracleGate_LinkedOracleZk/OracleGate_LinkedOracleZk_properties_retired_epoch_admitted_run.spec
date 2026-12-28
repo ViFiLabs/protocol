@@ -1,6 +1,6 @@
 // Entry file for the retired-epoch rule, the pending row as its writers leave it. Own file: that premise.
 
-import "OracleGate_LinkedOracleZk_properties_retired_epoch.spec";
+import "OracleGate_LinkedOracleZk_properties_retired_epoch_reach.spec";
 import "setup/OracleGate_LinkedOracleZk_pending_row_admitted_definitions.spec";
 
 // The scene's valid-state setup word for word, then the pending row as poke, resetAnchor and _clearPending

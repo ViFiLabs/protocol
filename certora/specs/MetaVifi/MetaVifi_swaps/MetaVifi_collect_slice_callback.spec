@@ -2,8 +2,11 @@
 
 import "../../shared/models/VARQCallback_cvl.spec";
 
-// MV-UT-146: the collect step an expansion runs asks only its own caller, once, for what the swap owes.
-rule utMvTheCollectStepCallsBackOnlyItsCaller(env e, address token, bytes32 id, uint256 owed, bytes data) {
+// MV-HL-255: the collect step an expansion runs calls back its own caller, once.
+// NOTE: The example's start is not real: the step asks for 0 tokens and the core is its own caller, which no swap
+// does. The claim holds for every ask.
+// UNSAFE: the example asks for 0 tokens, the core its own caller; we lose real calls
+rule hlMvTheCollectStepCallsBackOnlyItsCaller(env e, address token, bytes32 id, uint256 owed, bytes data) {
     mathint callsBefore = ghostVARQCallbackCalls;
 
     collect(e, token, id, owed, data);

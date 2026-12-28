@@ -1,13 +1,25 @@
 // The alias, methods entries and setup of the MetaVifi AYC cap slice's order spec, which imports this file.
 
-import "MetaVifi_ayc_fund_dispatch.spec";
-
 // Own scene over the real AycLib.lowerWatermarksForRaise and AycLib.read, two venue stand-ins by dispatch; no core.
 // UNSAFE: optimistic loop_iter 3 drops a registry past three venues.
 // UNSAFE: a venue that answers fewer than 32 bytes is out of scene.
 using AycLibCapOrderHarness as _AycOrder;
 
 methods {
+    // SAFE: a cut reads each venue off its stand-in; every rule here lists the two stand-ins alone
+    unresolved external in AycLib._ => DISPATCH [
+        _.valuationInUSDC(),
+        _.priceUpdatedAt(),
+        _.principal()
+    ] default NONDET;
+
+    // SAFE: a rule's own read of a venue runs in the harness and lands on the same stand-in as the cut's
+    unresolved external in AycLibCapOrderHarness._ => DISPATCH [
+        _.valuationInUSDC(),
+        _.priceUpdatedAt(),
+        _.principal()
+    ] default NONDET;
+
     function _AycOrder.lowerWatermarksForRaise(uint256) external;
     function _AycOrder.swapFirstTwoVenues() external;
     function _AycOrder.markedOf(address) external returns (uint256) envfree;

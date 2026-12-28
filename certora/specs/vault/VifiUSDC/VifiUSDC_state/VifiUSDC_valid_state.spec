@@ -3,7 +3,7 @@
 import "../setup/VifiUSDC_base.spec";
 import "../setup/VifiUSDC_definitions.spec";
 
-// VU-VS-02: the shares the vault holds in escrow cover every share requested into an epoch not yet priced.
+// VU-VS-02: the vault's escrowed shares cover every share requested into an epoch not yet priced.
 invariant escrowCoversEveryUnpricedRequest(env e)
     ghostERC20Balances128[_VifiUSDC][_VifiUSDC] >= ghostVuUnpricedSharesSum
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_FULL_VU(e, eFunc); } }
@@ -23,12 +23,12 @@ invariant batchIsTheSumOfRequests(env e)
     forall uint64 ep. ghostVuEpochSharesRequested256[ep] == VU_REQUESTED_SUM(ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_VU(e, eFunc); } }
 
-// VU-VS-06: a user never claims or clears more shares of an epoch than they requested into it.
+// VU-VS-06: a user never claims or clears more shares of an epoch than they requested.
 invariant controllerClaimsAtMostItsRequest(env e)
     forall uint64 ep. forall address c. ghostVuClaimed256[ep][c] <= ghostVuRequested256[ep][c]
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_FULL_VU(e, eFunc); } }
 
-// VU-VS-07: an epoch's claimed total equals the sum of what each user claimed or cleared in it.
+// VU-VS-07: an epoch's claimed total equals the sum of what its users claimed or cleared.
 invariant epochClaimTotalIsTheSumOfClaims(env e)
     forall uint64 ep. ghostVuEpochClaimedShares256[ep] == VU_CLAIMED_SUM(ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_VU(e, eFunc); } }
@@ -43,7 +43,7 @@ invariant outstandingObligationIsWhatOpenEpochsOwe(env e)
     ghostVuOutstandingObligation256 == ghostVuOpenObligationSum
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_FULL_VU(e, eFunc); } }
 
-// VU-VS-10: if each claimer's share fits (assumed), an epoch never pays out more USDC than reserved for it.
+// VU-VS-10: an epoch never pays out more USDC than reserved, if each claimer's share fits (assumed).
 // NOTE: Proved on the whole rule's run at every call but withdraw, decided by a run of its own with mulDiv bracketed.
 invariant epochDeliversAtMostItsFunding(env e)
     forall uint64 ep. ghostVuEpochDelivered256[ep] <= ghostVuEpochPaid256[ep]
@@ -123,9 +123,10 @@ invariant entryFeeWithinCap(env e)
     ghostVuEntryFeeBps16 <= MAX_ENTRY_FEE_BPS_VU_CVL()
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_VU(e, eFunc); } }
 
-// VU-VS-23: the exit fee never exceeds its 100 bps ceiling.
+// VU-VS-23: neither the exit fee nor any epoch's kept exit rate exceeds 100 bps.
 invariant exitFeeWithinCap(env e)
     ghostVuExitFeeBps16 <= MAX_EXIT_FEE_BPS_VU_CVL()
+    && (forall uint64 ep. ghostVuEpochExitFeeBps16[ep] <= MAX_EXIT_FEE_BPS_VU_CVL())
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_VU(e, eFunc); } }
 
 // VU-VS-24: the management fee never exceeds its 200 bps a year ceiling.
@@ -177,7 +178,7 @@ invariant controllerEpochListAscends(env e)
             => ghostVuControllerEpochsElements[c][i] < ghostVuControllerEpochsElements[c][j]
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_FULL_VU(e, eFunc); } }
 
-// VU-VS-33: with at most three list entries, an epoch queued for a user appears in that user's list of epochs.
+// VU-VS-33: with at most three entries, a user's list holds every epoch queued for them.
 invariant queuedEpochIsListed(env e)
     // PROVER: true only in the bounded regime (two entries per list as a call starts, one push), over three positions.
     forall uint64 ep. forall address c.
@@ -199,7 +200,7 @@ invariant claimHeadWithinList(env e)
     forall address c. ghostVuClaimHead256[c] <= ghostVuControllerEpochsLength[c]
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_VU(e, eFunc); } }
 
-// VU-VS-36: no epoch in a user's list of epochs is later than the epoch open for requests.
+// VU-VS-36: no epoch in a user's list is later than the epoch open for requests.
 invariant listedEpochNotPastTheOpenEpoch(env e)
     forall address c. forall uint256 i.
         i < ghostVuControllerEpochsLength[c] => ghostVuControllerEpochsElements[c][i] <= ghostVuEpochIndex64
@@ -250,7 +251,7 @@ invariant epochRemainderIsTheSumOfUnclaimed(env e)
     forall uint64 ep. ghostVuEpochSharesRequested256[ep] - ghostVuEpochClaimedShares256[ep] == VU_UNCLAIMED_SUM(ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } { preserved with (env eFunc) { SETUP_FULL_VU(e, eFunc); } }
 
-// VU-VS-47: an epoch never pays more than its claimed shares' pro rata part of what it owes.
+// VU-VS-47: an epoch never pays more than its claimed shares' pro-rata part of its debt.
 invariant epochDeliversAtMostItsClaimsWorth(env e)
     forall uint64 ep. ghostVuEpochDelivered256[ep] * ghostVuEpochSharesRequested256[ep]
         <= ghostVuEpochClaimedShares256[ep] * ghostVuEpochObligation256[ep]

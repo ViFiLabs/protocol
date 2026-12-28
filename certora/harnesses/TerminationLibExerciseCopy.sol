@@ -7,7 +7,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 // A byte-equal copy of the exercise leg of src/lib/TerminationLib.sol (terminate, its nine lines from the parked FT's
-// reach to the burn) and of the struct of working values they write, so a rule can run the leg alone (MV-UT-76): at
+// reach to the burn) and of the struct of working values they write, so a rule can run the leg alone (MV-HL-206): at
 // the door the release moves the same escrow in the same call. Only the entry and the function holding the nine lines
 // are new; nothing in the nine lines is changed. A script checks the copy against the source; a change to the source's
 // lines is a rebuild.

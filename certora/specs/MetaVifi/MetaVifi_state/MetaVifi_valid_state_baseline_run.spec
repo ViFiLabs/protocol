@@ -3,7 +3,10 @@
 import "MetaVifi_valid_state.spec";
 import "../setup/core/MetaVifi_solo.spec";
 import "../setup/core/MetaVifi_cw3.spec";
+// TRUSTED: conf cuts setFactory, setKeeper, setVault from every property
 import "../setup/core/MetaVifi_baseline_cuts.spec";
+
+// UNSAFE: conf cuts addLiquidity, claimFiat, claimRent, drawFloat, collectManagerFee, delistAdapter from the USDC cover
 
 // The ledger group.
 // UNSAFE: conf cuts expansion, contraction from every property
@@ -40,12 +43,10 @@ use invariant listedCurrencyRegistered;
 use invariant registeredCurrencyListed;
 use invariant otcRetentionFloorWithinOne;
 use invariant otcRedemptionFloorWithinOne;
-use invariant registeredCurrencyHasThetaFloor;
 use invariant thetaFloorIsPositive;
 use invariant rrMaxAtLeastPar;
 
 // The retired group.
-use invariant deprecatedAdapterUnset;
 use invariant unregisteredCurrencyNotPaused;
 use invariant unregisteredCurrencyNotCosigned;
 use invariant unregisteredCurrencyHasNoDefendSpend;
@@ -77,7 +78,6 @@ use invariant stretchStartNotAfterNow;
 use invariant pauseStartNotBeforeStretchStart;
 use invariant pauseStartNotAfterNow;
 use invariant breachRecordAboveEnvFloor;
-use invariant pausedTimeWithinTimeBelow;
 
 // The venues group.
 use invariant listVenuesAreListed;

@@ -35,7 +35,7 @@ override function mvAccrueManagerFeeCVL(uint256 amount) returns uint256 {
 
 // --- variable_transitions ---
 
-// VU-VT-27: a fee booking asks for the whole queue, keeps the unbooked part, and the purse gains the rest.
+// VU-VT-27: a fee booking asks for the whole queue and keeps only the unbooked part queued.
 rule vtVuAFeeBookingAsksForTheWholeQueueAndKeepsTheRest(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -56,7 +56,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
 
 // --- reachability ---
 
-// VU-RC-58: a funding call can book part of the fee queue and leave a nonzero part queued.
+// VU-RC-58: a funding call can book part of the fee queue and leave some queued.
 rule rcVuAFundingCallBooksPartOfTheFeeQueue(env e) {
     setupVifiUSDCValidState(e);
 

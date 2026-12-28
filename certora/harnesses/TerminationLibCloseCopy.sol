@@ -5,7 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 // A byte-equal copy of the close of src/lib/TerminationLib.sol (terminate, its seven lines from the holders' claim to
-// the new float) and of the struct of working values they write, so a rule can run the close alone (MV-UT-84): at the
+// the new float) and of the struct of working values they write, so a rule can run the close alone (MV-HL-212): at the
 // door these lines run after the exercise and the cancellation, on the escrow those leave. Only the entry and the
 // function holding the seven lines are new; nothing in the seven lines is changed. A script checks the copy against
 // the source; a change to the source's lines is a rebuild.

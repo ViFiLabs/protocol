@@ -26,11 +26,11 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
     return result;
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-206: with both venues read trusted, a raise lowers each by its share of the loss, within one unit.
+// MV-HL-288: one watermark cut takes each trusted venue's share of the loss, within one unit.
 // NOTE: A venue's share is the amount assigned times its fall over the two falls, so the order moves under a unit.
-rule utMvARaiseOverTwoTrustedVenuesLowersEachByItsShareWithinOneUnit(env e, uint256 realized) {
+rule hlMvARaiseOverTwoTrustedVenuesLowersEachByItsShareWithinOneUnit(env e, uint256 realized) {
     setupMvAycCapOrderSlice(e);
     require(mvAycCapOrderListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
     uint256 valueA;

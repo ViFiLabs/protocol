@@ -3,6 +3,7 @@
 import "MetaVifi_valid_state.spec";
 import "../setup/core/MetaVifi_solo.spec";
 import "../setup/core/MetaVifi_cw3.spec";
+// TRUSTED: conf cuts setFactory, setKeeper, setVault from every property
 import "../setup/core/MetaVifi_baseline_cuts.spec";
 
 // The core and the PoolManager are among the fiat token's bounded holders, as every call moving it needs.
@@ -16,6 +17,7 @@ function requireFiatHoldersBoundedMV() {
 
 // MV-VS-122: a registered currency's fiat token supply covers the PoolManager's fiat tokens and the parked fiat.
 // NOTE: The core's vpAMM position keeps its fiat tokens in the PoolManager, so the circulating fiat is never negative.
+// UNSAFE: no registration, mark, write-down, raise or termination; the keeper sends the fiat before addLiquidity
 invariant fiatSupplyCoversPoolAndParked(env e)
     ghostMvOneCurrencyFt != 0
         => ghostERC20TotalSupply256[ghostMvOneCurrencyFt]

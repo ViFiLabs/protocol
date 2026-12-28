@@ -24,19 +24,21 @@ override function burnSplitLegCVL(address leg, address caller, address from, uin
 }
 
 // MV-VT-56: an expansion never lowers the core's USDC balance.
-rule vtMvAnExpansionNeverLowersTheCoresUsdc(env e, bytes32 id, int256 amount, address recipient, bytes data) {
+// UNSAFE: it borrows one 100 USDC purchase, read, not run; desk shut, no venue listed; we lose other examples
+rule vtMvAnExpansionNeverLowersTheCoresUsdc(env e, method f, calldataarg args)
+filtered { f -> f.selector == sig:expansion(bytes32, int256, address, bytes).selector } {
     SETUP_MV(e, e);
 
     mathint usdcBefore = ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi];
 
-    expansion(e, id, amount, recipient, data);
+    f(e, args);
 
     assert(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] >= usdcBefore,
         "an expansion pays no USDC out of the core");
 }
 
-// MV-VT-57: a contraction lowers the core's USDC balance by at most the payout it returns.
-rule vtMvAContractionLowersTheCoresUsdcByAtMostItsPayout(env e, bytes32 id, int256 amount, address recipient,
+// MV-HL-140: a contraction lowers the core's USDC balance by at most the payout it returns.
+rule hlMvAContractionLowersTheCoresUsdcByAtMostItsPayout(env e, bytes32 id, int256 amount, address recipient,
     bytes data)
 {
     SETUP_MV(e, e);
@@ -51,7 +53,7 @@ rule vtMvAContractionLowersTheCoresUsdcByAtMostItsPayout(env e, bytes32 id, int2
         "a contraction pays out of the core no more USDC than its payout");
 }
 
-// MV-VT-61: an expansion or a contraction never lowers a fee book, the vault's or the rent book.
+// MV-VT-61: an expansion or contraction never lowers the vault's fee book or the rent book.
 rule vtMvASwapNeverLowersAFeeBook(env e, method f, calldataarg args)
 filtered {
     f -> f.selector == sig:expansion(bytes32, int256, address, bytes).selector
@@ -68,7 +70,7 @@ filtered {
     assert(ghostMvOneCurrencyBU256 >= rentBookBefore, "a swap never lowers the rent book");
 }
 
-// MV-VT-66: an expansion or a contraction mints FT and RT only to the core and burns them only from the core.
+// MV-VT-66: an expansion or contraction mints and burns FT and RT only at the core.
 rule vtMvASwapMintsAndBurnsTheLegsAtTheCoreOnly(env e, method f, calldataarg args)
 filtered {
     f -> f.selector == sig:expansion(bytes32, int256, address, bytes).selector
@@ -84,23 +86,26 @@ filtered {
 }
 
 // MV-VT-70: an expansion never raises the float.
-rule vtMvAnExpansionNeverRaisesTheFloat(env e, bytes32 id, int256 amount, address recipient, bytes data) {
+// UNSAFE: it borrows one 100 USDC purchase, read, not run; desk shut, no venue listed; we lose other examples
+rule vtMvAnExpansionNeverRaisesTheFloat(env e, method f, calldataarg args)
+filtered { f -> f.selector == sig:expansion(bytes32, int256, address, bytes).selector } {
     SETUP_MV(e, e);
 
     mathint floatBefore = ghostMvAU256;
 
-    expansion(e, id, amount, recipient, data);
+    f(e, args);
 
     assert(ghostMvAU256 <= floatBefore, "an expansion books none of its USDC into the float");
 }
 
 // MV-VT-71: a contraction never raises the float.
-rule vtMvAContractionNeverRaisesTheFloat(env e, bytes32 id, int256 amount, address recipient, bytes data) {
+rule vtMvAContractionNeverRaisesTheFloat(env e, method f, calldataarg args)
+filtered { f -> f.selector == sig:contraction(bytes32, int256, address, bytes).selector } {
     SETUP_MV(e, e);
 
     mathint floatBefore = ghostMvAU256;
 
-    contraction(e, id, amount, recipient, data);
+    f(e, args);
 
     assert(ghostMvAU256 <= floatBefore, "a contraction books nothing into the float");
 }

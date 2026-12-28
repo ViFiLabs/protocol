@@ -1,4 +1,4 @@
-// Depth removal, rate half: the protocol rate never falls. Own file: a half run alone, mulDiv bracketed by its two products.
+// Depth removal, rate half: the rate never falls, and how far it rises. Own file: mulDiv bracketed by its two products.
 
 import "MetaVifi_depth_slice_rate_and_headroom.spec";
 
@@ -23,9 +23,9 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
     return result;
 }
 
-// MV-UT-35b: the protocol rate, FT supply over RT supply, never falls in a depth removal.
+// MV-HL-179b: the protocol rate, FT supply over RT supply, never falls in a depth removal.
 // NOTE: At free values with mulDiv bracketed by its two products, which bind the quotient the shipped floor computes.
-rule utMvRemoveDepthNeverLowersTheProtocolRate(env e, bytes32 id, uint256 rOut) {
+rule hlMvRemoveDepthNeverLowersTheProtocolRate(env e, bytes32 id, uint256 rOut) {
     address ft = _AirlockDepthEscrow.fiatTokenOf(id);
     address rt = _AirlockDepthEscrow.redemptionTokenOf(id);
     require(ft != rt,
@@ -40,4 +40,26 @@ rule utMvRemoveDepthNeverLowersTheProtocolRate(env e, bytes32 id, uint256 rOut) 
 
     assert(fiatAfter * redemptionBefore >= fiatBefore * redemptionAfter,
         "a depth removal never lowers the protocol rate");
+}
+
+// MV-HL-220: a depth removal lifts the protocol rate only by rounding.
+// NOTE: The rise is under (RT exercised + 1) / (RT left) raw units. Each mulDiv is bracketed by its two products.
+rule hlMvRemoveDepthRaisesTheProtocolRateByUnderOneTokenPlusItsExercise(env e, bytes32 id, uint256 rOut) {
+    address ft = _AirlockDepthEscrow.fiatTokenOf(id);
+    address rt = _AirlockDepthEscrow.redemptionTokenOf(id);
+    require(ft != rt, "TRUSTED: ViFiFactory makes both legs fresh and apart");
+    mathint fiatBefore = ghostERC20TotalSupply256[ft];
+    mathint redemptionBefore = ghostERC20TotalSupply256[rt];
+
+    uint256 rExercised;
+    uint256 usdcToHub;
+    rExercised, usdcToHub = _AirlockDepthEscrow.removeDepth(e, id, rOut);
+
+    mathint fiatAfter = ghostERC20TotalSupply256[ft];
+    mathint redemptionAfter = ghostERC20TotalSupply256[rt];
+
+    assert(redemptionBefore > 0 && redemptionAfter > 0
+        => fiatAfter * 10^18 * redemptionBefore
+            < fiatBefore * 10^18 * redemptionAfter + (rExercised + 10^18) * redemptionBefore,
+        "the rate gains under the exercise plus one token over the tokens left");
 }

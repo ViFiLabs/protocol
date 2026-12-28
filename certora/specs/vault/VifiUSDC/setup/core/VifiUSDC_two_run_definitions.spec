@@ -42,6 +42,7 @@ persistent ghost mathint ghostTwoRunVuOutstandingObligation256;
 persistent ghost mapping(uint64 => mathint) ghostTwoRunVuEpochCutoffTime64;
 persistent ghost mapping(uint64 => mathint) ghostTwoRunVuEpochEligibleTime64;
 persistent ghost mapping(uint64 => bool) ghostTwoRunVuEpochFulfilled;
+persistent ghost mapping(uint64 => mathint) ghostTwoRunVuEpochExitFeeBps16;
 persistent ghost mapping(uint64 => mathint) ghostTwoRunVuEpochSharesRequested256;
 persistent ghost mapping(uint64 => mathint) ghostTwoRunVuEpochPE256;
 persistent ghost mapping(uint64 => mathint) ghostTwoRunVuEpochObligation256;
@@ -133,6 +134,8 @@ function saveVuTwoRunGhostsCVL() {
         ghostTwoRunVuEpochEligibleTime64@new[k0] == ghostVuEpochEligibleTime64[k0];
     havoc ghostTwoRunVuEpochFulfilled assuming forall uint64 k0.
         ghostTwoRunVuEpochFulfilled@new[k0] == ghostVuEpochFulfilled[k0];
+    havoc ghostTwoRunVuEpochExitFeeBps16 assuming forall uint64 k0.
+        ghostTwoRunVuEpochExitFeeBps16@new[k0] == ghostVuEpochExitFeeBps16[k0];
     havoc ghostTwoRunVuEpochSharesRequested256 assuming forall uint64 k0.
         ghostTwoRunVuEpochSharesRequested256@new[k0] == ghostVuEpochSharesRequested256[k0];
     havoc ghostTwoRunVuEpochPE256 assuming forall uint64 k0. ghostTwoRunVuEpochPE256@new[k0] == ghostVuEpochPE256[k0];
@@ -241,6 +244,8 @@ function putBackVuTwoRunGhostsCVL() {
         ghostVuEpochEligibleTime64@new[k0] == ghostTwoRunVuEpochEligibleTime64[k0];
     havoc ghostVuEpochFulfilled assuming forall uint64 k0.
         ghostVuEpochFulfilled@new[k0] == ghostTwoRunVuEpochFulfilled[k0];
+    havoc ghostVuEpochExitFeeBps16 assuming forall uint64 k0.
+        ghostVuEpochExitFeeBps16@new[k0] == ghostTwoRunVuEpochExitFeeBps16[k0];
     havoc ghostVuEpochSharesRequested256 assuming forall uint64 k0.
         ghostVuEpochSharesRequested256@new[k0] == ghostTwoRunVuEpochSharesRequested256[k0];
     havoc ghostVuEpochPE256 assuming forall uint64 k0. ghostVuEpochPE256@new[k0] == ghostTwoRunVuEpochPE256[k0];

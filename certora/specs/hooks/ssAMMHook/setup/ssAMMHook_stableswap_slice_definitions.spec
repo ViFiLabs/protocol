@@ -24,7 +24,7 @@ definition SS_SYMMETRY_SLACK() returns mathint = 2;
 // The inputs of one d call inside the bounded regime.
 function requireStableswapSliceD(uint256 x, uint256 y, uint256 a) {
     require(x <= MAX_RESERVE_STABLESWAP_SLICE() && y <= MAX_RESERVE_STABLESWAP_SLICE(),
-        "UNSAFE: reserves of at most 5, the box in which d settles within the unrolled three steps");
+        "UNSAFE: reserves of at most 5, a box small enough for d to settle in a few steps");
     require(a <= MAX_AMPLIFICATION_STABLESWAP_SLICE(),
         "UNSAFE: amplification below MAX_SSAMM_A, checked by the factory on its parameter only");
 }
@@ -32,7 +32,7 @@ function requireStableswapSliceD(uint256 x, uint256 y, uint256 a) {
 // The inputs of one y call inside the bounded regime.
 function requireStableswapSliceY(uint256 x, uint256 dInvariant, uint256 a) {
     require(dInvariant <= MAX_INVARIANT_STABLESWAP_SLICE(),
-        "UNSAFE: an invariant of at most 10, the box in which y settles within the unrolled three steps");
+        "UNSAFE: an invariant of at most 10, a box small enough for y to settle in a few steps");
     require(a <= MAX_AMPLIFICATION_STABLESWAP_SLICE(),
         "UNSAFE: amplification below MAX_SSAMM_A, checked by the factory on its parameter only");
 }

@@ -1,4 +1,4 @@
-// With the pocket below the counted value, the venue can refuse the part the core's fund asks. Own file: its own definitions.
+// With a pocket below the counted value, the core's partial ask can be refused. Own file: its own definitions.
 
 import "setup/SusdsAdapter_base.spec";
 import "setup/SusdsAdapter_properties_rate_definitions.spec";
@@ -17,7 +17,7 @@ override function setupSusdsAdapterModels() {
 
 // --- reachability ---
 
-// SA-RC-10: with the pocket below the counted value, the venue can refuse the part the core's fund asks.
+// SA-RC-10: with a pocket below the counted value, the core's partial ask can be refused.
 rule rcAySusdsWithThePocketBelowTheValueTheFundsPartCanBeRefused(env e, uint256 need) {
     setupBaseAYCAdapterValidState(e);
 

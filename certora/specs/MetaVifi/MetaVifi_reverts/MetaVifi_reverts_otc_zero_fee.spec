@@ -7,8 +7,8 @@ import "../setup/core/MetaVifi_baseline_cuts.spec";
 
 // --- reverts ---
 
-// MV-RV-246: setting the desk's prices is refused for any nonzero price while the currency's fee is zero.
-// NOTE: The deployment's config sets a zero fee; the rule reads no config, so that is its limit, not its claim.
+// MV-RV-246: no nonzero desk price can be set while the currency's fee is zero.
+// NOTE: The client's config sets a 20 bps fee, so a deployed currency is outside this case; it reads no config.
 rule rvMvSetOtcPricesRefusesANonzeroPriceWhileTheFeeIsZero(env e, bytes32 ccy, uint256 pFwd, uint256 pRev) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();

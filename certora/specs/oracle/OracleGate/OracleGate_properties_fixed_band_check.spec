@@ -1,4 +1,4 @@
-// Band and budget setters refuse exactly a wrong caller, a value out of range or one crossing the other. Own file: by topic only.
+// Band and budget setters refuse exactly a wrong caller, a value out of range or one crossing the other; a budget retune never blocks a live-rate print. Own file: by topic only.
 
 import "OracleGate_valid_state_band_within_budget.spec";
 import "OracleGate_valid_state_pending_order.spec";
@@ -9,9 +9,29 @@ override function setupOracleGateModels() {
     setupOracleGateNeighbours();
 }
 
+// --- high_level ---
+
+// OG-HL-27a: right after a move budget retune, poke never refuses a live-rate print for the budget.
+// NOTE: The live rate is the one rate() serves, a matured waiting print included, which poke then measures from.
+// NOTE: The retune and the poke share a block.
+rule hlOgAMoveBudgetRetuneNeverBlocksAPrintAtTheLiveRate(env e, uint64 value) {
+    setupOracleGateFixedValidState(e);
+
+    _OracleGate.setMoveBudgetBps(e, ghostOgCurrencyId, value);
+
+    mathint printRate = ogPrintRate();
+    mathint liveRate = _OracleGate.rate(e, ghostOgCurrencyId);
+
+    bool accepted; uint256 newRate; DataTypes.RejectReason reason;
+    accepted, newRate, reason = _OracleGate.poke(e, ghostOgCurrencyId);
+
+    assert(printRate == liveRate => reason != DataTypes.RejectReason.MOVE_BUDGET,
+        "a print at the live rate is never refused for the budget");
+}
+
 // --- reverts ---
 
-// OG-RV-11a: setting a band fails exactly for a refused caller, a band out of range or a band above the budget.
+// OG-RV-11a: a band change fails exactly when unauthorized, out of range or above the budget.
 rule rvOgSetBandBpsRevertsIffRefusedOutsideTheCapsOrAboveTheBudget(env e, uint64 value) {
     setupOracleGateFixedValidState(e);
 
@@ -27,7 +47,7 @@ rule rvOgSetBandBpsRevertsIffRefusedOutsideTheCapsOrAboveTheBudget(env e, uint64
         "setBandBps fails exactly on a refused caller, a band past the caps or a band above the budget");
 }
 
-// OG-RV-13a: setting a budget fails exactly for a refused caller, a budget out of range or one below the band.
+// OG-RV-13a: a budget change fails exactly when unauthorized, out of range or below the band.
 rule rvOgSetMoveBudgetBpsRevertsIffRefusedOutsideTheCapsOrBelowTheBand(env e, uint64 value) {
     setupOracleGateFixedValidState(e);
 
@@ -50,12 +70,25 @@ rule rvOgSetGuardAdmitsAnAllowedCallerWithinTheCapsAndTheBudget(env e, DataTypes
     bool allowed = ogGovernanceAllows(e.msg.sender, sig:setGuard(bytes32, DataTypes.OracleGuardParams).selector);
     bool withinCaps = ogGuardWithinCaps(limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM,
         limits.tauStale);
+    bool bandWithinBudget = limits.bandBps <= limits.moveBudgetBps;
     require(allowed, "SCOPE: a caller the governance allows");
     require(withinCaps, "SCOPE: limits inside the caps");
-    require(limits.bandBps <= limits.moveBudgetBps, "SCOPE: a band within its move budget, as the fixed guard needs");
+    require(bandWithinBudget, "SCOPE: a band within its move budget, as the fixed guard needs");
 
     _OracleGate.setGuard@withrevert(e, ghostOgCurrencyId, limits);
     bool reverted = lastReverted;
 
     assert(!reverted, "an allowed guard retune within the caps and its budget always goes through");
+}
+
+// OG-RV-22a: setting a guard whose band is above its move budget fails.
+rule rvOgSetGuardRefusesABandAboveItsMoveBudget(env e, DataTypes.OracleGuardParams limits) {
+    setupOracleGateFixedValidState(e);
+
+    bool bandWithinBudget = limits.bandBps <= limits.moveBudgetBps;
+
+    _OracleGate.setGuard@withrevert(e, ghostOgCurrencyId, limits);
+    bool reverted = lastReverted;
+
+    assert(!bandWithinBudget => reverted, "a guard whose band is above its move budget is refused");
 }

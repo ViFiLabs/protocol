@@ -67,7 +67,7 @@ function keysHookedKeyWellFormed(address c0, address c1, mathint fee, mathint ti
 
 // --- reverts ---
 
-// MV-RV-141: the key check refuses a vpAMM key off the sorted FT-RT pair, a wrong order flag, or a foreign hook.
+// MV-RV-141: the key check refuses a vpAMM key with a wrong pair, token order or hook.
 rule rvMvKeyCheckRefusesAVpammKeyOffItsPairOrderOrHook(bytes32 id, DataTypes.Currency c, address usdc) {
     address ft = c.ft;
     address rt = c.rt;
@@ -83,7 +83,7 @@ rule rvMvKeyCheckRefusesAVpammKeyOffItsPairOrderOrHook(bytes32 id, DataTypes.Cur
         "a vpAMM key off its pair, its token order or the factory's hook is refused");
 }
 
-// MV-RV-142: the key check refuses a stable pool key off the sorted FT-rwaFiat pair or without its own hook.
+// MV-RV-142: the key check refuses an ssAMM key off its pair or without its own hook.
 rule rvMvKeyCheckRefusesAnSsammKeyOffItsPairOrUnbound(bytes32 id, DataTypes.Currency c, address usdc) {
     bool wellFormed = keysHookedKeyWellFormed(c.ssammKey.currency0, c.ssammKey.currency1, c.ssammKey.fee,
         c.ssammKey.tickSpacing, c.ssammKey.hooks, c.ft, c.rwaFiat);
@@ -104,7 +104,7 @@ rule rvMvKeyCheckRefusesAVarqKeyWithAFee(bytes32 id, DataTypes.Currency c, addre
     assert(charges => reverted, "a VARQ key that charges a fee is refused");
 }
 
-// MV-RV-144: the key check refuses a VARQ key off the sorted FT-USDC pair, with no hook or another key's hook.
+// MV-RV-144: the key check refuses a VARQ key off its pair or without its own hook.
 rule rvMvKeyCheckRefusesAVarqKeyOffItsPairOrUnbound(bytes32 id, DataTypes.Currency c, address usdc) {
     bool wellFormed = keysHookedKeyWellFormed(c.varqKey.currency0, c.varqKey.currency1, c.varqKey.fee,
         c.varqKey.tickSpacing, c.varqKey.hooks, c.ft, usdc);

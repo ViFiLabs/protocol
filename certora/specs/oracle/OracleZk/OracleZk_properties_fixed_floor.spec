@@ -1,4 +1,4 @@
-// A currency's stored print is rewritten only above the gate's floor, or cleared by a rebind. Own file: by topic only.
+// A stored print is rewritten only above the gate's floor, or cleared by a rebind. Own file: by topic only.
 
 import "OracleZk_valid_state.spec";
 import "setup/OracleZk_solo.spec";
@@ -6,7 +6,7 @@ import "setup/OracleZk_properties_definitions.spec";
 
 // --- variable_transitions ---
 
-// OZ-VT-02a: a currency's stored print is rewritten only above the gate's floor, or cleared by a rebind.
+// OZ-VT-02a: a stored print is rewritten only above the gate's floor, or cleared by a rebind.
 // NOTE: The floor is the gate's newest accepted print, waiting or live, which the fixed publishRate orders a proof by.
 rule vtOzAPrintIsRewrittenOnlyAboveTheGatesFloorOrClearedByARebind(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
@@ -28,23 +28,34 @@ filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
         "a print is rewritten only above the gate's floor, or cleared by a rebind");
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// OZ-UT-15a: registering a proof request clears its own currency's stored print and keeps every other one.
-rule utOzRegisterProofRequestClearsItsOwnPrintAndKeepsTheOthers(env e, bytes32 id, bytes32 anyId,
+// OZ-HL-16a: registering a proof request clears its own currency's stored print.
+rule hlOzRegisterProofRequestClearsItsOwnPrint(env e, bytes32 id, DataTypes.RateProofRequestParams request) {
+    setupOracleZkValidState(e);
+
+    _OracleZk.registerProofRequest(e, id, request);
+
+    uint256 rateAfter; uint64 publishedAfter;
+    rateAfter, publishedAfter = _OracleZk.latestPrint(e, id);
+
+    assert(rateAfter == 0 && publishedAfter == 0, "a rebind clears its own currency's stored print");
+}
+
+// OZ-HL-16b: registering a proof request keeps every other currency's stored print.
+rule hlOzRegisterProofRequestKeepsEveryOtherCurrencysPrint(env e, bytes32 id, bytes32 otherId,
     DataTypes.RateProofRequestParams request)
 {
     setupOracleZkValidState(e);
 
     uint256 rateBefore; uint64 publishedBefore;
-    rateBefore, publishedBefore = _OracleZk.latestPrint(e, anyId);
+    rateBefore, publishedBefore = _OracleZk.latestPrint(e, otherId);
 
     _OracleZk.registerProofRequest(e, id, request);
 
     uint256 rateAfter; uint64 publishedAfter;
-    rateAfter, publishedAfter = _OracleZk.latestPrint(e, anyId);
+    rateAfter, publishedAfter = _OracleZk.latestPrint(e, otherId);
 
-    assert(anyId == id => rateAfter == 0 && publishedAfter == 0, "a rebind clears its own currency's stored print");
-    assert(anyId != id => rateAfter == rateBefore && publishedAfter == publishedBefore,
+    assert(otherId != id => rateAfter == rateBefore && publishedAfter == publishedBefore,
         "a rebind keeps every other currency's stored print as it was");
 }

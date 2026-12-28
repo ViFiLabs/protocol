@@ -15,7 +15,7 @@ override function setupERC4626AdapterModels() {
 
 // --- reverts ---
 
-// AY-RV-02a: only a stranger, an overflow or a refusing vault fails a funded deposit into a supported vault.
+// AY-RV-02a: a funded deposit into a supported vault fails only for a stranger, overflow or refusal.
 rule rvAyDepositIntoASupportedVaultFailsOnlyForAStrangerAnOverflowOrARefusingVault(env e, uint256 usdcIn) {
     setupBaseAYCAdapterValidState(e);
 

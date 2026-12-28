@@ -10,7 +10,7 @@ import "../setup/otc/MetaVifi_otc_slice_definitions_door_mint.spec";
 
 // --- reachability ---
 
-// MV-RC-216: with one listed currency, a forward fill can clear under the mint price, at the block's price.
+// MV-RC-216: a forward fill can clear under the mint price, at the block's price.
 rule rcMvAForwardFillCanClearUnderTheMintPrice(env e, bytes32 ccy, uint256 usdIn) {
     otcBandScene(ccy);
 

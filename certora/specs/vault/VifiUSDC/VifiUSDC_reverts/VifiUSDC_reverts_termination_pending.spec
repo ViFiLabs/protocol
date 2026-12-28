@@ -77,7 +77,7 @@ rule rvVuMintRefusesWhileATerminationIsPending(env e, uint256 shares, address re
 
 // --- reach ---
 
-// VU-RC-56: with a termination pending and its gate answering, a pricing, a deposit and a mint each reach the gate.
+// VU-RC-56: with a termination pending, a pricing, a deposit and a mint each reach its gate.
 rule rcVuEachPricingDoorReachesTheTerminationGate(env e, uint256 assets, uint256 shares, address receiver) {
     setupVifiUSDCValidState(e);
     require(ghostVuTpGateReads == 0, "SCOPE: no gate read before the calls");

@@ -4,7 +4,7 @@ import "MetaVifi_reachability.spec";
 
 // --- reachability ---
 
-// MV-RC-05c: with the OTC desk off, an exact-in mint while the books' rate is under the oracle's can raise headroom.
+// MV-RC-05c: with the desk off, an exact-in mint from below the oracle rate can raise headroom.
 rule rcMvAnExactInExpansionBelowOracleRateWithTheDeskOffCanRaiseHeadroom(env e, bytes32 id, int256 amount,
     address recipient, bytes data)
 {
@@ -26,7 +26,7 @@ rule rcMvAnExactInExpansionBelowOracleRateWithTheDeskOffCanRaiseHeadroom(env e, 
     satisfy(belowOracleRate && headroomAfter > headroomBefore, "an exact-in mint below oR can grow the headroom");
 }
 
-// MV-RC-05d: with the OTC desk off, an exact-out mint while the books' rate is under the oracle's can raise headroom.
+// MV-RC-05d: with the desk off, an exact-out mint from below the oracle rate can raise headroom.
 rule rcMvAnExactOutExpansionBelowOracleRateWithTheDeskOffCanRaiseHeadroom(env e, bytes32 id, int256 amount,
     address recipient, bytes data)
 {

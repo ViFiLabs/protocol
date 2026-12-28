@@ -6,11 +6,11 @@ import "../setup/termination/MetaVifi_theta_clock_slice_fixed_definitions.spec";
 // The theta clock slice's claims restated for the fixed clock: a net breach total, saved when a stretch below ends
 // and capped at the grace window, run down at half rate above the floor, the record cleared when it reaches zero.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-11a: below the floor, while either pause runs, a theta clock's breach time stays fixed.
+// MV-HL-158a: below the floor, a theta clock's breach time stands still while either pause runs.
 // NOTE: Below the floor only: above it, the fixed clock runs its saved total down through a pause.
-rule utMvBreachTimeHoldsWhileAPauseRunsBelowTheFloor(uint256 t1, uint256 t2, uint256 cUntil, uint256 gUntil) {
+rule hlMvBreachTimeHoldsWhileAPauseRunsBelowTheFloor(uint256 t1, uint256 t2, uint256 cUntil, uint256 gUntil) {
     requireInvariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder();
     requireInvariant mvAnOpenRecordKeepsAStretchStart();
     require(_ThetaClockAnswers.below(), "SCOPE: a stretch below the floor");
@@ -24,8 +24,8 @@ rule utMvBreachTimeHoldsWhileAPauseRunsBelowTheFloor(uint256 t1, uint256 t2, uin
     assert(breachAtLater == breachAtFirst, "below the floor the breach time is the same at both moments of a pause");
 }
 
-// MV-UT-13a: a breach record clears only when its net breach time reads zero.
-rule utMvARecordClearsOnlyAtAZeroBreachTime(env e, bool below, uint256 t, uint256 cUntil, uint256 gUntil,
+// MV-HL-160a: a breach record clears only when its net breach time reads zero.
+rule hlMvARecordClearsOnlyAtAZeroBreachTime(env e, bool below, uint256 t, uint256 cUntil, uint256 gUntil,
     uint256 grace)
 {
     requireInvariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder();
@@ -39,8 +39,8 @@ rule utMvARecordClearsOnlyAtAZeroBreachTime(env e, bool below, uint256 t, uint25
     assert(recordLeft => breachBefore == 0, "a record clears only once its net breach time reads zero");
 }
 
-// MV-UT-109a: a dip below the floor that starts and ends at one timestamp keeps the recovery it interrupted.
-rule utMvADipWithinOneTimestampKeepsTheRecovery(env e, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) {
+// MV-HL-229a: a dip that starts and ends at one timestamp keeps the recovery it interrupted.
+rule hlMvADipWithinOneTimestampKeepsTheRecovery(env e, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) {
     requireInvariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder();
     requireInvariant mvAnOpenRecordKeepsAStretchStart();
     require(_ThetaClockAnswers.breachedAt() != 0 && !_ThetaClockAnswers.below()
@@ -56,9 +56,8 @@ rule utMvADipWithinOneTimestampKeepsTheRecovery(env e, uint256 t, uint256 cUntil
         "a dip within one timestamp keeps the recovery it interrupted and the total it saved");
 }
 
-// MV-UT-110a: a dip below the floor with no pause running adds exactly its length to the saved total, after the
-// recovery it cut, capped at the grace window.
-rule utMvADipAddsItsLengthToTheSavedTotal(env e, uint256 t1, uint256 t2, uint256 cUntil, uint256 gUntil,
+// MV-HL-230a: with no pause, the saved total gains a dip's length, capped at the grace window.
+rule hlMvADipAddsItsLengthToTheSavedTotal(env e, uint256 t1, uint256 t2, uint256 cUntil, uint256 gUntil,
     uint256 grace)
 {
     requireInvariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder();
@@ -78,15 +77,14 @@ rule utMvADipAddsItsLengthToTheSavedTotal(env e, uint256 t1, uint256 t2, uint256
         "the saved total rises by the dip's own seconds, after the recovery it cut, up to the grace window");
 }
 
-// MV-UT-111a: a lift above the floor saves the breach time it reached, capped at the grace window, and the breach
-// time never rises after it.
-rule utMvALiftSavesItsBreachTimeAndNeverRaisesIt(env e, uint256 t, uint256 later, uint256 cUntil, uint256 gUntil,
+// MV-HL-231a: a lift above the floor saves its breach time, capped at the grace window.
+rule hlMvALiftSavesItsBreachTimeCappedAtTheGraceWindow(env e, uint256 t, uint256 cUntil, uint256 gUntil,
     uint256 grace)
 {
     requireInvariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder();
     requireInvariant mvAnOpenRecordKeepsAStretchStart();
-    require(_ThetaClockAnswers.below() && _ThetaClockAnswers.since() <= t && t <= later,
-        "SCOPE: a lift at t in a stretch below, read again later");
+    require(_ThetaClockAnswers.below() && _ThetaClockAnswers.since() <= t,
+        "SCOPE: a lift at t in a stretch below");
     require(_ThetaClockAnswers.belowFor() <= grace,
         "SAFE: the core passes its one grace window to every step, and each lift saves at most that window");
     uint256 reached = _ThetaClockAnswers.breachTime(t, cUntil, gUntil);
@@ -96,12 +94,28 @@ rule utMvALiftSavesItsBreachTimeAndNeverRaisesIt(env e, uint256 t, uint256 later
 
     assert(to_mathint(atLift) == (reached < grace ? to_mathint(reached) : to_mathint(grace)),
         "at the lift the breach time reads the time it reached, capped at the grace window");
+}
+
+// MV-HL-231b: after a lift, the breach time never rises while theta stays above the floor.
+rule hlMvAfterALiftTheBreachTimeNeverRises(env e, uint256 t, uint256 later, uint256 cUntil, uint256 gUntil,
+    uint256 grace)
+{
+    requireInvariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder();
+    requireInvariant mvAnOpenRecordKeepsAStretchStart();
+    require(_ThetaClockAnswers.below() && _ThetaClockAnswers.since() <= t && t <= later,
+        "SCOPE: a lift at t in a stretch below, read again later");
+    require(_ThetaClockAnswers.belowFor() <= grace,
+        "SAFE: the core passes its one grace window to every step, and each lift saves at most that window");
+
+    _ThetaClockAnswers.step(e, false, t, cUntil, gUntil, grace);
+    uint256 atLift = _ThetaClockAnswers.breachTime(t, cUntil, gUntil);
+
     assert(_ThetaClockAnswers.breachTime(later, cUntil, gUntil) <= atLift,
         "after the lift the breach time never rises");
 }
 
-// MV-UT-112a: on the fixed clock, while a breach record cures, a step below the floor keeps its breach time.
-rule utMvAStepIntoAStretchBelowKeepsTheBreachTimeOnTheFixedClock(env e, uint256 t, uint256 cUntil, uint256 gUntil,
+// MV-HL-232a: while a breach record cures, a new dip starts from the breach time then left.
+rule hlMvAStepIntoAStretchBelowKeepsTheBreachTimeOnTheFixedClock(env e, uint256 t, uint256 cUntil, uint256 gUntil,
     uint256 grace)
 {
     requireInvariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder();

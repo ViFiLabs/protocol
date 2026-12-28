@@ -1,6 +1,6 @@
 // Waiting print: signed by its deadline, charged in its window, dated no later; none waiting, no charge. Own file: gate invariants read it.
 
-// OG-VS-29: a waiting print is signed by its deadline, and that deadline is at or above the minimum block time.
+// OG-VS-29: a waiting print's deadline is never before its signing or the minimum block time.
 // NOTE: The fix chain's pending row, as every poke that leaves a print waiting writes it.
 invariant pendingPrintSignedByItsDeadlineAboveTheFloor(env e)
     ghostOgPendingRate128 != 0 => (ghostOgPendingPublishedAt64 <= ghostOgPendingDeadline64
@@ -10,7 +10,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SET
 // The fix chain's pending row: while the window a waiting print was charged to is the current one, its charge is
 // part of the moves spent in that window, as the poke that charged it wrote them.
 
-// OG-VS-30: in its own window, a waiting print's charge is part of the moves spent in that window.
+// OG-VS-30: in its own window, a waiting print's charge is part of the spent moves.
 invariant pendingChargeWithinTheSpentMovesOfItsWindow(env e)
     ghostOgPendingRate128 != 0 && ghostOgPendingChargeWindowEnd64 == ghostOgWindowEnd64
         => ghostOgPendingChargeBps32 <= ghostOgMoveAccumBps64

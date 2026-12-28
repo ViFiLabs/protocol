@@ -1,4 +1,4 @@
-// What a depth removal asks of the pool, keeps in circulation and refuses. Own file: by topic only.
+// What a depth removal asks of the pool, keeps in circulation and refuses, and that the parked books pay first. Own file: by topic only.
 
 import "../../shared/math.spec";
 import "../../shared/bitops.spec";
@@ -10,10 +10,10 @@ import "../../shared/models/PoolManager_cvl.spec";
 import "../../shared/models/PoolManager_removal_tie_none.spec";
 import "../setup/depth/MetaVifi_depth_slice_definitions.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-10: a removal asks at most the pre-pull pool reserve less what an exit of all circulating fiat buys.
-rule utMvRemoveDepthAsksAtMostThePoolReserveAWholeExitDoesNotNeed(env e, bytes32 id, uint256 rOut) {
+// MV-HL-157: a depth removal never asks the pool for RT a whole exit would buy.
+rule hlMvRemoveDepthAsksAtMostThePoolReserveAWholeExitDoesNotNeed(env e, bytes32 id, uint256 rOut) {
     uint256 poolRedemption;
     uint256 poolFiat;
     poolRedemption, poolFiat = _AirlockDepth.poolReserves(id);
@@ -26,9 +26,8 @@ rule utMvRemoveDepthAsksAtMostThePoolReserveAWholeExitDoesNotNeed(env e, bytes32
         "a pull leaves the pool what an exit of all circulating fiat buys");
 }
 
-// MV-UT-25: a depth removal keeps the fiat tokens in circulation, the supply less the PoolManager's and the parked
-// ones: it moves the parked fiat by what it pulls from the pool less what it burns.
-rule utMvRemoveDepthKeepsTheCirculatingFiat(env e, bytes32 id, uint256 rOut) {
+// MV-HL-170: a depth removal leaves the FT outside the pool and parked book as it was.
+rule hlMvRemoveDepthKeepsTheCirculatingFiat(env e, bytes32 id, uint256 rOut) {
     address ft = _AirlockDepth.fiatTokenOf(id);
     address rt = _AirlockDepth.redemptionTokenOf(id);
     address pm = _AirlockDepth.poolManagerOf(e);
@@ -50,9 +49,20 @@ rule utMvRemoveDepthKeepsTheCirculatingFiat(env e, bytes32 id, uint256 rOut) {
         == circulatingBefore, "a depth removal keeps the fiat tokens in circulation");
 }
 
+// MV-HL-190: a depth removal the parked books cover leaves the core's pool position as it was.
+rule hlMvRemoveDepthTheParkedBooksCoverLeavesThePool(env e, bytes32 id, uint256 rOut) {
+    mathint poolPart = mvDepthPoolPart(id, rOut);
+    uint256 positionBefore = _AirlockDepth.positionRedemptionOf(id);
+
+    _AirlockDepth.removeDepth(e, id, rOut);
+
+    assert(poolPart == 0 => _AirlockDepth.positionRedemptionOf(id) == positionBefore,
+        "the pool keeps its position when the parked books pay the removal");
+}
+
 // --- reachability ---
 
-// MV-RC-15: a depth removal can pull redemption tokens from the pool past what the parked books cover.
+// MV-RC-15: a depth removal can pull RT from the pool past what the parked books cover.
 // NOTE: The witness is found at one point, every pool at price one, block fields at zero, values no deployment holds.
 rule rcMvRemoveDepthCanPullFromThePool(env e, bytes32 id, uint256 rOut) {
     uint256 poolRedemption;
@@ -72,7 +82,7 @@ rule rcMvRemoveDepthCanPullFromThePool(env e, bytes32 id, uint256 rOut) {
 
 // --- reverts ---
 
-// MV-RV-04: a depth removal refuses a pull from the pool above the residual depth.
+// MV-RV-04: a depth removal refuses to pull more from the pool than the residual depth.
 rule rvMvRemoveDepthRefusesAPullAboveTheResidualDepth(env e, bytes32 id, uint256 rOut) {
     uint256 residual = _AirlockDepth.residualDepth(id);
     mathint poolPart = mvDepthPoolPart(id, rOut);

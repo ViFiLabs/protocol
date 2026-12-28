@@ -12,23 +12,22 @@ function mvRequireALiquidityUnderTwoToThe96(bytes32 id) {
         _AirlockDepth.vpammFeeOf(id), _AirlockDepth.vpammTickSpacingOf(id), _AirlockDepth.vpammHooksOf(id));
     require(ghostPoolManagerLiquidity128[manager][pid] < 2 ^ 96
         && (forall bytes32 position. ghostPoolManagerPositionLiquidity128[manager][pid][position] < 2 ^ 96),
-        "SCOPE: a pool and position liquidity under 2^96, about 2.2e9 RT at NGN's rate, the lighter twin's range");
+        "UNSAFE: a pool and position liquidity under 2^96, about 2.2e9 RT at NGN's rate, the lighter twin's range");
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-140e: with FT first and the liquidity under 2^96, a whole capacity removal raises its hub by the capacity
-// less one unit.
+// MV-HL-250e: FT first, liquidity under 2^96, in-range price: whole removals are at most one unit short.
 // NOTE: The split run's FT-first rule at a liquidity under 2^96; in the pool price range where the balanced pull
 // floors under one unit.
-rule utMvAWholeCapacityRemovalWithFtFirstAtABoundedLiquidityRaisesItsHubByTheCapacityLessOneUnit(env e, bytes32 id) {
+rule hlMvAWholeCapacityRemovalWithFtFirstAtABoundedLiquidityRaisesItsHubByTheCapacityLessOneUnit(env e, bytes32 id) {
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
         "SAFE: the two full-range prices at TickMath's own values, which the scene leaves to a monotone ghost");
     ghostDepthTieId = id;
     require(!_AirlockDepth.isTerminated(id) && e.msg.value == 0 && mvDepthCapacityBooksHold(id),
         "SCOPE: a live currency whose books hold, as the whole capacity reach's");
-    require(_AirlockDepth.ftIsCurrency0Of(id), "SCOPE: FT sorts first; the other order is the next rule's half");
+    require(_AirlockDepth.ftIsCurrency0Of(id), "SAFE: FT sorts first, the token order the title names");
     mvRequireAPoolPriceWhosePullFloorsUnderOneUnit(id);
     mvRequireALiquidityUnderTwoToThe96(id);
     uint256 capacity = _AirlockDepth.liquidCapacity(id);
@@ -40,18 +39,17 @@ rule utMvAWholeCapacityRemovalWithFtFirstAtABoundedLiquidityRaisesItsHubByTheCap
         "the hub gains at most one raw unit less than the capacity the view announced");
 }
 
-// MV-UT-140f: with FT second and the liquidity under 2^96, a whole capacity removal raises its hub by the capacity
-// less one unit.
+// MV-HL-250f: FT second, liquidity under 2^96, in-range price: whole removals are at most one unit short.
 // NOTE: The split run's FT-second rule at a liquidity under 2^96; in the pool price range where the balanced pull
 // floors under one unit.
-rule utMvAWholeCapacityRemovalWithFtSecondAtABoundedLiquidityRaisesItsHubByTheCapacityLessOneUnit(env e, bytes32 id) {
+rule hlMvAWholeCapacityRemovalWithFtSecondAtABoundedLiquidityRaisesItsHubByTheCapacityLessOneUnit(env e, bytes32 id) {
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
         "SAFE: the two full-range prices at TickMath's own values, which the scene leaves to a monotone ghost");
     ghostDepthTieId = id;
     require(!_AirlockDepth.isTerminated(id) && e.msg.value == 0 && mvDepthCapacityBooksHold(id),
         "SCOPE: a live currency whose books hold, as the whole capacity reach's");
-    require(!_AirlockDepth.ftIsCurrency0Of(id), "SCOPE: FT sorts second; the other order is the previous rule's half");
+    require(!_AirlockDepth.ftIsCurrency0Of(id), "SAFE: FT sorts second, the token order the title names");
     mvRequireAPoolPriceWhosePullFloorsUnderOneUnit(id);
     mvRequireALiquidityUnderTwoToThe96(id);
     uint256 capacity = _AirlockDepth.liquidCapacity(id);
@@ -65,8 +63,10 @@ rule utMvAWholeCapacityRemovalWithFtSecondAtABoundedLiquidityRaisesItsHubByTheCa
 
 // --- reachability ---
 
-// MV-RC-246: with FT first and the liquidity under 2^96, a whole capacity removal can raise exactly that capacity
-// for its hub.
+// MV-RC-246: FT first, liquidity under 2^96: removing the whole capacity can give the hub exactly that.
+// NOTE: At the configs' vpAMM tick spacing of 60.
+// NOTE: The example's start is not real: the core holds more of the FT than exists. The code cannot hold it.
+// NOTE: Its parked tokens cover the whole capacity. A removal that also pulls from the pool can land one unit short.
 rule rcMvAWholeCapacityRemovalWithFtFirstAtABoundedLiquidityCanRaiseExactlyThatCapacity(env e, bytes32 id) {
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
@@ -75,6 +75,8 @@ rule rcMvAWholeCapacityRemovalWithFtFirstAtABoundedLiquidityCanRaiseExactlyThatC
     require(!_AirlockDepth.isTerminated(id) && e.msg.value == 0 && mvDepthCapacityBooksHold(id),
         "SCOPE: a live currency whose books hold, as the whole capacity reach's");
     require(_AirlockDepth.ftIsCurrency0Of(id), "SCOPE: FT sorts first, the half this reach answers for");
+    mvRequireTheCurrencysOwnVpammKey(id);
+    mvRequireTheCurrencysVpammPoolPaysNoFee(id);
     mvRequireAPoolPriceWhosePullFloorsUnderOneUnit(id);
     mvRequireALiquidityUnderTwoToThe96(id);
     uint256 capacity = _AirlockDepth.liquidCapacity(id);
@@ -86,8 +88,10 @@ rule rcMvAWholeCapacityRemovalWithFtFirstAtABoundedLiquidityCanRaiseExactlyThatC
         "the whole announced capacity reaches the hub to the unit");
 }
 
-// MV-RC-247: with FT second and the liquidity under 2^96, a whole capacity removal can raise exactly that capacity
-// for its hub.
+// MV-RC-247: FT second, liquidity under 2^96: removing the whole capacity can give the hub exactly that.
+// NOTE: At the configs' vpAMM tick spacing of 60.
+// NOTE: The example's start is not real: the RT is the PoolManager. The code cannot hold it.
+// NOTE: Its parked tokens cover the whole capacity. A removal that also pulls from the pool can land one unit short.
 rule rcMvAWholeCapacityRemovalWithFtSecondAtABoundedLiquidityCanRaiseExactlyThatCapacity(env e, bytes32 id) {
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
@@ -96,6 +100,8 @@ rule rcMvAWholeCapacityRemovalWithFtSecondAtABoundedLiquidityCanRaiseExactlyThat
     require(!_AirlockDepth.isTerminated(id) && e.msg.value == 0 && mvDepthCapacityBooksHold(id),
         "SCOPE: a live currency whose books hold, as the whole capacity reach's");
     require(!_AirlockDepth.ftIsCurrency0Of(id), "SCOPE: FT sorts second, the half this reach answers for");
+    mvRequireTheCurrencysOwnVpammKey(id);
+    mvRequireTheCurrencysVpammPoolPaysNoFee(id);
     mvRequireAPoolPriceWhosePullFloorsUnderOneUnit(id);
     mvRequireALiquidityUnderTwoToThe96(id);
     uint256 capacity = _AirlockDepth.liquidCapacity(id);

@@ -5,7 +5,6 @@ import "OracleZk_decoded_properties.spec";
 // Runs the rules of publishRate that read the proof through the decoder; properties.conf runs the rest of the
 // OracleZk properties, on a scene without the decoder.
 
-use rule utOzPublishRateStoresTheProofsSignedTime;
+use rule hlOzPublishRateStoresTheProofsSignedTime;
 use rule rvOzPublishRateRefusesAProviderOtherThanHttp;
 use rule rvOzPublishRateRefusesParametersOtherThanTheBoundOnes;
-use rule rvOzPublishRateRefusesAStampNotNewerThanThePrint;

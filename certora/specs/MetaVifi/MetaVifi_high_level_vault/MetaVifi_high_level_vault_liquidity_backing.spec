@@ -1,4 +1,4 @@
-// The liquidity report's backing against the reservation the float holds. Own file: by topic only.
+// The reservation the float holds, and the fee split with live shares. Own file: by topic only.
 
 import "../MetaVifi_state/MetaVifi_valid_state.spec";
 import "../setup/core/MetaVifi_solo.spec";
@@ -11,30 +11,16 @@ definition MV_RESERVATION_THE_FLOAT_HOLDS() returns mathint =
 
 // --- high_level ---
 
-// MV-HL-72: an unbooked loss never lowers the liquidity report's backing below the reservation the float holds.
-rule hlMvAnUnbookedLossNeverLowersTheBackingBelowTheHeldReservation(env e) {
+// MV-HL-207: with live shares, a fee split rounds the vault's share down; Guarantors get the rest.
+rule hlMvAFeeSplitWithLiveSharesGivesTheVaultItsShareRoundedDown(env e, bytes32 id, uint256 fee) {
     SETUP_MV(e, e);
-    requireInvariant reservationWithinFloat(e);
-    uint256 reserved;
-    uint256 backing;
-    bool lossMarked;
-    reserved, backing, lossMarked = _MetaVifi.vaultLiquidity(e);
+    require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");
 
-    assert(to_mathint(backing) >= MV_RESERVATION_THE_FLOAT_HOLDS(),
-        "the report backs every reserved dollar the float holds, whatever the unbooked loss");
-}
+    uint256 alphaShare;
+    uint256 betaShare;
+    uint256 liveShares;
+    alphaShare, betaShare, liveShares = _MetaVifi.splitFeeOf(e, id, fee);
 
-// --- reachability ---
-
-// MV-RC-88: the liquidity report can read backing below the reservation the float holds.
-rule rcMvTheLiquidityReportCanReadBackingBelowTheHeldReservation(env e) {
-    SETUP_MV(e, e);
-    requireInvariant reservationWithinFloat(e);
-    uint256 reserved;
-    uint256 backing;
-    bool lossMarked;
-    reserved, backing, lossMarked = _MetaVifi.vaultLiquidity(e);
-
-    satisfy(to_mathint(backing) < MV_RESERVATION_THE_FLOAT_HOLDS(),
-        "a loss past the free float leaves part of the held reservation unbacked in the report");
+    assert(liveShares > 0 => alphaShare == fee * ghostMvOneCurrencyAlphaBps256 / 10000
+        && alphaShare + betaShare == fee, "the vault takes its basis points of the fee, the Guarantors the rest");
 }

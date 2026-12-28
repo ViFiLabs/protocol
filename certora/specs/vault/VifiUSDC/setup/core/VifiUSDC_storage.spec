@@ -181,6 +181,21 @@ hook Sstore _VifiUSDC.epochs[KEY uint64 e].fulfilled bool val {
     ghostVuReservationTerm[e] = VU_OPEN_RESERVATION_TERM(e);
 }
 
+// SAFE: the axioms restate the width of the uint16 field this ghost mirrors.
+persistent ghost mapping(uint64 => mathint) ghostVuEpochExitFeeBps16 {
+    init_state axiom forall uint64 e. ghostVuEpochExitFeeBps16[e] == 0;
+    axiom forall uint64 e. ghostVuEpochExitFeeBps16[e] >= 0 && ghostVuEpochExitFeeBps16[e] <= max_uint16;
+}
+
+hook Sload uint16 val _VifiUSDC.epochs[KEY uint64 e].exitFeeBps {
+    require(require_uint16(ghostVuEpochExitFeeBps16[e]) == val,
+        "SAFE: binds the read to the exit fee the epoch is charged at fulfilment");
+}
+
+hook Sstore _VifiUSDC.epochs[KEY uint64 e].exitFeeBps uint16 val {
+    ghostVuEpochExitFeeBps16[e] = val;
+}
+
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mapping(uint64 => mathint) ghostVuEpochSharesRequested256 {
     init_state axiom forall uint64 e. ghostVuEpochSharesRequested256[e] == 0;
@@ -471,6 +486,11 @@ persistent ghost mapping(uint64 => mathint) ghostVuEpochClaimedShares256 {
     axiom forall uint64 e. ghostVuEpochClaimedShares256[e] >= 0 && ghostVuEpochClaimedShares256[e] <= max_uint256;
 }
 
+// SAFE: counts the writes that change an epoch's claimed shares (its claim payouts and dust discharges), from zero.
+persistent ghost mapping(uint64 => mathint) ghostVuEpochPayouts {
+    init_state axiom forall uint64 e. ghostVuEpochPayouts[e] == 0;
+}
+
 hook Sload uint256 val _VifiUSDC.epochClaimedShares[KEY uint64 e] {
     require(require_uint256(ghostVuEpochClaimedShares256[e]) == val,
         "SAFE: binds the read to the shares claimed or discharged in the epoch");
@@ -479,6 +499,7 @@ hook Sload uint256 val _VifiUSDC.epochClaimedShares[KEY uint64 e] {
 hook Sstore _VifiUSDC.epochClaimedShares[KEY uint64 e] uint256 val {
     mathint owedBefore = VU_EPOCH_OPEN_OBLIGATION(e);
     mathint reservedBefore = VU_EPOCH_OPEN_RESERVATION(e);
+    if (to_mathint(val) != ghostVuEpochClaimedShares256[e]) { ghostVuEpochPayouts[e] = ghostVuEpochPayouts[e] + 1; }
     ghostVuEpochClaimedShares256[e] = val;
     ghostVuOpenObligationSum = ghostVuOpenObligationSum + VU_EPOCH_OPEN_OBLIGATION(e) - owedBefore;
     ghostVuOpenReservationSum = ghostVuOpenReservationSum + VU_EPOCH_OPEN_RESERVATION(e) - reservedBefore;

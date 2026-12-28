@@ -41,6 +41,7 @@ methods {
     function selVkCreateCurrency() external returns (bytes4) envfree;
     function selVkAddDepth() external returns (bytes4) envfree;
     function selVkRemoveDepth() external returns (bytes4) envfree;
+    function selVkWriteDown() external returns (bytes4) envfree;
     function selVuSetFees() external returns (bytes4) envfree;
     function selVuSetEpochTiming() external returns (bytes4) envfree;
 
@@ -48,7 +49,7 @@ methods {
     function _.isConsumingScheduledOp() external => NONDET;
 }
 
-// SCOPE: execute, multicall and updateAuthority call out to no callee the scene knows; parametric rules leave them out
+// UNSAFE: execute, multicall and updateAuthority call out to no callee the scene knows; parametric rules leave them out
 definition EXCLUDED_FUNCTION_GV(method f) returns bool =
     f.selector == sig:execute(address,bytes).selector
     || f.selector == sig:multicall(bytes[]).selector

@@ -1,11 +1,10 @@
-// What an exact-in exit cut to whole dollars can park at a real rate. Own file: its own conf runs it alone.
+// What an exact-in exit cut to whole raw USDC units can park at a real rate. Own file: its own conf runs it alone.
 
 import "../setup/math/MetaVifi_math_slice_exit_cut_definitions.spec";
 
 // --- reachability ---
 
-// MV-RC-243: at a real rate an accepted exit of at least one dollar can park over a million times what one more RT
-// wei costs.
+// MV-RC-243: an exit can park over a million times the cost of one more RT wei.
 // NOTE: The root should round off only a few RT wei here (the cut file's allowance, unproved), leaving the rest to the
 // fixed VARQLib._exit's cut to a multiple of 1e12; dust and bound are mvSliceCutExitDustCVL's, size made visible.
 rule rcMvACutExitAtARealRateCanParkWhatAMillionMoreRtWeiCost(env e, uint256 exitF, uint256 xR, uint256 yF,
@@ -25,5 +24,5 @@ rule rcMvACutExitAtARealRateCanParkWhatAMillionMoreRtWeiCost(env e, uint256 exit
     mathint bound = (mvSlicePoolLegCVL(size + 1, xR, yF) - leg) + ((size + 1) * pR / 10^18 - burn);
 
     satisfy(accepted && size > 0 && bound > 0 && dust > 10^6 * bound,
-        "at a real rate an exit of a dollar or more can park more than what a million more redemption wei cost");
+        "at a real rate an exit of a raw USDC unit or more can park more than a million more redemption wei cost");
 }

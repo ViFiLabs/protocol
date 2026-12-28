@@ -22,12 +22,12 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
     return result;
 }
 
-// MV-UT-36b: a gain step books a gain only within the read backing minus the books held before the step.
+// MV-HL-180b: a gain step books at most what the read backing leaves over the booked claims.
 // NOTE: At loop bound 2 with mulDiv bracketed by its two products, which bind the quotient the shipped floor computes.
-rule utMvTheGainStepBooksNoMoreThanTheRoomTheBackingLeaves(env e, address venue, uint256 live, uint256 aU,
+rule hlMvTheGainStepBooksNoMoreThanTheRoomTheBackingLeaves(env e, address venue, uint256 live, uint256 aU,
     uint256 tU, uint256 gainBacking)
 {
-    require(MV_MARKED_VENUE(venue), "UNSAFE: loop_iter 3: markYield marks only the first three venues");
+    require(MV_MARKED_VENUE(venue), "UNSAFE: only one of the first three venues on the list is checked");
     require(MV_STEP_IDS_DISTINCT(), "SCOPE: distinct currency ids, the venue slice watermark rule's own premise");
     mathint booksBefore = mvWaterfallBooks(aU);
 

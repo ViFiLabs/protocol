@@ -24,7 +24,6 @@ override function setupMvVenueSlice(env e) {
 }
 
 // NOTE: The rule as written, over the setup above, and the reach of a pull that empties a venue with its control.
-use rule utMvAPayoutBooksAllAnOpenVenuePays;
-use rule utMvAPayoutBooksAllAnOpenVenuePaysButTheFriction;
+use rule hlMvAPayoutBooksAllAnOpenVenuePaysButTheFriction;
 use rule rcMvAPullThatEmptiesAVenueBooksNoneOfTheYieldLeftInIt;
 use rule rcMvAPayoutCanEmptyAnOpenVenueWithOnePull;

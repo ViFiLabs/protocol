@@ -8,10 +8,11 @@ import "../setup/otc/MetaVifi_otc_slice_definitions_fill_rate.spec";
 // The fill's own outputs, the USDC filled and the FT delivered, read against the prices the fill weighs, each read
 // before the call; the net dollars are the USDC filled less the fill's fee.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-209: a forward fill gives no more FT per net dollar than the mint price, and at most one band fewer.
-rule utMvAForwardFillGivesFtPerNetDollarWithinOneBandUnderTheMintPrice(env e, bytes32 ccy, uint256 usdIn) {
+// MV-HL-291: a forward fill's FT per net dollar is 0 to 10 bps under mint price.
+// UNSAFE: a core with a second listed currency is not checked; we lose that core
+rule hlMvAForwardFillGivesFtPerNetDollarWithinOneBandUnderTheMintPrice(env e, bytes32 ccy, uint256 usdIn) {
     mathint mint = _OtcSlice.mintPriceOf(ccy);
     mathint gamma = _OtcSlice.gammaOf(ccy);
 
@@ -25,8 +26,9 @@ rule utMvAForwardFillGivesFtPerNetDollarWithinOneBandUnderTheMintPrice(env e, by
         "a fill gives at most one band under the mint price");
 }
 
-// MV-UT-210: a forward fill gives no more FT per net dollar than the exit mark, the protocol rate plus rho.
-rule utMvAForwardFillGivesNoMoreFtPerNetDollarThanTheExitMark(env e, bytes32 ccy, uint256 usdIn) {
+// MV-HL-292: a forward fill gives no more FT per net dollar than the live street price.
+// UNSAFE: a core with a second listed currency is not checked; we lose that core
+rule hlMvAForwardFillGivesNoMoreFtPerNetDollarThanTheExitMark(env e, bytes32 ccy, uint256 usdIn) {
     mathint exitMark = _OtcSlice.liveStreetPriceOf(ccy);
     mathint gamma = _OtcSlice.gammaOf(ccy);
 

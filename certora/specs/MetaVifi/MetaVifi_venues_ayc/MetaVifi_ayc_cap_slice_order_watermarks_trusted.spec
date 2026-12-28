@@ -1,4 +1,4 @@
-// Listing order and a raise's watermarks. Own file: by topic only; it could join ayc_cap_slice_order_watermarks.
+// Listing order and a raise's watermarks. Own file: by topic only.
 
 import "../../shared/env.spec";
 import "../../shared/math.spec";
@@ -8,9 +8,9 @@ import "../setup/venues/MetaVifi_ayc_cap_slice_order_definitions.spec";
 // The raise's watermark step under both listing orders, split by how a venue is read: on its own answers, as an
 // empty venue whose own read failed, or as an untrusted venue that is not empty.
 
-// MV-UT-155d: with both venues read trusted, a raise's watermarks differ by at most one unit between the orders.
+// MV-HL-264d: with two trusted venues, one watermark cut ends within one unit in either order.
 // NOTE: Its premise is arithmetic: rounded-up shares of an amount over a whole's two parts exceed it by one at most.
-rule utMvARaiseOverTwoTrustedVenuesLowersEachWatermarkWithinOneUnitGivenTheShareBound(env e, uint256 realized) {
+rule hlMvARaiseOverTwoTrustedVenuesLowersEachWatermarkWithinOneUnitGivenTheShareBound(env e, uint256 realized) {
     setupMvAycCapOrderSlice(e);
     require(mvAycCapOrderListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins, the orders compared");
     uint256 valueA;
@@ -46,10 +46,9 @@ rule utMvARaiseOverTwoTrustedVenuesLowersEachWatermarkWithinOneUnitGivenTheShare
         "a raise leaves each venue's watermark within one unit under either listing order");
 }
 
-// MV-UT-155e: with one venue empty and untrusted on its own read and the other read trusted, a raise's watermarks
-// differ by at most one unit between the orders.
-// NOTE: The raise counts the empty venue a trusted zero, so its loss is its whole watermark; 155d's share bound.
-rule utMvARaiseOverAnEmptyUntrustedAndATrustedVenueLowersEachWatermarkWithinOneUnit(env e, uint256 realized) {
+// MV-HL-264e: with one venue empty, one trusted, either order ends one watermark cut within a unit.
+// NOTE: The raise counts the empty venue a trusted zero, so its loss is its whole watermark; MV-HL-264d's share bound.
+rule hlMvARaiseOverAnEmptyUntrustedAndATrustedVenueLowersEachWatermarkWithinOneUnit(env e, uint256 realized) {
     setupMvAycCapOrderSlice(e);
     require(mvAycCapOrderListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins, the orders compared");
     uint256 valueA;
@@ -87,10 +86,9 @@ rule utMvARaiseOverAnEmptyUntrustedAndATrustedVenueLowersEachWatermarkWithinOneU
         "a raise leaves each venue's watermark within one unit under either listing order");
 }
 
-// MV-UT-155f: with both venues empty and untrusted on their own reads, a raise's watermarks differ by at most one
-// unit between the orders.
-// NOTE: The raise counts each a trusted zero, so each loss is its whole watermark; 155d's share bound.
-rule utMvARaiseOverTwoEmptyUntrustedVenuesLowersEachWatermarkWithinOneUnit(env e, uint256 realized) {
+// MV-HL-264f: with both venues empty, one watermark cut ends within one unit in either order.
+// NOTE: The raise counts each a trusted zero, so each loss is its whole watermark; MV-HL-264d's share bound.
+rule hlMvARaiseOverTwoEmptyUntrustedVenuesLowersEachWatermarkWithinOneUnit(env e, uint256 realized) {
     setupMvAycCapOrderSlice(e);
     require(mvAycCapOrderListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins, the orders compared");
     uint256 valueA;
@@ -130,10 +128,9 @@ rule utMvARaiseOverTwoEmptyUntrustedVenuesLowersEachWatermarkWithinOneUnit(env e
         "a raise leaves each venue's watermark within one unit under either listing order");
 }
 
-// MV-UT-155g: a raise keeps the watermark of a venue untrusted on its own read and not empty, and leaves the other
-// venue's watermark the same under either order.
+// MV-HL-264g: a raise keeps an untrusted non-empty venue's watermark, and either order lowers the other alike.
 // NOTE: The other venue is read in any state; its loss is the only one, so it takes the whole assigned amount.
-rule utMvARaiseSkipsANonEmptyUntrustedVenueAndLowersTheOtherAlikeInEitherOrder(env e, uint256 realized) {
+rule hlMvARaiseSkipsANonEmptyUntrustedVenueAndLowersTheOtherAlikeInEitherOrder(env e, uint256 realized) {
     setupMvAycCapOrderSlice(e);
     require(mvAycCapOrderListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins, the orders compared");
     uint256 valueA;

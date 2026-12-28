@@ -22,12 +22,12 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
     return result;
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-235: with all its redemption tokens pooled or parked, the one live currency's marks and circulating fiat,
-// each over the mark's divisor, sum to that supply, within five floors and supply / divisor.
-// NOTE: The protocol rate is floored, so the exact sum is the supply plus its remainder over the divisor.
-rule utMvALiveCurrencysMarksAndCirculatingFiatAddUpToItsRedemptionSupply() {
+// MV-HL-304: with all RT pooled or parked, marks plus circulating fiat equal RT supply within rounding.
+// NOTE: Each is taken over the mark's divisor; the sum is within five floors and supply / divisor. The protocol rate is
+// floored, so the exact sum is the supply plus its remainder over the divisor.
+rule hlMvALiveCurrencysMarksAndCirculatingFiatAddUpToItsRedemptionSupply() {
     bytes32 id = _NavSlice.currencyAt(0);
     uint256 supplyR = ghostWfTokenSupply[_NavSlice.redemptionTokenOf(id)];
     uint256 supplyF = ghostWfTokenSupply[_NavSlice.fiatTokenOf(id)];

@@ -5,10 +5,10 @@ import "../../shared/math.spec";
 import "../../ayc/BaseAYCAdapter/setup/BaseAYCAdapter_cvl.spec";
 import "../setup/venues/MetaVifi_venue_slice_second_clock_definitions.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-249: a yield mark that reads the second venue trusted leaves that venue's freeze clock at zero.
-rule utMvAMarkClearsATrustedSecondVenuesClock(env e, uint256 aU, uint256 tU) {
+// MV-HL-317: a mark that reads the second venue trusted leaves its freeze clock at zero.
+rule hlMvAMarkClearsATrustedSecondVenuesClock(env e, uint256 aU, uint256 tU) {
     setupMvVenueSlice(e);
 
     bool twoStandIns = mvVenueSliceListsTheTwoStandIns();
