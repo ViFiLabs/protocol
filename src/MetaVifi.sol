@@ -25,8 +25,7 @@ import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
-import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
-import {IRent, MAX_ALPHA_BPS} from "src/interfaces/core/IRent.sol";
+import {IRent} from "src/interfaces/core/IRent.sol";
 import {IVARQ} from "src/interfaces/core/IVARQ.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
@@ -44,7 +43,7 @@ import {AYC_ROUNDING_UNIT} from "src/interfaces/IBaseAYCAdapter.sol";
 import {IAYCRegistry, MIN_FREEZE_WINDOW} from "src/interfaces/core/IAYCRegistry.sol";
 import {ICustodian} from "src/interfaces/core/ICustodian.sol";
 import {IGuarantor} from "src/interfaces/core/IGuarantor.sol";
-import {IDepth, DEPTH_NAV_CAP_BPS, DEPTH_EXIT_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
+import {IDepth, DEPTH_NAV_CAP_BPS} from "src/interfaces/core/IDepth.sol";
 import {IAirlock} from "src/interfaces/core/IAirlock.sol";
 import {IRegistry} from "src/interfaces/core/IRegistry.sol";
 import {IAdmin} from "src/interfaces/core/IAdmin.sol";
@@ -689,12 +688,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         (rExercised, usdcToHub) = AirlockLib.removeDepth(currencies, poolManager, id, rOut);
         _checkDepthNav(navBeforeDepth);
         _checkDesk(id, type(uint256).max, usdcToHub);
-        uint256 fullExitRAfterDepth = AirlockLib.fullExitR(currencies, poolManager, id);
-        uint256 minFullExitRAfterDepth =
-            Math.mulDiv(fullExitRBeforeDepth, BPS - DEPTH_EXIT_CAP_BPS, BPS, Math.Rounding.Ceil);
-        if (fullExitRAfterDepth < minFullExitRAfterDepth) {
-            revert Errors.Core__ExitImpactTooHigh(fullExitRBeforeDepth, fullExitRAfterDepth);
-        }
+        AirlockLib.checkExitImpact(currencies, poolManager, id, fullExitRBeforeDepth);
     }
 
     /// @dev The OTC capacity check after a call that may have moved the desk: parked fiat above zFBefore, or hubAdded
@@ -704,23 +698,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     function _checkDepthWindow() internal view {
-        if (block.timestamp < depthNextAt) revert Errors.Core__DepthCooldown(depthNextAt);
-        if (vault.code.length != 0) {
-            (uint16 entry, uint16 exit,,) = IVifiUSDC(vault).fees();
-            uint256 total = uint256(entry) + exit;
-            uint256 minimum = DEPTH_NAV_CAP_BPS * DEPTH_FEE_FLOOR_MULTIPLE;
-            if (total < minimum) revert Errors.Core__DepthFeeFloor(total, minimum);
-            if (IVifiUSDC(vault).eligibleUnstruckEpoch()) revert Errors.Core__DepthDuringEligibleEpoch();
-        }
+        AirlockLib.checkDepthWindow(depthNextAt, vault);
     }
 
     function _checkDepthNav(uint256 navBeforeDepth) internal view {
-        uint256 navAfter = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
-        uint256 movement = navAfter > navBeforeDepth ? navAfter - navBeforeDepth : navBeforeDepth - navAfter;
-        // The entry plus exit fee floor is larger than the most one depth call can move NAV,
-        // so trading around a depth call loses money.
-        uint256 cap = Math.mulDiv(navBeforeDepth, DEPTH_NAV_CAP_BPS, BPS);
-        if (movement > cap) revert Errors.Core__DepthNavExceeded(movement, cap);
+        AirlockLib.checkDepthNav(currencies, currencyIds, aU, poolManager, navBeforeDepth);
     }
 
     /// @inheritdoc IAirlock
@@ -737,15 +719,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// never counted. The cap is read at spend time from the currency's escrow, fee books and hub, so it
     /// shrinks as they do
     function _chargeAllocatorDefendBudget(bytes32 id, DataTypes.Currency storage c, uint256 d) internal {
-        uint256 spent = defendSpentOf[id];
-        if (block.timestamp >= defendWindowStartOf[id] + i_defendWindow) {
-            defendWindowStartOf[id] = block.timestamp;
-            spent = 0;
-        }
-
-        uint256 cap = ((c.sU + c.qU + c.bU + c.hU) * i_defendCapBps) / BPS;
-        if (spent + d > cap) revert Errors.Core__DefendCapExceeded(d, spent, cap);
-        defendSpentOf[id] = spent + d;
+        AirlockLib.chargeDefendBudget(defendSpentOf, defendWindowStartOf, c, id, d, i_defendWindow, i_defendCapBps);
     }
 
     /// @inheritdoc IAirlock
@@ -979,22 +953,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (thetaMin < i_thetaMinFloor || thetaMin > i_thetaMinCeiling) {
             revert Errors.Core__ThetaMinOutOfRange(thetaMin, i_thetaMinFloor, i_thetaMinCeiling);
         }
-        _syncTheta(id);
-        uint256 oldFloor = thetaMinOf[id];
-        thetaMinOf[id] = thetaMin;
-        _syncTheta(id);
-        emit ITerminator.ThetaMinSet(id, oldFloor, thetaMin);
+        TerminationLib.setThetaMin(
+            currencies, thetaClockOf, thetaMinOf, genesisDOf, pausedUntilOf, id, thetaMin, i_graceWindow
+        );
     }
 
     /// @inheritdoc IRent
     /// @dev Writes the entry's alphaBps only. splitFee reads it at each fee, and no stored bucket is derived
     /// from it, so the fees booked before the call keep the split they were booked at
     function setAlphaBps(bytes32 ccy, uint256 alphaBps) external notTerminated(ccy) onlyGovernance {
-        DataTypes.Currency storage c = _currency(ccy);
-        if (alphaBps > MAX_ALPHA_BPS) revert Errors.Core__AlphaBpsAboveMax(alphaBps, MAX_ALPHA_BPS);
-        uint256 oldAlphaBps = c.alphaBps;
-        c.alphaBps = alphaBps;
-        emit IRent.AlphaBpsSet(ccy, oldAlphaBps, alphaBps);
+        TerminationLib.setAlphaBps(currencies, ccy, alphaBps);
     }
 
     /// @notice Terminates id: marks the ledger, locks the rate, unwinds the vpAMM position, exercises the parked

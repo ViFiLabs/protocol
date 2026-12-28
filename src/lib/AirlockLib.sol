@@ -14,6 +14,9 @@ import {vpAMMMath} from "src/math/vpAMMMath.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 import {IRegistry} from "src/interfaces/core/IRegistry.sol";
+import {DEPTH_NAV_CAP_BPS, DEPTH_EXIT_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE} from "src/interfaces/core/IDepth.sol";
+import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
+import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -42,6 +45,9 @@ uint256 constant MAX_LIVE_CURRENCIES = 8;
 library AirlockLib {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
+
+    /// @dev The basis-point denominator: 10_000 bps is 100%
+    uint256 internal constant BPS = 10_000;
 
     /// @dev The plain values of registerCurrency, bundled into one struct so the entry point stays within the
     /// stack limit of its calldata decoder. MetaVifi.registerCurrency builds it
@@ -282,6 +288,28 @@ library AirlockLib {
         newAU = aU + amount;
     }
 
+    /// @dev The body of MetaVifi._chargeAllocatorDefendBudget: charges d against id's rolling defend budget,
+    /// opening a new window once the last one has passed, and reverts past the cap
+    function chargeDefendBudget(
+        mapping(bytes32 => uint256) storage defendSpentOf,
+        mapping(bytes32 => uint256) storage defendWindowStartOf,
+        DataTypes.Currency storage c,
+        bytes32 id,
+        uint256 d,
+        uint256 defendWindow,
+        uint256 defendCapBps
+    ) external {
+        uint256 spent = defendSpentOf[id];
+        if (block.timestamp >= defendWindowStartOf[id] + defendWindow) {
+            defendWindowStartOf[id] = block.timestamp;
+            spent = 0;
+        }
+
+        uint256 cap = ((c.sU + c.qU + c.bU + c.hU) * defendCapBps) / BPS;
+        if (spent + d > cap) revert Errors.Core__DefendCapExceeded(d, spent, cap);
+        defendSpentOf[id] = spent + d;
+    }
+
     /// @dev Moves d of the hub into the escrow, which raises the headroom by d. Reverts above the hub
     /// balance
     function deployHubToHeadroom(DataTypes.Currency storage c, uint256 d) external {
@@ -303,6 +331,35 @@ library AirlockLib {
         c.hU += e;
     }
 
+    /// @dev The gate before a depth call: the cooldown has passed and, where the vault has code, its entry
+    /// plus exit fee meets the floor and it holds no epoch waiting to be struck
+    function checkDepthWindow(uint256 depthNextAt, address vault) external view {
+        if (block.timestamp < depthNextAt) revert Errors.Core__DepthCooldown(depthNextAt);
+        if (vault.code.length != 0) {
+            (uint16 entry, uint16 exit,,) = IVifiUSDC(vault).fees();
+            uint256 total = uint256(entry) + exit;
+            uint256 minimum = DEPTH_NAV_CAP_BPS * DEPTH_FEE_FLOOR_MULTIPLE;
+            if (total < minimum) revert Errors.Core__DepthFeeFloor(total, minimum);
+            if (IVifiUSDC(vault).eligibleUnstruckEpoch()) revert Errors.Core__DepthDuringEligibleEpoch();
+        }
+    }
+
+    /// @dev Bounds how far one depth call moved the NAV at exit value, against the figure read before it
+    function checkDepthNav(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 aU,
+        IPoolManager poolManager,
+        uint256 navBefore
+    ) external view {
+        uint256 navAfter = WaterfallLib.navWad(currencies, currencyIds, aU, poolManager, true);
+        uint256 movement = navAfter > navBefore ? navAfter - navBefore : navBefore - navAfter;
+        // The entry plus exit fee floor is larger than the most one depth call can move NAV,
+        // so trading around a depth call loses money.
+        uint256 cap = Math.mulDiv(navBefore, DEPTH_NAV_CAP_BPS, BPS);
+        if (movement > cap) revert Errors.Core__DepthNavExceeded(movement, cap);
+    }
+
     /// @dev Exercises rOut redemption tokens for hub dollars: from the parked books first, then a
     /// balanced pull from the vpAMM for the rest. Shared by MetaVifi.removeDepth and realizeForLoss, so
     /// the two cannot drift apart
@@ -319,13 +376,27 @@ library AirlockLib {
 
     /// @dev The redemption tokens one full exit of id would exercise, WAD, at the pool's live price. Reached
     /// from here so the core carries no inlined copy of the exit solver: MetaVifi.removeDepth reads it before
-    /// and after the removal to bound how far a depth call may cut the exit
+    /// the removal and hands the figure to checkExitImpact afterwards
     function fullExitR(mapping(bytes32 => DataTypes.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
         external
         view
         returns (uint256)
     {
         return CoreLib.fullExitR(currencies, poolManager, id);
+    }
+
+    /// @dev Bounds how far a removal cut id's full exit, against the figure read before it. The floor rounds up
+    function checkExitImpact(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        IPoolManager poolManager,
+        bytes32 id,
+        uint256 fullExitRBefore
+    ) external view {
+        uint256 fullExitRAfter = CoreLib.fullExitR(currencies, poolManager, id);
+        uint256 minFullExitRAfter = Math.mulDiv(fullExitRBefore, BPS - DEPTH_EXIT_CAP_BPS, BPS, Math.Rounding.Ceil);
+        if (fullExitRAfter < minFullExitRAfter) {
+            revert Errors.Core__ExitImpactTooHigh(fullExitRBefore, fullExitRAfter);
+        }
     }
 
     /// @dev The body of MetaVifi.residualDepth, reached from here so the core carries no inlined copy
