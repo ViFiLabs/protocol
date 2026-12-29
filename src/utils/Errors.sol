@@ -76,6 +76,7 @@ library Errors {
     error Core__UpgraderHasNoCode(address upgrader);
     error Core__UpgradesLocked();
     error Core__UpgradeDuringLock();
+    error Core__UpgraderChanged(address upgrader);
     error Core__FeeExceedsPurse(uint256 requested, uint256 purse);
     error Core__ZeroRecipient();
     error Core__VaultAlreadySet();

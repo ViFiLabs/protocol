@@ -486,11 +486,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
         if (msg.sender != i_upgrader) revert Errors.Core__NotAuthorized(msg.sender, msg.sig);
     }
 
-    function _authorizeUpgrade(address) internal view override {
+    function _authorizeUpgrade(address newImplementation) internal view override {
         _onlyUpgrader();
         if (upgradesLocked) revert Errors.Core__UpgradesLocked();
         // Inside an open v4 lock, new code would take over part way through an operation.
         if (TransientStateLibrary.isUnlocked(poolManager)) revert Errors.Core__UpgradeDuringLock();
+        // Logic built with another upgrader would hand it the proxy: no delay, or no upgrade ever again.
+        address next = ICoreUpgrade(newImplementation).upgrader();
+        if (next != i_upgrader) revert Errors.Core__UpgraderChanged(next);
     }
 
     /// @dev Brings id's theta breach clock up to now. Called at the end of every write that can move theta

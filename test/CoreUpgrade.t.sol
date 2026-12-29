@@ -17,6 +17,24 @@ import {Errors} from "src/utils/Errors.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
+/// @dev UUPS logic that answers proxiableUUID and names no upgrader
+contract LogicWithoutUpgrader is UUPSUpgradeable {
+    function _authorizeUpgrade(address) internal override {}
+}
+
+/// @dev The first step of an upgrader move: the same upgrader, and no check of the next one
+contract UpgraderMoveStep is UUPSUpgradeable {
+    address public immutable upgrader;
+
+    constructor(address upgrader_) {
+        upgrader = upgrader_;
+    }
+
+    function _authorizeUpgrade(address) internal view override {
+        require(msg.sender == upgrader, "UpgraderMoveStep: not the upgrader");
+    }
+}
+
 /// @notice The core behind its proxy: who can replace the logic contract, when, and what survives it. This test
 /// contract is the upgrader, except in the timelock tests
 contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
@@ -85,7 +103,7 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
         assertEq(CoreProxy.implementationOf(address(meta)), next, "the proxy points at the new logic");
         assertEq(meta.aU(), FLOAT, "the float survives");
         assertEq(meta.pausedUntil(), until, "the pause survives");
-        assertEq(meta.upgrader(), address(this), "the upgrader is the new logic's");
+        assertEq(meta.upgrader(), address(this), "the upgrader is unchanged");
         vm.expectRevert(
             abi.encodeWithSelector(Errors.Core__PauseDurationExceedsMax.selector, PAUSE_MAX, SHORTER_PAUSE_MAX)
         );
@@ -234,21 +252,44 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
         core.pause(true, bytes32(0), SHORTER_PAUSE_MAX);
     }
 
-    /// @dev The proxy does not read the new logic's upgrader, so the operator checks it before the queue
-    function test_timelock_aLogicBuiltWithAnotherUpgraderEndsItsUpgrades() public {
+    function test_timelock_aLogicBuiltWithAnotherUpgraderIsRefusedAtTheExecute() public {
         (TimelockController timelock, MetaVifi core) = _timelockedCore();
-        address second = address(_implementation(SHORTER_PAUSE_MAX, Addresses.USDC));
-        _upgradeThroughTimelock(timelock, core, second);
-        assertEq(core.upgrader(), Addresses.USDC, "accepted");
+        address before = CoreProxy.implementationOf(address(core));
+        address next = address(_implementation(SHORTER_PAUSE_MAX, Addresses.USDC));
+        bytes memory data = abi.encodeCall(core.upgradeToAndCall, (next, ""));
+        vm.prank(ownerSafe);
+        timelock.schedule(address(core), 0, data, bytes32(0), bytes32(0), DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
 
-        address third = address(_implementation(SHORTEST_PAUSE_MAX, address(timelock)));
-        vm.prank(address(timelock));
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Core__NotAuthorized.selector, address(timelock), UUPSUpgradeable.upgradeToAndCall.selector
-            )
-        );
-        core.upgradeToAndCall(third, "");
+        vm.prank(guardianSafe);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__UpgraderChanged.selector, Addresses.USDC));
+        timelock.execute(address(core), 0, data, bytes32(0), bytes32(0));
+
+        assertEq(CoreProxy.implementationOf(address(core)), before, "unchanged");
+        address right = address(_implementation(SHORTEST_PAUSE_MAX, address(timelock)));
+        _upgradeThroughTimelock(timelock, core, right);
+        assertEq(CoreProxy.implementationOf(address(core)), right, "the core can still be upgraded");
+    }
+
+    function test_upgradeToAndCall_refusesALogicThatNamesNoUpgrader() public {
+        address before = CoreProxy.implementationOf(address(meta));
+        address next = address(new LogicWithoutUpgrader());
+        vm.expectRevert();
+        meta.upgradeToAndCall(next, "");
+        assertEq(CoreProxy.implementationOf(address(meta)), before, "unchanged");
+    }
+
+    /// @dev The check lives in the running logic, so a planned move first installs logic that leaves it out
+    function test_timelock_movesTheUpgraderInTwoUpgrades() public {
+        (TimelockController timelock, MetaVifi core) = _timelockedCore();
+        _fund(core);
+        address nextUpgrader = address(Deploy.upgradeTimelock(DELAY, ownerSafe, guardianSafe, address(this)));
+        _upgradeThroughTimelock(timelock, core, address(new UpgraderMoveStep(address(timelock))));
+        address moved = address(_implementation(SHORTER_PAUSE_MAX, nextUpgrader));
+        _upgradeThroughTimelock(timelock, core, moved);
+
+        assertEq(core.upgrader(), nextUpgrader, "moved");
+        assertEq(core.aU(), FLOAT, "the float survives");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

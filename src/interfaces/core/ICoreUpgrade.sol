@@ -5,8 +5,9 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The core's upgrade surface. The core runs behind an ERC-1967 proxy with UUPS upgrades
 /// @dev The upgrader calls upgradeToAndCall on the proxy. That call reverts while a v4 lock is open, inside
-/// a guarded call, and after lockUpgrades. An upgrade can replace every immutable the core was deployed
-/// with, and until upgrades are locked it can also replace the upgrader and the lock itself
+/// a guarded call, after lockUpgrades, and for a logic contract whose upgrader() is another account. An
+/// upgrade can replace the other immutables the core was deployed with, and until upgrades are locked it can
+/// also remove the lock and the upgrader check
 interface ICoreUpgrade {
     /// @notice Emitted once, when upgrades are locked for good
     event UpgradesLocked();

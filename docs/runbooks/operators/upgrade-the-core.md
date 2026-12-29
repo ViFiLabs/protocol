@@ -16,7 +16,8 @@ The delay is `[upgrade.<chainId>].delay` in `config.toml`: 7 days on Base mainne
 ## What an upgrade can change
 
 - It can replace all of the core's code, and every limit fixed in that code.
-- It can replace the upgrader, and it can remove the lock. Until upgrades are locked, the delay is the only protection.
+- It can remove the lock, and the check that keeps the upgrader. Until upgrades are locked, the delay is the only protection.
+- The core refuses new logic that names another upgrader. A planned move takes two upgrades: [Move the upgrader](#move-the-upgrader).
 - A queued upgrade never expires. The timelock keeps it runnable until someone cancels it, so an old one can roll the core back to older code.
 - One delayed `updateDelay(0)` on the timelock makes every later upgrade instant. Treat a queued call to the timelock itself like a queued upgrade.
 - It keeps the storage. A new logic contract must only add variables after the last one. It must never reorder, remove or resize one.
@@ -48,7 +49,7 @@ Two rules:
 
 For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead.
 
-1. Build from a release tag (`make compile`). Choose the constructor arguments. The last one is the upgrader: pass the same timelock unless the upgrade is meant to move it.
+1. Build from a release tag (`make compile`). Choose the constructor arguments. The last one is the upgrader: pass the timelock that the proxy already has. The core refuses another one.
 2. Check the storage layout against the live release, from the new tag. It fails on a moved, retyped, resized or removed variable or struct member, and on a moved `AycStorage` or `OtcStorage` location. It does not see the fields of a word that the code packs by hand (`_pack` in `src/lib/OtcLib.sol`). Compare those by hand:
    `git show <live tag>:tooling/storage_layout.json > /tmp/live_layout.json`
    `python3 tooling/check_storage_layout.py --against /tmp/live_layout.json`
@@ -64,7 +65,7 @@ A new variable reads zero for every currency, venue and clock from before the up
 
 1. For each new variable, write down what an old currency, an old venue and a running clock read. Say why zero is correct, if it is.
 2. If zero is wrong, fill the value in a `reinitializer(n)` function of the new logic. Send that call as the data of the SAME `upgradeToAndCall`. A later transaction leaves every block in between with zero.
-3. Gate the function on the upgrader. Without the gate, anyone can run it first. If the upgrade moves the upgrader, gate the function on the old one.
+3. Gate the function on the upgrader. Without the gate, anyone can run it first. In the second upgrade of [a move](#move-the-upgrader), gate the function on the old upgrader.
 4. The function must not be `nonReentrant`, and it must not call back into the core: `upgradeToAndCall` holds the reentrancy guard.
 5. A loop over `currencyIds` also visits terminated currencies. The core limits live currencies only, so measure the gas of the call. Skip a terminated currency unless its claims read the value. If the call does not fit in one transaction, do not split it. Make the new logic read zero as "not set", and fill the values later.
 6. `tooling/verify_deployment.py` accepts initialized version 1 only. It refuses a reinitialized core until it reads upgrade records.
@@ -106,7 +107,7 @@ The core reaches eight libraries by `DELEGATECALL`. A library runs with the core
 
 ## Check before you queue
 
-The proxy accepts any logic contract that answers `proxiableUUID`. It does not read the new upgrader. A logic contract built with `VifiGovernance` as the upgrader removes the delay. One built with another contract, for example USDC, ends upgrades for good.
+The core refuses a logic contract whose `upgrader()` differs from its own (`Core__UpgraderChanged`), but only at the execute, after the delay. It reads nothing else: it accepts any other logic contract that names the same upgrader and answers `proxiableUUID`. Run the check before you queue.
 
 Run this from the release tag, after `make compile`. Run it again before the execute. On Base mainnet pass `--rpc` twice, with two providers.
 
@@ -127,7 +128,7 @@ It fails when:
 
 Before the queue, a missing role row may stay open, because the Admin Safe can send it up to the execute. Fix every other failure first.
 
-Pass `--upgrader <address>` only when the upgrade is meant to move the upgrader. The check then reads that timelock's delay. Check its proposers, executors and cancellers by hand.
+Pass `--upgrader <address>` only for the second upgrade of [a move](#move-the-upgrader). The check then reads that timelock's delay. Check its proposers, executors and cancellers by hand.
 
 ## Queue, watch, execute
 
@@ -138,7 +139,7 @@ Before you queue, and after every execute, cancel every pending operation that y
 3. Anyone: run the [check](#check-before-you-queue) on `<logic>` from the tag.
 4. Before the execute, do [Before you execute](#before-you-execute).
 5. After the delay, Guardian Safe: `execute(<Core>, 0, <the same calldata>, 0x0, <salt>)`.
-6. Confirm: the proxy's implementation slot holds `<logic>`. Then read `upgrader()`, `governance()`, `usdc()`, `poolManager()` and `upgradesLocked()` on the proxy. An upgrade can change each of them.
+6. Confirm: the proxy's implementation slot holds `<logic>`. Then read `upgrader()`, `governance()`, `usdc()`, `poolManager()` and `upgradesLocked()` on the proxy. Confirm each one, also the ones that the core guards.
 
 The call reverts with `Core__UpgradeDuringLock` if it runs inside a v4 lock. Send it as its own transaction. The calldata of an upgrade cannot call a `nonReentrant` function of the new logic: it reverts with `ReentrancyGuardReentrantCall`.
 
@@ -168,6 +169,15 @@ Use this when the new code would show a live bug. This repo is public, so a comm
 10. After the delay, deploy the changed libraries first, in as many transactions as the 2^24 gas cap of one transaction needs. Then the Guardian Safe sends one batch that deploys the logic and executes. Keep the pause in force from the first library to the execute. Deployed code is public, so send these transactions back to back. Collect signatures outside the Safe transaction service. If someone already deployed a contract at its address, remove that step.
 11. Confirm the implementation slot, then release the pause.
 12. Publish the source, the tag and the deployment record.
+
+## Move the upgrader
+
+The running logic holds the check, so a move to a new timelock takes two upgrades. Each one has the full delay.
+
+1. Write logic that keeps the same upgrader and leaves the check out of `_authorizeUpgrade`. Upgrade to it.
+2. Upgrade to logic that is built with the new upgrader and has the check again. Run the check tool with `--upgrader`.
+
+Between the two, the running logic accepts any upgrader. `test/CoreUpgrade.t.sol` runs this shape.
 
 ## Change a Safe on the timelock
 

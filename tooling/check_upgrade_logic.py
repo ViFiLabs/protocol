@@ -1,8 +1,8 @@
 """Check a new core logic contract against the live proxy before its upgrade is queued, and again before it runs.
 
-The proxy accepts any logic contract that answers proxiableUUID. So it also accepts one built with another upgrader,
-governance, USDC, PoolManager or limit, and a wrong upgrader ends upgrades for good. This reads those values from the
-deployed logic contract and compares them with the proxy and with config.toml. It compares the logic contract and its
+The core refuses a logic contract built with another upgrader, but only at the execute, after the delay. It accepts one
+built with another governance, USDC, PoolManager or limit. This reads those values and the upgrader from the deployed
+logic contract and compares them with the proxy and with config.toml. It compares the logic contract and its
 eight libraries with the build of this checkout, so build the release tag first (make compile). It also compares the
 live role table with the one VifiGovernance.sol of this checkout compiles.
 """
@@ -43,8 +43,8 @@ def check_getters(cast, proxy, logic, upgrader, errors):
             errors.append(f"the new logic's {getter}() is {new}, the proxy's is {live}")
     new = read_address(cast, logic, "upgrader")
     if new != upgrader:
-        errors.append(f"the new logic's upgrader() is {new}, expected {upgrader}: after this upgrade only {new} could "
-                      "upgrade the core")
+        errors.append(f"the new logic's upgrader() is {new}, expected {upgrader}: the core refuses another upgrader "
+                      "at the execute")
 
 
 def check_immutables(cast, root, proxy, logic, upgrader, errors):
