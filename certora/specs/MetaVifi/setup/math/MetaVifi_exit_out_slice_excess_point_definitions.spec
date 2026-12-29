@@ -22,7 +22,7 @@ definition MV_EXIT_POINT_PLAIN_ADDRESS(address a) returns bool =
     to_mathint(a) > 65535 && !MV_EXIT_POINT_CORE_LIBRARY(a);
 
 // The flags v4 reads from the low fourteen bits of the vpAMM hook's address, the ones ViFiFactory demands.
-definition MV_EXIT_POINT_HOOK_FLAGS() returns mathint = 10400;
+definition MV_EXIT_POINT_HOOK_FLAGS() returns mathint = 10408;
 
 // The USDC the exit pays out, 998 USDC in 6 decimals: 1,000 USDC redeemed less the 0.2% fee.
 definition MV_EXIT_POINT_USDC_OUT() returns mathint = 998000000;
@@ -114,6 +114,7 @@ function mvExitPointPool(bytes32 id) {
         && ghostPoolManagerTick[pm][pid] == 41966
         && ghostPoolManagerLiquidity128[pm][pid] == 407584347098855110096319,
         "SCOPE: the vpAMM pool at the premium, the core's full-range position its only liquidity");
+    vpammPinLedgerCVL(_VarqExit.vpammHooksOf(id), pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // The holder, both tokens, the hook and the PoolManager at addresses of their own, and one real block of 2026.

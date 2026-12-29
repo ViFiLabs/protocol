@@ -34,8 +34,8 @@ function requireVarqPriceKey(bytes32 id) {
     require(_VarqPrice.vpammLeg0Of(id) == lo && _VarqPrice.vpammLeg1Of(id) == hi
         && _VarqPrice.ftIsCurrency0Of(id) == (lo == ft),
         "TRUSTED: registration checks the pool key against the tokens");
-    require(!PM_HOOK_RETURNS_SWAP_DELTA(_VarqPrice.vpammHooksOf(id)),
-        "TRUSTED: the vpAMM hook's flags return no swap delta");
+    require(to_mathint(_VarqPrice.vpammHooksOf(id)) % 16 == 8,
+        "TRUSTED: the vpAMM hook's flags return the before swap delta alone");
     address pm = _VarqPrice.poolManagerAddress();
     setupPoolManager(pm);
     require(pm != _VarqPrice, "SAFE: the PoolManager is a contract apart from the core");

@@ -81,8 +81,8 @@ function mvDeskPointPool(env e, address recipient, bytes data) {
     require(ghostMvOneCurrencyVpammKeyCurrency0 == rt && ghostMvOneCurrencyVpammKeyCurrency1 == ft
         && !ghostMvOneCurrencyFtIsCurrency0 && ghostMvOneCurrencyVpammKeyFee24 == 0
         && ghostMvOneCurrencyVpammKeyTickSpacing24 == 60
-        && !PM_HOOK_RETURNS_SWAP_DELTA(ghostMvOneCurrencyVpammKeyHooks),
-        "SCOPE: the vpAMM key at the config's spacing, FT as currency1, no fee, a hook that returns no swap delta");
+        && to_mathint(ghostMvOneCurrencyVpammKeyHooks) % 16 == 8,
+        "SCOPE: the vpAMM key at the config's spacing, FT as currency1, no fee, a hook returning the before swap delta");
     bytes32 pid = ghostPoolManagerPoolId(ghostMvOneCurrencyVpammKeyCurrency0, ghostMvOneCurrencyVpammKeyCurrency1,
         require_uint24(ghostMvOneCurrencyVpammKeyFee24), require_int24(ghostMvOneCurrencyVpammKeyTickSpacing24),
         ghostMvOneCurrencyVpammKeyHooks);
@@ -126,6 +126,7 @@ function mvDeskPointPool(env e, address recipient, bytes data) {
         && ghostMvOneThetaClockHeldSince40 == 0 && ghostMvOneThetaClockBelowFor40 == 0
         && ghostMvOneThetaClockPausedFor40 == 0 && ghostMvOneThetaClockPauseStartedAt40 == 0,
         "SCOPE: the theta clock empty, as registration leaves it");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, MV_DESK_POINT_POOL_RT(), MV_DESK_POINT_POOL_FT());
 }
 
 // The whole starting state. The call is the core's first of its block, so the desk's block price is the live one.

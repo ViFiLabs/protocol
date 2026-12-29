@@ -67,13 +67,13 @@ definition MS_LIGHT_HOLDERS(address token, address core, address pm, address cal
     && ghostErc20AccountsValues[token][4] == ghostMvVault;
 
 // One address for each token, hook and account the start leaves free, in the order its two pool keys need.
-// The vpAMM and VARQ hooks end in the flags the factory asks of them, 10400 and 10376.
+// The vpAMM and VARQ hooks end in the flags the factory asks of them, 10408 and 10376.
 function msLightAddresses(env e, address issuer) {
     require(ghostMvOneCurrencyRt == 20000000 && ghostMvOneCurrencyFt == 30000000
         && ghostMvOneCurrencyRwaFiat == 40000000 && _MetaVifi.usdc() == 50000000,
         "SCOPE: the four tokens at one address each");
     require(_MetaVifi.poolManager() == 60000000 && ghostMvOneCurrencyRateSource == 70000000
-        && ghostMvOneCurrencyVpammKeyHooks == 16394400 && ghostMvOneCurrencyVarqKeyHooks == 32778376,
+        && ghostMvOneCurrencyVpammKeyHooks == 16394408 && ghostMvOneCurrencyVarqKeyHooks == 32778376,
         "SCOPE: the PoolManager, the rate source and two hooks at one address each");
     require(ghostMvKeeper == 80000000 && ghostMvFactory == 90000000 && ghostMvVault == 100000000,
         "SCOPE: the keeper, the factory and the vault at one address each");

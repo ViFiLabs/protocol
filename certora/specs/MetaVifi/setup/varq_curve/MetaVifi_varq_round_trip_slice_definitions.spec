@@ -50,8 +50,8 @@ function setupMvVarqRoundTrip(bytes32 id) {
         ? _VarqCurve.vpammCurrency0Of(id) == ft && _VarqCurve.vpammCurrency1Of(id) == rt
         : _VarqCurve.vpammCurrency0Of(id) == rt && _VarqCurve.vpammCurrency1Of(id) == ft,
         "TRUSTED: registration keys the vpAMM pool on the two legs, in the order ftIsCurrency0 names");
-    require(!PM_HOOK_RETURNS_SWAP_DELTA(_VarqCurve.vpammHooksOf(id)),
-        "TRUSTED: the vpAMM hook returns no swap delta, so the pool's own step prices the swap");
+    require(to_mathint(_VarqCurve.vpammHooksOf(id)) % 16 == 8,
+        "TRUSTED: the vpAMM hook's flags return the before swap delta alone");
     require(ghostPoolManagerUnlocked[pm],
         "SCOPE: inside the core's open lock, which the core requires before either trade");
     require(ghostMvTripSold == 0 && ghostMvTripPaid == 0 && ghostMvTripCharged == 0,

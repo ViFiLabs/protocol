@@ -45,7 +45,7 @@ hook Sload address val _AirlockCapacityPurchase.currencies[KEY bytes32 id].vpamm
 }
 
 // The flags v4 reads from the low fourteen bits of the vpAMM hook's address, the ones ViFiFactory demands.
-definition MV_CAPACITY_PURCHASE_HOOK_FLAGS() returns mathint = 10400;
+definition MV_CAPACITY_PURCHASE_HOOK_FLAGS() returns mathint = 10408;
 
 // The core's eight external libraries.
 definition MV_CAPACITY_PURCHASE_CORE_LIBRARY(address a) returns bool =
@@ -90,6 +90,7 @@ function mvCapacityPurchasePool(bytes32 id) {
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
         "SAFE: the two full-range prices at TickMath's own values, which the scene leaves to a monotone ghost");
+    vpammPinLedgerCVL(ghostCapacityPurchaseHook[id], pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // The vpAMM key as the factory writes it, and the tokens, hook and PoolManager at addresses of their own.

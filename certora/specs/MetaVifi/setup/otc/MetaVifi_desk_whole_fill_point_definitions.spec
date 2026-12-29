@@ -91,8 +91,8 @@ function mvWholeFillPool(env e, address recipient, bytes data, uint256 hub) {
     require(ghostMvOneCurrencyVpammKeyCurrency0 == rt && ghostMvOneCurrencyVpammKeyCurrency1 == ft
         && !ghostMvOneCurrencyFtIsCurrency0 && ghostMvOneCurrencyVpammKeyFee24 == 0
         && ghostMvOneCurrencyVpammKeyTickSpacing24 == 60
-        && !PM_HOOK_RETURNS_SWAP_DELTA(ghostMvOneCurrencyVpammKeyHooks),
-        "SCOPE: the vpAMM key at the config's spacing, FT as currency1, no fee, a hook that returns no swap delta");
+        && to_mathint(ghostMvOneCurrencyVpammKeyHooks) % 16 == 8,
+        "SCOPE: the vpAMM key at the config's spacing, FT as currency1, no fee, a hook returning the before swap delta");
     bytes32 pid = ghostPoolManagerPoolId(ghostMvOneCurrencyVpammKeyCurrency0, ghostMvOneCurrencyVpammKeyCurrency1,
         require_uint24(ghostMvOneCurrencyVpammKeyFee24), require_int24(ghostMvOneCurrencyVpammKeyTickSpacing24),
         ghostMvOneCurrencyVpammKeyHooks);
@@ -133,6 +133,7 @@ function mvWholeFillPool(env e, address recipient, bytes data, uint256 hub) {
         && ghostMvOneThetaClockHeldSince40 == 0 && ghostMvOneThetaClockBelowFor40 == 0
         && ghostMvOneThetaClockPausedFor40 == 0 && ghostMvOneThetaClockPauseStartedAt40 == 0,
         "SCOPE: the theta clock empty, as registration leaves it");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 1000000000000000000000, 66450000000000000000000);
 }
 
 // The reverse point: a print of 1300 per dollar, under the protocol rate, the hub at 10 USDC and 1000 FT exact in.

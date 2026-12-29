@@ -25,7 +25,7 @@ definition MS_WAD_SCALE_CVL(mathint x) returns bool =
 // v4's permission bits, the low 14 bits of a hook's address, and the four the factory demands of the vpAMM hook:
 // beforeInitialize, beforeAddLiquidity, beforeSwap and beforeDonate.
 definition MS_HOOK_MASK_CVL() returns mathint = 2^14;
-definition MS_VPAMM_HOOK_FLAGS_CVL() returns mathint = 2^13 + 2^11 + 2^7 + 2^5;
+definition MS_VPAMM_HOOK_FLAGS_CVL() returns mathint = 2^13 + 2^11 + 2^7 + 2^5 + 2^3;
 
 // What the factory, the hook and v4's dispatch hold of the registered currency's two pools, read on the storage
 // mirrors; the scene's setup already ties the hook's key to the registry's and the hook to the currency's id.

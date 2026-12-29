@@ -9,9 +9,9 @@ methods {
 }
 
 // The deployment's one rate source and one vpAMM hook, which the factory writes into every currency. The low fourteen
-// bits of a hook's address are the permissions the factory demands of it: 0x28a0 vpAMM, 0x2a88 ssAMM, 0x2888 VARQ.
+// bits of a hook's address are the permissions the factory demands of it: 0x28a8 vpAMM, 0x2a88 ssAMM, 0x2888 VARQ.
 definition MV_REAL_RATE_SOURCE() returns address = 0xd0000001;
-definition MV_REAL_VPAMM_HOOK() returns address = 0xd00028a0;
+definition MV_REAL_VPAMM_HOOK() returns address = 0xd00028a8;
 
 // One currency's registration at the client's config, its own hooks, Issuer and Issuer's token at given addresses.
 function mvRaisePinTheRegistration(env e, bytes32 id, address rwaFiat, address issuer, address ssHook,

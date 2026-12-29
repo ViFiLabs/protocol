@@ -35,7 +35,7 @@ definition LOCK_RATE_BOUGHT_RT_MV_CVL() returns uint256 = 998000000000000000000;
 definition LOCK_RATE_BOUGHT_FT_MV_CVL() returns uint256 = 1326342000000000000000000;
 
 // The flags v4 reads from the low fourteen bits of the vpAMM hook's address, the ones ViFiFactory demands.
-definition LOCK_RATE_HOOK_FLAGS_MV_CVL() returns mathint = 10400;
+definition LOCK_RATE_HOOK_FLAGS_MV_CVL() returns mathint = 10408;
 
 // The core's eight external libraries.
 definition LOCK_RATE_CORE_LIBRARY_MV_CVL(address a) returns bool =

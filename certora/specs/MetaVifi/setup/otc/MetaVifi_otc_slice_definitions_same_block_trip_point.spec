@@ -96,6 +96,7 @@ function mvDeskTripPool(bytes32 ccy) {
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
         "SAFE: the two full-range prices at TickMath's own values, which the scene leaves to a monotone ghost");
+    vpammPinLedgerCVL(vpHook, pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // The tokens, the gate, the PoolManager and the two hooks, each a contract of its own.
@@ -113,8 +114,8 @@ function mvDeskTripContractsApart(bytes32 ccy) {
         && ft != vpHook && ft != ssHook && rt != vpHook && rt != ssHook && gate != vpHook && gate != ssHook
         && vpHook != ssHook,
         "SCOPE: the tokens, the gate, the PoolManager and the two hooks are six contracts");
-    // ViFiFactory's flags: vpAMM 1<<13 | 1<<11 | 1<<7 | 1<<5, ssAMM 1<<13 | 1<<11 | 1<<9 | 1<<7 | 1<<3
-    require(to_mathint(vpHook) % 16384 == 10400 && to_mathint(ssHook) % 16384 == 10888,
+    // ViFiFactory's flags: vpAMM 1<<13 | 1<<11 | 1<<7 | 1<<5 | 1<<3, ssAMM 1<<13 | 1<<11 | 1<<9 | 1<<7 | 1<<3
+    require(to_mathint(vpHook) % 16384 == 10408 && to_mathint(ssHook) % 16384 == 10888,
         "SCOPE: each hook's address carries the flags the factory demands");
 }
 
