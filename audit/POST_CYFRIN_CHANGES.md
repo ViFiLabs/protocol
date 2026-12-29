@@ -150,7 +150,7 @@ Acknowledged at the review with no code change. The records and tests ViFi promi
 - `bindProofRequest` now writes the dropped print's signed time to `s_droppedPublishedAt`, a mapping appended to `OracleGateStorage`, only when a print is pending. The order floor is the larger of that value and the signed time of the pending or live print. The stored gate state is unchanged: `acceptedPublishedAt` stays the signed time behind the live rate.
 - One allowance of the #27 fix is withdrawn. A proof of the new request that is signed at or before a dropped pending print now reverts with `OracleZk__ProofNotNewer`. At the review it published. A proof signed after the dropped print publishes, and a stored print the gate rejected still holds nothing back (`test_bindProofRequest_aRetiredPrintIsNeverJudged`).
 - Tests in [`OracleGate.t.sol`](../test/OracleGate.t.sol): `test_bindProofRequest_aDroppedPrintIsNeverAcceptedAgain`, `test_bindProofRequest_aLaterRebindKeepsTheDroppedFloor` and `invariant_theOrderFloorNeverFalls` in `OraclePendingInvariantTest`. `test_bindProofRequest_dropsAPendingPrintFromTheRetiredSource`, which the #27 row of `REMEDIATION.md` names, keeps its name. Its last assertions now expect the refusal.
-- Certora: the patched copy of `OracleZk` repeats its source (PR #578), and the `OracleGate` specs follow the new floor (PR #582). No prover was run on the change.
+- Certora: the patched copy of `OracleZk` repeats its source (PR #578). Cyfrin updated the specs for the new floor and ran the prover on `d4043c17`: rules `OG-HL-29a`, `OG-HL-29b` and `OG-RC-111` are proved. ViFi's two added properties, `OG-VS-35` and `OG-VT-19` (PR #582), have not run on the prover.
 
 ## Cyfrin #28: tests of the listing-order bound
 
@@ -252,7 +252,7 @@ A struck epoch that the float cannot pay at once stays short until a deposit, an
 
 ## Certora formal verification: accepted findings
 
-Cyfrin's formal verification report (2026-12-28, [`certora/VIFI-FV.md`](../certora/VIFI-FV.md), code `09b858ed`) lists six violations. fv-9 is fixed (the Cyfrin #27 row above). The other five are accepted. Each is described in [`AUDIT_READINESS.md`](../AUDIT_READINESS.md) section 8 and pinned by a test (PR #579).
+Cyfrin's formal verification report (2026-12-29, [`certora/VIFI-FV.md`](../certora/VIFI-FV.md), code `09b858ed` plus `d4043c17`) records fv-9 as fixed (the Cyfrin #27 row above). It records the five findings below as acknowledged. Each is described in [`AUDIT_READINESS.md`](../AUDIT_READINESS.md) section 8 and pinned by a test (PR #579).
 
 | Finding | Accepted behaviour and bound | Tests | Commit |
 |---|---|---|---|
