@@ -22,6 +22,28 @@ The delay is `[upgrade.<chainId>].delay` in `config.toml`: 7 days on Base mainne
 - It keeps the storage. A new logic contract must only add variables after the last one. It must never reorder, remove or resize one.
 - Nothing is frozen while an upgrade waits. Holders can use every door during the delay. A pause stops exits, so it does not help them leave.
 
+## Contracts that depend on the core
+
+These contracts hold the core's address and call it with fixed selectors. An upgrade does not change their code. New logic must keep each function they call: its arguments, its return layout and its units. `test/CoreAbi.t.sol` holds the selectors and the return lengths.
+
+| Contract | What it calls on the core | Can it be replaced? |
+|---|---|---|
+| `VARQHook` | `factory`, `expansion`, `contraction`. The core also calls its `varqCallback` | No. Its address is part of each currency's VARQ pool |
+| `ssAMMHook` | `factory`, `keeper`, `rentIndex`, `pausedUntil`, `pausedUntilOf`, `syncTheta` | No. Its address is part of each currency's ssAMM pool |
+| `vpAMMHook` | `factory`. It accepts swaps and liquidity from the core alone | No. Its address is part of each currency's vpAMM pool |
+| `ViFiFactory` | `keeper`, `registerCurrency`, `currency`, `usdc`, `poolManager` | Only with migration code: `setFactory` runs once |
+| `VifiKeeper` | `currency`, `usdc`, the Guarantor, depth, loss and termination doors, `navL`, the pause reads | Only with migration code: `setKeeper` runs once |
+| `VifiUSDC` | the float doors and the reads that price a share | Only with migration code: `setVault` runs once. It holds the depositors' shares |
+| AYC adapters | `gainCeilingBps`. Only the core moves their position | Yes. Delist the venue and list a new adapter |
+| `ViFiLens` | raw slots through `extsload`, and a copy of the core's maths | Yes. Deploy a new one |
+
+Adding a field to `DataTypes.Currency` or to `AdmissionParams` keeps the storage but changes selectors and return layouts. The bound contracts then call a function that no longer exists.
+
+Two rules:
+
+1. **Replace the factory and the keeper in one call.** The keeper holds the factory as an immutable, and the factory admits only the keeper that the core names. The migration code in the new logic sets both pointers in the same `upgradeToAndCall`. `VifiGovernance.bindKeeper` also runs once, so the Admin Safe maps the new keeper's gated functions with `setTargetFunctionRole`.
+2. **Deploy a new lens after each upgrade.** The old lens still answers, with the maths of the old logic. `make deploy-lens` refuses an upgraded core, so run `script/deploy/DeployLens.s.sol` from the release tag with `forge script`. The lens takes no role.
+
 ## Before you queue
 
 For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead.
