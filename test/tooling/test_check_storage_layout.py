@@ -14,8 +14,22 @@ sys.path.insert(0, str(ROOT / "tooling"))
 import check_storage_layout as layout
 from check_event_surface import strip_comments
 
-# A first-party contract that takes OpenZeppelin's initializer runs behind a proxy.
-PROXIED = re.compile(r"(abstract\s+)?\bcontract\s+(\w+)\s+is\s+([^{]*)\{")
+DECLARATION = re.compile(r"(abstract\s+)?\bcontract\s+(\w+)\s+is\s+([^{]*)\{")
+
+
+def proxied_contracts(sources):
+    """The deployable contracts in sources that take OpenZeppelin's initializer, themselves or through a base declared
+    in sources. Each of them runs behind a proxy."""
+    declared = {}
+    for source in sources:
+        for abstract, name, bases in DECLARATION.findall(strip_comments(source)):
+            declared[name] = (not abstract, set(re.findall(r"\w+", bases)))
+    marked = {"Initializable", "UUPSUpgradeable"}
+    while True:
+        more = {name for name, (_, bases) in declared.items() if bases & marked} - marked
+        if not more:
+            return {name for name, (deployable, _) in declared.items() if deployable and name in marked}
+        marked |= more
 
 
 def word(label="uint256"):
@@ -79,13 +93,8 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(sorted(self.baseline), sorted(layout.CONTRACTS))
 
     def test_every_initializable_contract_under_src_is_named(self):
-        found = set()
-        for source in (ROOT / "src").rglob("*.sol"):
-            if "mocks" in source.parts:
-                continue
-            for abstract, name, bases in PROXIED.findall(strip_comments(source.read_text(encoding="utf-8"))):
-                if not abstract and re.search(r"\b(Initializable|UUPSUpgradeable)\b", bases):
-                    found.add(name)
+        found = proxied_contracts(source.read_text(encoding="utf-8") for source in (ROOT / "src").rglob("*.sol")
+                                  if "mocks" not in source.parts)
         self.assertIn("MetaVifi", found)
         self.assertEqual(sorted(found - set(layout.CONTRACTS)), [])
 
@@ -128,6 +137,14 @@ class BaselineTest(unittest.TestCase):
         storage = new["MetaVifi"]["storage"]
         storage.append(row("added", storage[-1]["slot"] + 1, word()))
         self.assertEqual(layout.compare(self.baseline, new), [])
+
+
+class ProxiedContractsTest(unittest.TestCase):
+    def test_a_contract_that_inherits_the_initializer_through_a_base_is_found(self):
+        base = "abstract contract GateStorage is IGate, Initializable {}"
+        middle = "abstract contract GateBase is GateStorage {}"
+        leaves = "contract Gate is GateBase {} contract Plain is IGate {} // contract Note is Initializable {}"
+        self.assertEqual(proxied_contracts([leaves, middle, base]), {"Gate"})
 
 
 class CompareTest(unittest.TestCase):
