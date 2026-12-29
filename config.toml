@@ -51,7 +51,7 @@
 # CAVEATS:
 #
 # - admin, owner and guardian must be CONTRACTS, and genesis refuses any with
-#   no code (Deploy.checkGovernanceCode). Admin and owner act with zero
+#   no code or an EIP-7702 delegation (Deploy.checkGovernanceCode). Admin and owner act with zero
 #   execution delay, and the Guardian cannot cancel them, because its veto
 #   covers only the Curator and the Allocator. The Guardian runs every core
 #   upgrade, so a lost key there would end upgrades.

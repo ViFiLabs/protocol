@@ -125,6 +125,9 @@ class UpgradeLogicTest(unittest.TestCase):
         self.assertEqual(self.check(upgrader=NEXT_TIMELOCK), [])
         self.assertTrue(any("moves the upgrader" in note for note in self.notes), self.notes)
 
+    def test_a_declared_move_to_a_logic_that_keeps_the_upgrader_is_refused(self):
+        self.assertRefused(self.check(upgrader=NEXT_TIMELOCK), "the new logic's upgrader() is still")
+
     def test_a_new_upgrader_with_a_shorter_delay_is_refused(self):
         self.cast.build_with("upgrader", NEXT_TIMELOCK)
         self.cast.next_delay = 60

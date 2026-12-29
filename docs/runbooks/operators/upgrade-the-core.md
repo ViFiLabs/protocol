@@ -128,7 +128,7 @@ It fails when:
 
 Before the queue, a missing role row may stay open, because the Admin Safe can send it up to the execute. Fix every other failure first.
 
-Pass `--upgrader <address>` only for the second upgrade of [a move](#move-the-upgrader). The check then reads that timelock's delay. Check its proposers, executors and cancellers by hand.
+Pass `--upgrader <address>` only for the second upgrade of [a move](#move-the-upgrader). The check then reads that timelock's delay. Check its admin, proposers, executors, cancellers and queued operations by hand.
 
 ## Queue, watch, execute
 
@@ -172,12 +172,15 @@ Use this when the new code would show a live bug. This repo is public, so a comm
 
 ## Move the upgrader
 
-The running logic holds the check, so a move to a new timelock takes two upgrade calls. One `scheduleBatch` can hold both, so holders then get one delay of notice.
+The running logic holds the compare of the two upgraders, so a move to a new timelock takes two upgrade calls. One `scheduleBatch` can hold both, so holders then get one delay of notice.
 
-1. Cancel every pending operation. A refused upgrade stays ready, and it can run after the first call.
-2. Write the first logic: the whole core, with the same upgrader, and the upgrader check taken out of `_authorizeUpgrade`.
-3. Build the second logic with the new upgrader and the check back. Run the check tool with `--upgrader`.
-4. Queue both upgrade calls in one `scheduleBatch`, so that no time passes between them.
+1. Deploy the new timelock the way `Deploy.upgradeTimelock` does. From its events, confirm the proposer and the executor, that both can cancel, that the timelock is its only admin and that nothing is queued on it.
+2. Cancel every pending operation on the current timelock. A queued upgrade never expires.
+3. Write the first logic: the whole core, with the same upgrader. In `_authorizeUpgrade`, take out only the compare that reverts with `Core__UpgraderChanged`. Keep `_onlyUpgrader()`, the lock check and the v4 lock check.
+4. Build the second logic with the new upgrader and that compare back.
+5. Deploy both. Run the [check](#check-before-you-queue) on each from the checkout that built it: the first without `--upgrader`, the second with `--upgrader <new timelock>`.
+6. Owner Safe: queue both `upgradeToAndCall` calls in one `scheduleBatch`. Publish the operation id, both logic addresses and the new timelock. Do [Before you execute](#before-you-execute).
+7. Guardian Safe: after the delay, run `executeBatch`. Then confirm that `upgrader()` on the proxy reads the new timelock.
 
 `test/CoreUpgrade.t.sol` runs this shape with a stub as the first logic. Never install a stub: it has no core functions.
 

@@ -279,15 +279,27 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
         assertEq(CoreProxy.implementationOf(address(meta)), before, "unchanged");
     }
 
-    /// @dev The check lives in the running logic, so a planned move first installs logic that leaves it out
-    function test_timelock_movesTheUpgraderInTwoUpgrades() public {
+    /// @dev The compare lives in the running logic, so a planned move first installs logic that leaves it out. One
+    /// batch holds both calls, so they wait one delay
+    function test_timelock_movesTheUpgraderInOneBatch() public {
         (TimelockController timelock, MetaVifi core) = _timelockedCore();
         _fund(core);
         address nextUpgrader = address(Deploy.upgradeTimelock(DELAY, ownerSafe, guardianSafe, address(this)));
-        _upgradeThroughTimelock(timelock, core, address(new UpgraderMoveStep(address(timelock))));
+        address first = address(new UpgraderMoveStep(address(timelock)));
         address moved = address(_implementation(SHORTER_PAUSE_MAX, nextUpgrader));
-        _upgradeThroughTimelock(timelock, core, moved);
 
+        address[] memory targets = new address[](2);
+        (targets[0], targets[1]) = (address(core), address(core));
+        bytes[] memory calls = new bytes[](2);
+        calls[0] = abi.encodeCall(core.upgradeToAndCall, (first, ""));
+        calls[1] = abi.encodeCall(core.upgradeToAndCall, (moved, ""));
+        vm.prank(ownerSafe);
+        timelock.scheduleBatch(targets, new uint256[](2), calls, bytes32(0), bytes32(0), DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
+        vm.prank(guardianSafe);
+        timelock.executeBatch(targets, new uint256[](2), calls, bytes32(0), bytes32(0));
+
+        assertEq(CoreProxy.implementationOf(address(core)), moved, "the second logic runs");
         assertEq(core.upgrader(), nextUpgrader, "moved");
         assertEq(core.aU(), FLOAT, "the float survives");
     }

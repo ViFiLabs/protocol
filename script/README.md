@@ -103,7 +103,7 @@ file); it must match what the zk feeder prints before ARS is admitted.
    whether it is an account or a Safe. The Issuer's wallet sends its two approvals (step 5) and signs its permit
    (step 6b). The wallet's address must match the `issuer` of the currency file.
 3. `[governance.<chainId>]` in `config.toml` names the five holders. Genesis refuses a chain with no
-   table, a holder left out, a zero holder, and an Admin, Owner or Guardian with no code (they are expected to
+   table, a holder left out, a zero holder, and an Admin, Owner or Guardian with no code or with an EIP-7702 delegation (they are expected to
    be multisigs). The `[governance.8453]` table (Base mainnet) holds the zero address for all five
    until the team creates the Safes, so a mainnet deploy refuses to run until they are filled in.
 4. No delay is in `config.toml`. Genesis grants every role at execution delay 0 and every role grant delay at 0.
