@@ -1,4 +1,4 @@
-// With no basis and leftover shares that redeem for no USDC, a sweep goes through, and can complete. Own file: its own redeem model.
+// A sweep with no basis and shares valued at no USDC goes through, and can leave them. Own file: its own redeem model.
 
 import "ERC4626Adapter_valid_state.spec";
 import "setup/ERC4626Adapter_solo_accounting.spec";
@@ -13,28 +13,36 @@ override function setupERC4626AdapterModels() {
 
 // The adapter's sweep over a vault that keeps its own share accounting and may refuse a redeem that pays nothing.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// EA-UT-13: a sweep of a venue with no basis goes through when its leftover shares redeem for no USDC.
-rule utAyASweepWithNoBasisGoesThroughWhenItsSharesRedeemForNoUsdc(env e, address to) {
+// EA-HL-16a: a sweep with no basis goes through when the vault values the shares at zero.
+rule hlAyASweepWithNoBasisGoesThroughWhenItsVaultValuesTheSharesAtNoUsdc(env e, address to) {
     setupBaseAYCAdapterValidState(e);
     requireADustSweepByTheCore(e, to);
+    address vault = _ERC4626Adapter.vault();
+    require(!ghostAccVenueRefusesPreviewRedeem(vault, ghostAccVenueState[vault]),
+        "UNSAFE: drops a vault that refuses to value the shares (previewRedeem), where the sweep reverts");
 
     _ERC4626Adapter.sweep@withrevert(e, to);
+    bool reverted = lastReverted;
 
-    assert(!lastReverted, "the core's sweep of share dust that pays nothing is not refused");
+    assert(!reverted, "the core's sweep of shares the vault values at no USDC is not refused");
 }
 
 // --- reachability ---
 
-// EA-RC-09: a sweep of a venue with no basis can go through while its leftover shares redeem for no USDC.
-rule rcAyASweepWithNoBasisCanGoThroughWhileItsSharesRedeemForNoUsdc(env e, address to) {
+// EA-RC-09a: a sweep with no basis can leave shares worth no USDC in the adapter.
+rule rcAyASweepWithNoBasisCanLeaveSharesWorthNoUsdcInTheAdapter(env e, address to) {
     setupBaseAYCAdapterValidState(e);
     requireADustSweepByTheCore(e, to);
     address vault = _ERC4626Adapter.vault();
 
+    mathint sharesBefore = ghostERC20Balances128[vault][_ERC4626Adapter];
+
     _ERC4626Adapter.sweep(e, to);
 
-    satisfy(ghostERC20Balances128[vault][_ERC4626Adapter] == 0,
-        "the sweep of share dust worth no USDC can complete");
+    mathint sharesAfter = ghostERC20Balances128[vault][_ERC4626Adapter];
+
+    satisfy(sharesAfter == sharesBefore && sharesAfter > 0,
+        "the sweep completes and the shares worth no USDC stay in the adapter");
 }

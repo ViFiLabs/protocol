@@ -3,8 +3,8 @@
 import "../../shared/math.spec";
 import "../setup/termination/MetaVifi_rent_accrual_slice_definitions.spec";
 
-// MV-UT-148: one accrual raises the rent index by exactly the Guarantors' share per live share, rounded down.
-rule utMvAccrualRaisesTheRentIndexByExactlyTheGuarantorsShare(env e, bytes32 id, uint256 betaShare,
+// MV-HL-257: one accrual raises the rent index by the Guarantors' share per live share, rounded down.
+rule hlMvAccrualRaisesTheRentIndexByExactlyTheGuarantorsShare(env e, bytes32 id, uint256 betaShare,
     uint256 liveShares) {
     mathint indexBefore = _RentAccrual.rentPerShare(id);
 

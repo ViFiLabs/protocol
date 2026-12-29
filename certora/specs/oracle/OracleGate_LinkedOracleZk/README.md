@@ -1,17 +1,26 @@
-# The gate with its OracleZk
+The gate run together with the real OracleZk that publishes to it.
 
-These rules run OracleGate together with the real OracleZk that publishes to it. They state how a publication meets the
-gate's ordering floor and a rebind, whether an accepted print is served in its own block, and that the gate's rate stays
-no newer than OracleZk's.
+Bounds:
+- Loops run at most 4 times; some runs set 1 instead.
 
-- `OracleGate_LinkedOracleZk_valid_state.spec`: the gate's rate is no newer than OracleZk's, a bound currency is registered, and the gate's limits hold.
-- `OracleGate_LinkedOracleZk_valid_state_fixed_clocks.spec`: the waiting print's clocks and order, on the joint scene with OracleZk's own code.
-- `OracleGate_LinkedOracleZk_properties.spec`: OracleZk leaves the gate's guard, publications need a registered currency, and each step can happen.
-- `OracleGate_LinkedOracleZk_properties_gate_floor.spec`: a current-epoch proof signed past the floor is never refused, and whether a stored print over it can get a newer one refused.
-- `OracleGate_LinkedOracleZk_properties_gate_floor_facts.spec`: under the gate's facts a current-epoch proof above the floor can be published, also over a stored print above it.
-- `OracleGate_LinkedOracleZk_properties_ordering_floor.spec`: whether a proof newer than the accepted print is never refused as not newer, and that a parsed newer proof can still revert.
-- `OracleGate_LinkedOracleZk_properties_rebind.spec`: after a rebind to new parameters, whether poke never accepts, or can accept, the print proven under the old ones.
-- `OracleGate_LinkedOracleZk_properties_retired_epoch.spec`: after the verifier rotates to a new epoch, whether poke accepts a print published before it.
-- `OracleGate_LinkedOracleZk_properties_retired_epoch_admitted_run.spec`: that a rotation retires the old epoch's print, the pending row as its writers leave it.
-- `OracleGate_LinkedOracleZk_properties_retired_epoch_reach.spec`: poke can accept under the stub verifier, and can return refusing after a rotation.
-- `OracleGate_LinkedOracleZk_properties_same_block.spec`: whether a print the gate accepts is served in that block, and that a published print can be.
+Folders:
+- `setup/`: the setup of the gate run together with its OracleZk.
+
+Files:
+- `OracleGate_LinkedOracleZk_properties.spec`: OracleZk leaves the gate's guard, publications need a registered
+  currency, and each step can happen.
+- `OracleGate_LinkedOracleZk_properties_gate_floor_dated.spec`: the gate's floor and the proofs it lets publish, with
+  the source date check.
+- `OracleGate_LinkedOracleZk_properties_gate_floor_facts.spec`: from the gate's facts, a current proof above the floor
+  publishes.
+- `OracleGate_LinkedOracleZk_properties_rebind.spec`: after a rebind to new parameters, poke never accepts the print
+  proven under the old ones.
+- `OracleGate_LinkedOracleZk_properties_retired_epoch_admitted_run.spec`: runs the retired-epoch rule, the waiting print
+  as its writers leave it.
+- `OracleGate_LinkedOracleZk_properties_retired_epoch_reach.spec`: a rotation retires the old epoch's print.
+- `OracleGate_LinkedOracleZk_properties_retired_epoch_reach_admitted_run.spec`: runs a poke after a rotation, the
+  waiting print as its writers leave it.
+- `OracleGate_LinkedOracleZk_properties_same_block.spec`: a print the gate accepts is not served in that block.
+- `OracleGate_LinkedOracleZk_valid_state.spec`: a bound currency is registered, and the gate's limits hold.
+- `OracleGate_LinkedOracleZk_valid_state_fixed_clocks.spec`: the waiting print's clocks and order, on the joint scene
+  with OracleZk's own code.

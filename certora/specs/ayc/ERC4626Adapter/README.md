@@ -1,21 +1,38 @@
-# The ERC-4626 venue adapter
+The adapter that puts the protocol's idle USDC into an ERC-4626 vault and takes it back.
 
-ERC4626Adapter puts the protocol's idle USDC into an ERC-4626 vault and takes it back on the core's call. These rules
-state how deposits, withdrawals and sweeps move its cost basis and USDC, how it values its shares, what an exact
-withdrawal or a deposit costs in raw units, and which calls it refuses.
+Bounds:
+- Loops run at most 3 times.
 
-- `ERC4626Adapter_valid_state.spec`: the vault takes the adapter's USDC as its asset; the core and USDC addresses are never zero.
-- `ERC4626Adapter_valid_state_run.spec`: runs those invariants, the vault and the core as models.
-- `ERC4626Adapter_properties.spec`: price time, withdraw limit, capped value, deposit refusals, and the rules every adapter keeps.
-- `ERC4626Adapter_properties_accounting.spec`: whether an exact withdrawal consumes at most its USDC plus one raw unit, or can consume more.
-- `ERC4626Adapter_properties_accounting_two_units.spec`: an exact withdrawal consumes at most the USDC it pays plus two raw units.
-- `ERC4626Adapter_properties_accounting_two_units_supported.spec`: from a supported vault, an exact withdrawal can consume two raw units above the USDC it pays.
-- `ERC4626Adapter_properties_basis.spec`: whether a pull of at least the value that zeroes the basis leaves the shares worthless, or can leave them value.
+Folders:
+- `setup/`: the setup of the ERC-4626 adapter's scene: its venue models, premises and helpers.
+
+Files:
+- `ERC4626Adapter_issue_restatements.spec`: the shares left after a pull of the whole valuation.
+- `ERC4626Adapter_issue_restatements_pull_floors_run.spec`: the pull of a venue's valuation on what arithmetic gives of
+  the vault's floors.
+- `ERC4626Adapter_properties.spec`: price time, withdraw limit, capped value, and the rules every adapter keeps.
+- `ERC4626Adapter_properties_accounting.spec`: an exact withdrawal consumes at most the USDC it pays plus two raw units,
+  and can consume more than one above it.
+- `ERC4626Adapter_properties_accounting_two_units_supported.spec`: from a supported vault, an exact withdrawal can
+  consume two raw units above the USDC it pays.
+- `ERC4626Adapter_properties_basis_ceiling_point.spec`: a full pull of an ERC-4626 venue over its gain ceiling, from one
+  start.
 - `ERC4626Adapter_properties_capacity.spec`: the core can withdraw the vault's reported limit through the adapter.
-- `ERC4626Adapter_properties_supported_vault.spec`: only a stranger, an overflow or a refusing vault fails a funded deposit into a supported vault, and the core can withdraw its reported limit.
-- `ERC4626Adapter_properties_supported_vault_deposit_bracket_run.spec`: runs that deposit rule with the vault's divisions bracketed by products, the same integers.
-- `ERC4626Adapter_properties_deposit.spec`: whether a deposit raises its shares' value by at least its USDC less one raw unit, or can add less.
-- `ERC4626Adapter_properties_deposit_two_units.spec`: a deposit raises its shares' value by at least its USDC less two raw units, and can fall two units short.
-- `ERC4626Adapter_properties_sweep.spec`: whether, with no basis and leftover shares that redeem for no USDC, a sweep goes through, and that it can complete.
-- `ERC4626Adapter_properties_sweep_basis.spec`: a sweep of a venue that still carries a basis is refused, and the core's sweep can be refused.
+- `ERC4626Adapter_properties_deposit.spec`: whether a deposit can raise its shares' value by less than its USDC less one
+  raw unit.
+- `ERC4626Adapter_properties_deposit_two_units.spec`: a deposit raises its shares' value by at least its USDC less two
+  raw units, and can fall two units short.
+- `ERC4626Adapter_properties_supported_vault.spec`: what fails a deposit into a supported vault; the core can withdraw
+  its reported limit.
+- `ERC4626Adapter_properties_supported_vault_deposit_bracket_run.spec`: runs the supported vault's deposit refusals with
+  the vault's divisions bracketed.
+- `ERC4626Adapter_properties_supported_vault_deposit_floors_run.spec`: runs the supported vault's deposit rule on two
+  facts of arithmetic.
+- `ERC4626Adapter_properties_sweep.spec`: with no basis and leftover shares the vault values at no USDC, a sweep goes
+  through and can leave them in the adapter.
+- `ERC4626Adapter_properties_sweep_basis.spec`: a sweep of a venue that still carries a basis is refused, and the core's
+  sweep can be refused.
 - `ERC4626Adapter_properties_sweep_value.spec`: a sweep of a venue with no basis can pay the core a value above zero.
+- `ERC4626Adapter_valid_state.spec`: the vault takes the adapter's USDC as its asset; the core and USDC addresses are
+  never zero.
+- `ERC4626Adapter_valid_state_run.spec`: runs the adapter's invariants, with the vault and the core as models.

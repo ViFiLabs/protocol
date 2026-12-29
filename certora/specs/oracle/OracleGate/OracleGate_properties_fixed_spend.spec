@@ -12,7 +12,7 @@ override function setupOracleGateModels() {
 
 // --- variable_transitions ---
 
-// OG-VT-10a: only poke, a rebind's refund or a reset changes the spent moves; any other change clears them.
+// OG-VT-10a: outside poke, rebind and reset, a call can change the spent moves only to zero.
 rule vtOgSpentMovesMoveOnlyThroughPokeARebindOrAReset(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -48,7 +48,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
         "a print charged to wait keeps the window's spent moves within the budget");
 }
 
-// OG-ST-08a: the spent moves grow only with a print charged to wait, or a reset holding the window's budget.
+// OG-ST-08a: the spent moves grow only when a new print is set to wait.
 rule stOgSpentMovesGrowOnlyWithAChargedPrint(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     setupOracleGateFixedValidState(e);
@@ -101,7 +101,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
 
 // --- high_level ---
 
-// OG-HL-04a: an acceptance adds its move from the live rate, rounded up, to a live window's spend less any refund.
+// OG-HL-04a: an acceptance adds its move, rounded up and less any refund, to the window's spend.
 rule hlOgAnAcceptanceSpendsItsMoveFromTheLiveRateLessTheRefund(env e) {
     setupOracleGateFixedValidState(e);
 

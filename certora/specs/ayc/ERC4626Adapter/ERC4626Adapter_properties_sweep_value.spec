@@ -16,7 +16,7 @@ override function setupERC4626AdapterModels() {
 
 // --- reachability ---
 
-// EA-RC-06a: a sweep of an AYC venue with no basis can pay the core a value above zero.
+// EA-RC-06a: a sweep with no basis can pay the core a value above zero.
 rule rcAyASweepWithNoBasisCanPayTheCoreAValueAboveZero(env e) {
     setupBaseAYCAdapterValidState(e);
     requireASweepWithNoBasisByTheCore(e);

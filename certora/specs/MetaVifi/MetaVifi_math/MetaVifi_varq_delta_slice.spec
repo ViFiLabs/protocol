@@ -11,8 +11,8 @@ import "../../shared/models/PoolManager_cvl.spec";
 import "../../shared/models/PoolManager_removal_tie_none.spec";
 import "../setup/math/MetaVifi_varq_delta_slice_definitions.spec";
 
-// MV-UT-18: a vpAMM sale of RT leaves both of the protocol's open PoolManager balances unchanged.
-rule utMvSellingRedemptionOnTheVpammSettlesBothLegs(env e, bytes32 id, uint256 rIn) {
+// MV-HL-165: a vpAMM sale of RT leaves both of the protocol's open PoolManager balances unchanged.
+rule hlMvSellingRedemptionOnTheVpammSettlesBothLegs(env e, bytes32 id, uint256 rIn) {
     requireVarqDeltaKeyMatchesTokens(id);
     requireVarqDeltaPoolManagerApart();
     address pm = _VarqDelta.poolManagerAddress();
@@ -28,8 +28,8 @@ rule utMvSellingRedemptionOnTheVpammSettlesBothLegs(env e, bytes32 id, uint256 r
         "the sale pays its tokens in and takes its output, in full");
 }
 
-// MV-UT-19: a vpAMM buy of RT leaves both of the protocol's open PoolManager balances unchanged.
-rule utMvBuyingRedemptionOnTheVpammSettlesBothLegs(env e, bytes32 id, uint256 rOut, uint256 maxFIn) {
+// MV-HL-166: a vpAMM buy of RT leaves both of the protocol's open PoolManager balances unchanged.
+rule hlMvBuyingRedemptionOnTheVpammSettlesBothLegs(env e, bytes32 id, uint256 rOut, uint256 maxFIn) {
     requireVarqDeltaKeyMatchesTokens(id);
     requireVarqDeltaPoolManagerApart();
     address pm = _VarqDelta.poolManagerAddress();

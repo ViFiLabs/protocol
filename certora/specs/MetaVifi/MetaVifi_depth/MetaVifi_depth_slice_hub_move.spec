@@ -18,8 +18,8 @@ methods {
     function _AirlockDepthHub.hubOf(bytes32) external returns (uint256) envfree;
 }
 
-// MV-UT-55: a depth removal moves exactly the dollars it exercises from the escrow to the hub.
-rule utMvRemoveDepthMovesItsDollarsFromTheEscrowToTheHub(env e, bytes32 id, uint256 rOut) {
+// MV-HL-191: a depth removal moves exactly the dollars it exercises from the escrow to the hub.
+rule hlMvRemoveDepthMovesItsDollarsFromTheEscrowToTheHub(env e, bytes32 id, uint256 rOut) {
     mathint escrowBefore = _AirlockDepthHub.escrowOf(id);
     mathint hubBefore = _AirlockDepthHub.hubOf(id);
 
@@ -27,7 +27,7 @@ rule utMvRemoveDepthMovesItsDollarsFromTheEscrowToTheHub(env e, bytes32 id, uint
     uint256 usdcToHub;
     rExercised, usdcToHub = _AirlockDepthHub.removeDepth(e, id, rOut);
 
-    assert(to_mathint(usdcToHub) == rExercised / 10^12, "the hub's share is the exercised tokens' whole dollars");
+    assert(to_mathint(usdcToHub) == rExercised / 10^12, "the hub gets the exercised tokens' whole raw USDC units");
     assert(_AirlockDepthHub.escrowOf(id) == escrowBefore - usdcToHub
         && _AirlockDepthHub.hubOf(id) == hubBefore + usdcToHub, "those dollars leave the escrow and reach the hub");
 }

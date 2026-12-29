@@ -4,10 +4,10 @@ import "SusdsAdapter_valid_state.spec";
 import "../../shared/models/PSM3_cvl.spec";
 import "setup/SusdsAdapter_price_time_definitions.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// AY-UT-17: SusdsAdapter reports as its price time the rho its rate provider relays.
-rule utAySusdsReportsTheRateProvidersRhoAsItsPriceTime(env e) {
+// AY-HL-20: SusdsAdapter reports as its price time the rho its rate provider relays.
+rule hlAySusdsReportsTheRateProvidersRhoAsItsPriceTime(env e) {
     setupBaseAYCAdapterValidState(e);
 
     uint256 updatedAt = _SusdsAdapter.priceUpdatedAt(e);

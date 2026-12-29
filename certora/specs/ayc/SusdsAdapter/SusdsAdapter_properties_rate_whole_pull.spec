@@ -27,7 +27,8 @@ rule rcAySusdsTheCoreCanWithdrawTheWholeCountedValue(env e) {
     satisfy(promised, "a pull of all the venue counts completes");
 }
 
-// SA-RC-08a: held in whole raw units at par, the position's whole counted value can be pulled by the core.
+// SA-RC-08a: the core can pull the whole counted value of sUSDS held in whole raw units.
+// NOTE: A whole raw unit is one raw USDC unit at par.
 rule rcAySusdsInWholeUnitsTheCoreCanWithdrawTheWholeCountedValue(env e) {
     setupBaseAYCAdapterValidState(e);
     require(saSusdsInWholeUnits(), "SCOPE: the witness holds its sUSDS in whole raw USDC units at par");

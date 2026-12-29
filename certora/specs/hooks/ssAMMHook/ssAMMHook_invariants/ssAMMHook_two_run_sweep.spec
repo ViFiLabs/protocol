@@ -11,7 +11,7 @@ override function setupssAMMHookModels() {
 
 // --- high_level ---
 
-// SS-HL-47: a claim donation before a sweep moves only what the sweep pays out, never a Guarantor's book.
+// SS-HL-47: a donated claim is swept whole and moves no reserve, share total or active shares.
 // NOTE: Two runs from one saved state, the first's persistent ghosts put back before another holder moves claims.
 rule hlSsAClaimDonationBeforeASweepMovesOnlyItsPayout(env e, address to0, address to1, address donor, bool onZero,
     uint256 d, address holder)
@@ -46,7 +46,7 @@ rule hlSsAClaimDonationBeforeASweepMovesOnlyItsPayout(env e, address to0, addres
         "a donated claim is swept out whole and moves no book");
 }
 
-// SS-HL-48: a token donation before a sweep moves only what the sweep pays out, never a Guarantor's book.
+// SS-HL-48: a donated token is swept whole and moves no reserve, share total or active shares.
 // NOTE: Two runs from one saved state, the first's persistent ghosts put back before another holder sends tokens.
 rule hlSsATokenDonationBeforeASweepMovesOnlyItsPayout(env e, address to0, address to1, address donor, bool onZero,
     uint256 d, address holder)
@@ -80,7 +80,7 @@ rule hlSsATokenDonationBeforeASweepMovesOnlyItsPayout(env e, address to0, addres
         "a donated token is swept out whole and moves no book");
 }
 
-// SS-HL-49: replayed from one saved state, a sweep pays out exactly the same and leaves identical books.
+// SS-HL-49: two sweeps from one state pay alike, leaving the same reserves, totals and active shares.
 // NOTE: The control of the two runs above: nothing moves between them, so only a ghost left unrestored could differ.
 rule hlSsASweepRunAgainFromOneStatePaysTheSame(env e, address to0, address to1, address holder) {
     setupssAMMHookValidState(e);
@@ -111,7 +111,7 @@ rule hlSsASweepRunAgainFromOneStatePaysTheSame(env e, address to0, address to1, 
 
 // --- reachability ---
 
-// SS-RC-21: after a paying sweep, a claim donation and a sweep from the same saved state can go through.
+// SS-RC-21: after a paying sweep, a claim donation and sweep from the same state can complete.
 // NOTE: The paths the two-run claim rule reaches past a first sweep that moved a persistent ghost.
 rule rcSsAClaimDonationSweepCanFollowAPayingSweepFromOneState(env e, address to0, address to1, address donor,
     bool onZero, uint256 d)
@@ -138,7 +138,7 @@ rule rcSsAClaimDonationSweepCanFollowAPayingSweepFromOneState(env e, address to0
     satisfy(d > 0 && (a0 > 0 || a1 > 0), "a paying sweep leaves a claim donation and its sweep a path that returns");
 }
 
-// SS-RC-22: after a paying sweep, a token donation and a sweep from the same saved state can go through.
+// SS-RC-22: after a paying sweep, a token donation and sweep from the same state can complete.
 // NOTE: The paths the two-run token rule reaches past a first sweep that moved a persistent ghost.
 rule rcSsATokenDonationSweepCanFollowAPayingSweepFromOneState(env e, address to0, address to1, address donor,
     bool onZero, uint256 d)
@@ -164,7 +164,7 @@ rule rcSsATokenDonationSweepCanFollowAPayingSweepFromOneState(env e, address to0
     satisfy(d > 0 && (a0 > 0 || a1 > 0), "a paying sweep leaves a token donation and its sweep a path that returns");
 }
 
-// SS-RC-23: after a sweep that pays out, the same sweep from the same saved state can still go through.
+// SS-RC-23: after a paying sweep, the same sweep from the same saved state can complete.
 // NOTE: The paths the control above reaches past a first sweep that moved a persistent ghost.
 rule rcSsASweepCanRunAgainAfterAPayingSweepFromOneState(env e, address to0, address to1) {
     setupssAMMHookValidState(e);

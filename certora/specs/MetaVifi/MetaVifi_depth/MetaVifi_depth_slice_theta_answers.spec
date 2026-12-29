@@ -29,7 +29,7 @@ methods {
     // SAFE: the ssAMM hook's frozen scales view, a bare storage return (ssAMMHook.wadScales)
     function _.wadScales() external => thetaHookScalesCVL() expect (uint256, uint256) UNRESOLVED;
     // SAFE: the ssAMM hook's amplification view, an immutable's bare return (ssAMMHook.amplification), any value
-    function _.amplification() external => NONDET;
+    function _.amplification() external => thetaHookAmplificationCVL() expect uint256 UNRESOLVED;
 }
 
 // The hook's two reserves in token units, each read from the hook's own 128-bit storage.
@@ -50,15 +50,23 @@ function thetaHookScalesCVL() returns (uint256, uint256) {
     return (scale0, scale1);
 }
 
+// The hook's amplification, fixed at deployment: any value.
+function thetaHookAmplificationCVL() returns uint256 {
+    uint256 a;
+    return a;
+}
+
 // --- reverts ---
 
-// MV-RV-173: a live currency answers its theta read without a revert.
+// MV-RV-173: a live currency's theta read never reverts.
 // NOTE: The theta read takes the hook's reserves, scales and amplification and the currency's genesis D alone; no
 // token balance or supply enters it.
+// UNSAFE: the solve of the stable pool's D is a model here, and it never reverts
 rule rvMvTheThetaReadAnswersAtALiveCurrency(bytes32 id) {
     setupERC20();
-    address ft = _AirlockDepth.fiatTokenOf(id);
-    require(ft != 0 && !_AirlockDepth.isTerminated(id), "SCOPE: a registered live currency, as the gate's loop reads");
+    bool registered = _AirlockDepth.fiatTokenOf(id) != 0;
+    bool live = !_AirlockDepth.isTerminated(id);
+    require(registered && live, "SCOPE: a registered live currency, as the gate's loop reads");
 
     _AirlockDepth.theta@withrevert(id);
 

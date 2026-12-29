@@ -10,3 +10,7 @@ persistent ghost uint256 ghostVuDfDepthNavCapBps {
 
 // The vault's entry plus exit fee floor in basis points, five times the core's cap (DEPTH_FEE_FLOOR_MULTIPLE).
 definition VU_DF_FEE_FLOOR_BPS() returns mathint = ghostVuDfDepthNavCapBps * 5;
+
+// The floor each of the entry and exit fees must reach alone, half the floor rounded up (DEPTH_FEE_FLOOR_LEGS, 2;
+// VifiUSDC.setFees).
+definition VU_DF_LEG_FEE_FLOOR_BPS() returns mathint = (VU_DF_FEE_FLOOR_BPS() + 1) / 2;

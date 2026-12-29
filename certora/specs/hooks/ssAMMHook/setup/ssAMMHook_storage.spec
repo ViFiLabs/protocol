@@ -170,7 +170,7 @@ hook Sstore _ssAMMHook.shares[KEY address o] uint256 val {
 // Every owner, the locked row at address(0) included: the rows are summed over all addresses, no holder set.
 definition SS_SHARES_SUM() returns mathint = (usum address o. ghostSsShares256[o]);
 
-// --- Slot 7: core ---
+// --- Slot 7: metaVifi ---
 
 persistent ghost address ghostSsCore {
     init_state axiom ghostSsCore == 0;
@@ -298,4 +298,78 @@ hook Sload uint256 val _ssAMMHook.totalPending {
 
 hook Sstore _ssAMMHook.totalPending uint256 val {
     ghostSsTotalPending256 = val;
+}
+
+// --- Slot 15: escrow0Of ---
+
+// SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
+persistent ghost mapping(address => mathint) ghostSsEscrowZeroOf256 {
+    init_state axiom forall address o. ghostSsEscrowZeroOf256[o] == 0;
+    // The sum over every owner is its own value, which the per owner axiom does not pin at the start.
+    init_state axiom (usum address o. ghostSsEscrowZeroOf256[o]) == 0;
+    axiom forall address o. ghostSsEscrowZeroOf256[o] >= 0 && ghostSsEscrowZeroOf256[o] <= max_uint256;
+}
+
+hook Sload uint256 val _ssAMMHook.escrow0Of[KEY address o] {
+    require(require_uint256(ghostSsEscrowZeroOf256[o]) == val,
+        "SAFE: binds the read to the owner's escrowed first leg");
+}
+
+hook Sstore _ssAMMHook.escrow0Of[KEY address o] uint256 val {
+    ghostSsEscrowZeroOf256[o] = val;
+}
+
+definition SS_ESCROW_ZERO_SUM() returns mathint = (usum address o. ghostSsEscrowZeroOf256[o]);
+
+// --- Slot 16: escrow1Of ---
+
+// SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
+persistent ghost mapping(address => mathint) ghostSsEscrowOneOf256 {
+    init_state axiom forall address o. ghostSsEscrowOneOf256[o] == 0;
+    // The sum over every owner is its own value, which the per owner axiom does not pin at the start.
+    init_state axiom (usum address o. ghostSsEscrowOneOf256[o]) == 0;
+    axiom forall address o. ghostSsEscrowOneOf256[o] >= 0 && ghostSsEscrowOneOf256[o] <= max_uint256;
+}
+
+hook Sload uint256 val _ssAMMHook.escrow1Of[KEY address o] {
+    require(require_uint256(ghostSsEscrowOneOf256[o]) == val,
+        "SAFE: binds the read to the owner's escrowed second leg");
+}
+
+hook Sstore _ssAMMHook.escrow1Of[KEY address o] uint256 val {
+    ghostSsEscrowOneOf256[o] = val;
+}
+
+definition SS_ESCROW_ONE_SUM() returns mathint = (usum address o. ghostSsEscrowOneOf256[o]);
+
+// --- Slot 17: { escrowTotal0, escrowTotal1 } ---
+
+// SAFE: the axioms restate the width of the uint128 field this ghost mirrors.
+persistent ghost mathint ghostSsEscrowTotalZero128 {
+    init_state axiom ghostSsEscrowTotalZero128 == 0;
+    axiom ghostSsEscrowTotalZero128 >= 0 && ghostSsEscrowTotalZero128 <= max_uint128;
+}
+
+hook Sload uint128 val _ssAMMHook.escrowTotal0 {
+    require(require_uint128(ghostSsEscrowTotalZero128) == val,
+        "SAFE: binds the read to the escrowed first leg in total");
+}
+
+hook Sstore _ssAMMHook.escrowTotal0 uint128 val {
+    ghostSsEscrowTotalZero128 = val;
+}
+
+// SAFE: the axioms restate the width of the uint128 field this ghost mirrors.
+persistent ghost mathint ghostSsEscrowTotalOne128 {
+    init_state axiom ghostSsEscrowTotalOne128 == 0;
+    axiom ghostSsEscrowTotalOne128 >= 0 && ghostSsEscrowTotalOne128 <= max_uint128;
+}
+
+hook Sload uint128 val _ssAMMHook.escrowTotal1 {
+    require(require_uint128(ghostSsEscrowTotalOne128) == val,
+        "SAFE: binds the read to the escrowed second leg in total");
+}
+
+hook Sstore _ssAMMHook.escrowTotal1 uint128 val {
+    ghostSsEscrowTotalOne128 = val;
 }

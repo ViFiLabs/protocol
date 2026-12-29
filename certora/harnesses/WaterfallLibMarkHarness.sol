@@ -16,9 +16,10 @@ contract WaterfallLibMarkHarness {
     DataTypes.AycRegistry internal ayc;
     IERC20 internal usdc;
 
-    // WaterfallLib.markYield is external; it runs by delegatecall on this contract's storage.
+    // WaterfallLib.markYield is external; it runs by delegatecall on this contract's storage. Since 09b858ed it also
+    // returns the backing its snapshot read; this entry returns the first three, as before (no rule reads the fourth).
     function markYield(uint256 aU, uint256 tU) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
-        return WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, tU, usdc, ayc);
+        (y, newAU, shortfall,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, tU, usdc, ayc);
     }
 
     // AycLib.fund is external; it runs by delegatecall on this contract's storage.

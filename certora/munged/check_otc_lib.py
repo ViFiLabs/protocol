@@ -1,7 +1,7 @@
 """Check that certora/munged/lib/OtcLib.sol is the reviewed patch of src/lib/OtcLib.sol.
 
 Every scene on the fixed code that builds OtcLib compiles this copy instead of the source (certora/confs/
-_base.conf remaps src/lib/OtcLib.sol to it). The copy differs from the source in lines 84 and 85 alone, each marked
+_base.conf remaps src/lib/OtcLib.sol to it). The copy differs from the source in lines 96 and 97 alone, each marked
 // FV:: OTC_STORAGE_LOCATION, the client's ERC-7201 expression keccak256(abi.encode(uint256(keccak256(
 "vifi.storage.OtcLib")) - 1)) & ~bytes32(uint256(0xff)), is written as its value, because the prover's storage
 analysis cannot place a slot the code computes at run time and then refuses every hooked rule that reaches the
@@ -25,9 +25,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src' / 'lib' / 'OtcLib.sol'
 COPY = Path(__file__).resolve().parent / 'lib' / 'OtcLib.sol'  # beside this script, whatever the tree is named
 
-# sha256 of src/lib/OtcLib.sol the patch was reviewed against (the client's final file, audit-fixes c79c3891; the
-# patch is unchanged from the earlier file, its two lines moved from 80-81 to 84-85 under the four the client added
-# above)
+# sha256 of src/lib/OtcLib.sol the patch was reviewed against (the client's main 09b858ed; the patch is unchanged
+# from the c79c3891 file, its two lines moved from 84-85 to 96-97; the client's own re-pointed copy at 09b858ed,
+# certora/munged/lib/OtcLib.sol, is this copy byte for byte)
 SRC_SHA256 = 'b9450df6dc6744920c888ca0718fa977c530bee715559bc94f66538625e6d3f8'
 # sha256 of the copy the reviewed patch yields
 COPY_SHA256 = '304d31983dd6b6a665cf7440ec51b4b08b2b0eb29b5d5905f0991c0e892ae196'

@@ -14,6 +14,9 @@ methods {
     function _.shares(address owner) external
         => require_uint256(ghostSsCvlShares256[calledContract][owner]) expect uint256 UNRESOLVED;
 
+    function _.pendingShares(address owner) external
+        => require_uint256(ghostSsCvlPendingShares256[calledContract][owner]) expect uint256 UNRESOLVED;
+
     function _.reserves() external
         => ssReservesCVL(calledContract) expect (uint256, uint256) UNRESOLVED;
 
@@ -33,13 +36,16 @@ methods {
         => ssRequestRemoveLiquidityCVL(calledContract, e.msg.sender, e.block.timestamp, owner, sharesOut)
         expect uint256 UNRESOLVED;
 
-    // UNSAFE: drops CommitmentLocked, TooMuchSlippage and InsufficientShares of an empty row; the slice is paid at once
+    // UNSAFE: drops CommitmentLocked, TooMuchSlippage and InsufficientShares of an empty row; the slice leaves at once
     function _.removeLiquidity(BaseCustomAccounting.RemoveLiquidityParams params) external with (env e)
         => ssRemoveLiquidityCVL(calledContract, e.msg.sender, params) expect int256 UNRESOLVED;
 
     // UNSAFE: drops the InsufficientShares refusal of an owner holding nothing, who is paid nothing
     function _.claimBook(address owner) external with (env e)
         => ssClaimBookCVL(calledContract, e.msg.sender, owner) expect (uint256, uint256) UNRESOLVED;
+
+    function _.claimEscrow(address owner) external with (env e)
+        => ssClaimEscrowCVL(calledContract, e.msg.sender, owner) expect (uint256, uint256) UNRESOLVED;
 
     function _.sweep(address to0, address to1) external with (env e)
         => ssSweepCVL(calledContract, e.msg.sender, to0, to1) expect (uint256, uint256) UNRESOLVED;
@@ -164,8 +170,40 @@ persistent ghost mapping(address => mapping(address => mathint)) ghostSsCvlRentO
         ghostSsCvlRentOwed256[h][o] >= 0 && ghostSsCvlRentOwed256[h][o] <= max_uint256;
 }
 
-// Call record: every call into a mutator of the hook (the five liquidity doors and settleRent), and the owner or
-// holder the last one named.
+// Each owner's held legs: a leg of an exit the token refused stays in the hook's row, booked for the owner until
+// claimEscrow pays it. A sweep leaves the totals in place.
+persistent ghost mapping(address => mapping(address => mathint)) ghostSsCvlEscrow0256 {
+    init_state axiom forall address h. forall address o. ghostSsCvlEscrow0256[h][o] == 0;
+    // SAFE: the width of the uint256 escrow row
+    axiom forall address h. forall address o.
+        ghostSsCvlEscrow0256[h][o] >= 0 && ghostSsCvlEscrow0256[h][o] <= max_uint256;
+}
+
+persistent ghost mapping(address => mapping(address => mathint)) ghostSsCvlEscrow1256 {
+    init_state axiom forall address h. forall address o. ghostSsCvlEscrow1256[h][o] == 0;
+    // SAFE: the width of the uint256 escrow row
+    axiom forall address h. forall address o.
+        ghostSsCvlEscrow1256[h][o] >= 0 && ghostSsCvlEscrow1256[h][o] <= max_uint256;
+}
+
+persistent ghost mapping(address => mathint) ghostSsCvlEscrowTotal0128 {
+    init_state axiom forall address h. ghostSsCvlEscrowTotal0128[h] == 0;
+    // SAFE: the width of the uint128 escrow total
+    axiom forall address h. ghostSsCvlEscrowTotal0128[h] >= 0 && ghostSsCvlEscrowTotal0128[h] <= max_uint128;
+}
+
+persistent ghost mapping(address => mathint) ghostSsCvlEscrowTotal1128 {
+    init_state axiom forall address h. ghostSsCvlEscrowTotal1128[h] == 0;
+    // SAFE: the width of the uint128 escrow total
+    axiom forall address h. ghostSsCvlEscrowTotal1128[h] >= 0 && ghostSsCvlEscrowTotal1128[h] <= max_uint128;
+}
+
+// The keeper the bound core names, the only caller claimEscrow admits. No setup binds it to the core's keeper
+// field, so here it is one fixed address per hook, any address.
+persistent ghost mapping(address => address) ghostSsCvlKeeper;
+
+// Call record: every call into a mutator of the hook (the five liquidity doors, settleRent and claimEscrow), and
+// the owner or holder the last one named.
 persistent ghost mapping(address => mathint) ghostSsCvlMutatorCalls {
     init_state axiom forall address h. ghostSsCvlMutatorCalls[h] == 0;
 }
@@ -269,7 +307,19 @@ function ssRequestRemoveLiquidityCVL(address h, address caller, uint256 timestam
     return require_uint256(unlocksAt);
 }
 
-// Pays `burnt` shares their pro rata slice of both reserves out of the hook's row, floored, and returns the two legs.
+// One leg paid to `to` out of the hook's row, or kept there. Any token may refuse a leg here: the model does not
+// know which tokens refuse, so whether a nonzero leg is paid is free. Returns what was paid.
+function ssTryPayCVL(address token, address h, address to, mathint amount) returns mathint {
+    bool taken;
+    mathint paid = (amount != 0 && taken) ? amount : 0;
+    if (paid > 0) {
+        require(transferERC20CVL(token, h, to, require_uint256(paid)), "ASSERT: a taken leg is paid");
+    }
+    return paid;
+}
+
+// Takes `burnt` shares' pro rata slice of both reserves, floored; pays each leg to the owner or holds it in the
+// owner's escrow, and returns the two legs paid.
 function ssPayOutCVL(address h, address owner, mathint burnt, mathint supply) returns (mathint, mathint) {
     mathint amount0 = burnt == 0 ? 0 : ghostSsCvlReserve0128[h] * burnt / supply;
     mathint amount1 = burnt == 0 ? 0 : ghostSsCvlReserve1128[h] * burnt / supply;
@@ -279,15 +329,20 @@ function ssPayOutCVL(address h, address owner, mathint burnt, mathint supply) re
         "ASSERT: SafeCastOverflowedUintToInt on a leg");
     ghostSsCvlReserve0128[h] = ghostSsCvlReserve0128[h] - amount0;
     ghostSsCvlReserve1128[h] = ghostSsCvlReserve1128[h] - amount1;
-    if (amount0 > 0) {
-        require(transferERC20CVL(ghostSsCvlKeyCurrency0[h], h, owner, require_uint256(amount0)),
-            "ASSERT: the first leg's payout succeeds");
-    }
-    if (amount1 > 0) {
-        require(transferERC20CVL(ghostSsCvlKeyCurrency1[h], h, owner, require_uint256(amount1)),
-            "ASSERT: the second leg's payout succeeds");
-    }
-    return (amount0, amount1);
+    mathint paid0 = ssTryPayCVL(ghostSsCvlKeyCurrency0[h], h, owner, amount0);
+    mathint paid1 = ssTryPayCVL(ghostSsCvlKeyCurrency1[h], h, owner, amount1);
+    mathint held0 = amount0 - paid0;
+    mathint held1 = amount1 - paid1;
+    require(ghostSsCvlEscrow0256[h][owner] + held0 <= max_uint256
+        && ghostSsCvlEscrow1256[h][owner] + held1 <= max_uint256,
+        "ASSERT: checked escrow addition overflows");
+    require(ghostSsCvlEscrowTotal0128[h] + held0 <= max_uint128 && ghostSsCvlEscrowTotal1128[h] + held1 <= max_uint128,
+        "ASSERT: SafeCastOverflowedUintDowncast on an escrow total");
+    ghostSsCvlEscrow0256[h][owner] = ghostSsCvlEscrow0256[h][owner] + held0;
+    ghostSsCvlEscrow1256[h][owner] = ghostSsCvlEscrow1256[h][owner] + held1;
+    ghostSsCvlEscrowTotal0128[h] = ghostSsCvlEscrowTotal0128[h] + held0;
+    ghostSsCvlEscrowTotal1128[h] = ghostSsCvlEscrowTotal1128[h] + held1;
+    return (paid0, paid1);
 }
 
 function ssRemoveLiquidityCVL(address h, address caller, BaseCustomAccounting.RemoveLiquidityParams params)
@@ -327,8 +382,28 @@ function ssClaimBookCVL(address h, address caller, address owner) returns (uint2
     return (require_uint256(amount0), require_uint256(amount1));
 }
 
-// Pays what no share owns: the hook's row above each reserve, and, once the locked row is the only owner left, the
-// reserves with it.
+// Pays the owner's held legs, each on its own; a leg the token refuses again stays held. Returns the legs paid.
+function ssClaimEscrowCVL(address h, address caller, address owner) returns (uint256, uint256) {
+    require(caller == ghostSsCvlKeeper[h], "ASSERT: NotKeeper, only the core's keeper calls");
+    mathint held0 = ghostSsCvlEscrow0256[h][owner];
+    mathint held1 = ghostSsCvlEscrow1256[h][owner];
+    require(held0 != 0 || held1 != 0, "ASSERT: NothingEscrowed on an owner holding nothing");
+    require(held0 <= ghostSsCvlEscrowTotal0128[h] && held1 <= ghostSsCvlEscrowTotal1128[h],
+        "ASSERT: checked escrow subtraction underflows");
+
+    ssRecordOwnerCVL(h, owner);
+    mathint paid0 = ssTryPayCVL(ghostSsCvlKeyCurrency0[h], h, owner, held0);
+    mathint paid1 = ssTryPayCVL(ghostSsCvlKeyCurrency1[h], h, owner, held1);
+    require(paid0 != 0 || paid1 != 0, "ASSERT: EscrowRefused when neither leg is paid");
+    ghostSsCvlEscrow0256[h][owner] = held0 - paid0;
+    ghostSsCvlEscrow1256[h][owner] = held1 - paid1;
+    ghostSsCvlEscrowTotal0128[h] = ghostSsCvlEscrowTotal0128[h] - paid0;
+    ghostSsCvlEscrowTotal1128[h] = ghostSsCvlEscrowTotal1128[h] - paid1;
+    return (require_uint256(paid0), require_uint256(paid1));
+}
+
+// Pays what no share and no held leg owns: the hook's row above each reserve and escrow total, and, once the locked
+// row is the only owner left, the reserves with it.
 function ssSweepCVL(address h, address caller, address to0, address to1) returns (uint256, uint256) {
     ssOnlyCoreCVL(h, caller);
     ssRecordCVL(h);
@@ -340,8 +415,8 @@ function ssSweepCVL(address h, address caller, address to0, address to1) returns
     }
     address token0 = ghostSsCvlKeyCurrency0[h];
     address token1 = ghostSsCvlKeyCurrency1[h];
-    mathint amount0 = ghostERC20Balances128[token0][h] - ghostSsCvlReserve0128[h];
-    mathint amount1 = ghostERC20Balances128[token1][h] - ghostSsCvlReserve1128[h];
+    mathint amount0 = ghostERC20Balances128[token0][h] - ghostSsCvlReserve0128[h] - ghostSsCvlEscrowTotal0128[h];
+    mathint amount1 = ghostERC20Balances128[token1][h] - ghostSsCvlReserve1128[h] - ghostSsCvlEscrowTotal1128[h];
     require(amount0 >= 0 && amount1 >= 0, "UNSAFE: claims back reserves, unproven past ssAMMHook (S04)");
     if (amount0 > 0) {
         require(transferERC20CVL(token0, h, to0, require_uint256(amount0)), "ASSERT: the first leg's sweep succeeds");
@@ -389,8 +464,8 @@ function setupssAMMHookCVL(address h, address core, address currency0, address c
         "UNSAFE: rows fit the total, unproven past ssAMMHook (S01)");
     require(forall address o. ghostSsCvlPendingShares256[h][o] <= ghostSsCvlTotalPending256[h],
         "UNSAFE: pending rows fit, unproven past ssAMMHook (S02)");
-    require(ghostERC20Balances128[currency0][h] >= ghostSsCvlReserve0128[h]
-        && ghostERC20Balances128[currency1][h] >= ghostSsCvlReserve1128[h],
+    require(ghostERC20Balances128[currency0][h] >= ghostSsCvlReserve0128[h] + ghostSsCvlEscrowTotal0128[h]
+        && ghostERC20Balances128[currency1][h] >= ghostSsCvlReserve1128[h] + ghostSsCvlEscrowTotal1128[h],
         "UNSAFE: claims back reserves, unproven past ssAMMHook (S04)");
 }
 
@@ -399,7 +474,8 @@ function setupssAMMHookCVL(address h, address core, address currency0, address c
 function setupssAMMHookCVLFresh(address h) {
     require(ghostSsCvlTotalShares256[h] == 0 && ghostSsCvlTotalPending256[h] == 0
         && ghostSsCvlReserve0128[h] == 0 && ghostSsCvlReserve1128[h] == 0
+        && ghostSsCvlEscrowTotal0128[h] == 0 && ghostSsCvlEscrowTotal1128[h] == 0
         && (forall address o. ghostSsCvlShares256[h][o] == 0 && ghostSsCvlPendingShares256[h][o] == 0
-            && ghostSsCvlRentOwed256[h][o] == 0),
+            && ghostSsCvlRentOwed256[h][o] == 0 && ghostSsCvlEscrow0256[h][o] == 0 && ghostSsCvlEscrow1256[h][o] == 0),
         "TRUSTED: an unbound hook takes no deposit");
 }

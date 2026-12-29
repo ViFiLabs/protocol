@@ -17,7 +17,6 @@ methods {
     function _WaterfallMark.currencyAt(uint256) external returns (bytes32) envfree;
     function _WaterfallMark.venueCount() external returns (uint256) envfree;
     function _WaterfallMark.venueAt(uint256) external returns (address) envfree;
-    function _WaterfallMark.watermarkOf(address) external returns (uint256) envfree;
     function _WaterfallMark.pendingGainOf() external returns (uint256) envfree;
 }
 
@@ -38,16 +37,4 @@ function mvWaterfallBooks(uint256 aU) returns mathint {
     mathint b1 = (n > 1 && c1 != c0) ? mvWaterfallBooksOf(c1) : 0;
     mathint b2 = (n > 2 && c2 != c0 && c2 != c1) ? mvWaterfallBooksOf(c2) : 0;
     return aU + b0 + b1 + b2;
-}
-
-// The watermarks of each distinct venue in the first three slots of the venue list, each venue counted once.
-function mvWaterfallWatermarks() returns mathint {
-    uint256 m = _WaterfallMark.venueCount();
-    address v0 = _WaterfallMark.venueAt(0);
-    address v1 = _WaterfallMark.venueAt(1);
-    address v2 = _WaterfallMark.venueAt(2);
-    mathint w0 = m > 0 ? _WaterfallMark.watermarkOf(v0) : 0;
-    mathint w1 = (m > 1 && v1 != v0) ? _WaterfallMark.watermarkOf(v1) : 0;
-    mathint w2 = (m > 2 && v2 != v0 && v2 != v1) ? _WaterfallMark.watermarkOf(v2) : 0;
-    return w0 + w1 + w2;
 }

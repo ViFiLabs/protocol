@@ -6,11 +6,11 @@ import "setup/MetaVifi_LinkedssAMMHook_variable_transitions_definitions.spec";
 
 // --- variable_transitions ---
 
-// MS-VT-01: only a swap lets the rent Guarantors can claim outgrow the rent book by over a unit in one call.
+// MS-VT-01: only swaps and loss write-downs let claimable rent outgrow the Beta book beyond rounding.
 rule vtMsNoDoorButASwapLetsClaimableRentOutgrowTheRentBook(env e, method f, address h)
 filtered { f -> !EXCLUDED_FUNCTION_MS(f) && !MS_SWAP_DOOR(f) } {
     setupMetaVifiLinkedssAMMHookValidState(e);
-    requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e, h);
+    requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e);
     mathint excessBefore = MS_RENT_POTENTIAL() - MS_RENT_BOOK_SCALED();
 
     msRunDoorOnHolder(e, f, h);

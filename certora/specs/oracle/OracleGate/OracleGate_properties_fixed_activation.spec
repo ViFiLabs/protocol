@@ -12,7 +12,7 @@ override function setupOracleGateModels() {
 
 // --- variable_transitions ---
 
-// OG-VT-02a: the live rate moves only to a matured waiting print, through poke, a rebind or a reset.
+// OG-VT-02a: the live rate changes only when poke, rebind or reset activates a matured print.
 rule vtOgLiveRateMovesOnlyToAMaturedWaitingPrint(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -31,7 +31,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
         "the live rate moves only to a matured waiting print, through poke, a rebind or a reset");
 }
 
-// OG-VT-04a: the live clock moves only by poke's refresh to the block time, or to a matured print's deadline.
+// OG-VT-04a: the live clock moves only to poke's block time or to a matured print's deadline.
 rule vtOgLiveClockMovesOnlyByARefreshOrAnActivation(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -52,7 +52,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
         "the live clock moves only by poke's refresh or by an activation, to the block time or the deadline");
 }
 
-// OG-VT-06a: the live print's signed time moves only to poke's print or to a matured waiting print's.
+// OG-VT-06a: the live signed time changes only to that of poke's print or a matured one.
 rule vtOgLivePublicationMovesOnlyToTheJudgedOrTheActivatedPrint(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -76,7 +76,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
 
 // --- state_transitions ---
 
-// OG-ST-03a: a new live print is stamped with the block time, or with its deadline when it activates.
+// OG-ST-03a: a new live print's clock starts at the current block or at its matured deadline.
 rule stOgALivePrintIsStampedWithTheBlockTimeOrItsDeadline(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     setupOracleGateFixedValidState(e);
@@ -95,7 +95,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
         "a new live print is stamped with the block time, or with its deadline when it activates");
 }
 
-// OG-ST-04a: a new live print takes the judged print's rate, or the waiting print's when that one activates.
+// OG-ST-04a: each print going live carries the judged or the matured waiting print's rate.
 rule stOgALivePrintTakesTheJudgedOrTheWaitingRate(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     setupOracleGateFixedValidState(e);
@@ -115,7 +115,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
         "a new live print takes the judged print's rate, or the waiting print's on activation");
 }
 
-// OG-ST-05a: a new live print records the judged print's signed time, or the waiting print's when it activates.
+// OG-ST-05a: a signed time going live comes from the judged print or the matured waiting one.
 rule stOgALivePrintRecordsTheJudgedOrTheWaitingTime(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     setupOracleGateFixedValidState(e);
@@ -152,12 +152,11 @@ rule hlOgAnAcceptedPrintStaysInsideTheBandOfTheLiveRate(env e) {
         "poke accepts only a print inside the band around the live rate");
 }
 
-// OG-HL-05a: poke reports an acceptance exactly when it raises the gate's ordering floor to the print's time.
-rule hlOgPokeReportsAcceptanceExactlyWhenItRaisesTheFloor(env e) {
+// OG-HL-05a: poke reports an acceptance exactly when the gate's ordering floor moves.
+rule hlOgPokeReportsAcceptanceExactlyWhenTheFloorMoves(env e) {
     setupOracleGateFixedValidState(e);
 
     mathint floorBefore = ogFloorCVL();
-    mathint printPublishedAt = ogPrintPublishedAt();
 
     bool accepted; uint256 newRate; DataTypes.RejectReason reason;
     accepted, newRate, reason = _OracleGate.poke(e, ghostOgCurrencyId);
@@ -165,6 +164,19 @@ rule hlOgPokeReportsAcceptanceExactlyWhenItRaisesTheFloor(env e) {
     mathint floorAfter = ogFloorCVL();
 
     assert(accepted <=> floorAfter != floorBefore, "poke reports an acceptance exactly when the floor moves");
+}
+
+// OG-HL-05b: an acceptance raises the gate's ordering floor to the print's signed time.
+rule hlOgAnAcceptanceRaisesTheFloorToThePrintsSignedTime(env e) {
+    setupOracleGateFixedValidState(e);
+
+    mathint printPublishedAt = ogPrintPublishedAt();
+
+    bool accepted; uint256 newRate; DataTypes.RejectReason reason;
+    accepted, newRate, reason = _OracleGate.poke(e, ghostOgCurrencyId);
+
+    mathint floorAfter = ogFloorCVL();
+
     assert(accepted => floorAfter == printPublishedAt, "an acceptance raises the floor to the print's signed time");
 }
 
@@ -202,7 +214,7 @@ rule hlOgARejectedPrintChangesNothingButAnActivation(env e) {
         "a rejected print moves the live row only by activating a matured waiting print");
 }
 
-// OG-HL-10a: an accepted price update sent again changes nothing but the activation of a matured waiting print.
+// OG-HL-10a: resending an accepted price update changes nothing except to activate a matured waiting print.
 rule hlOgAnAcceptedPrintSentAgainChangesNothingButAnActivation(env e1, env e2) {
     setupOracleGateFixedValidState(e1);
 
@@ -241,10 +253,8 @@ rule hlOgAnAcceptedPrintSentAgainChangesNothingButAnActivation(env e1, env e2) {
         "an accepted print sent again moves the live row only by activating a matured waiting print");
 }
 
-// OG-HL-23a: a rebind keeps the guard and window, activates a matured waiting print, and drops one still waiting.
-rule hlOgARebindActivatesAMaturedPrintAndDropsAWaitingOne(env e, bytes32 id,
-    DataTypes.RateProofRequestParams request)
-{
+// OG-HL-23a: a rebind keeps the guard and the move window.
+rule hlOgARebindKeepsTheGuardAndTheWindow(env e, bytes32 id, DataTypes.RateProofRequestParams request) {
     setupOracleGateFixedValidState(e);
     require(id == ghostOgCurrencyId, "SCOPE: the rebind of the followed currency, whose row the ghosts mirror");
 
@@ -253,16 +263,7 @@ rule hlOgARebindActivatesAMaturedPrintAndDropsAWaitingOne(env e, bytes32 id,
     mathint tauOBefore = ghostOgGuardTauO64;
     mathint tauMBefore = ghostOgGuardTauM64;
     mathint tauStaleBefore = ghostOgGuardTauStale64;
-    mathint rateBefore = ghostOgAcceptedRate128;
-    mathint acceptedAtBefore = ghostOgAcceptedAt64;
-    mathint publishedBefore = ghostOgAcceptedPublishedAt64;
     mathint windowEndBefore = ghostOgWindowEnd64;
-    mathint spentBefore = ghostOgMoveAccumBps64;
-    mathint pendingRateBefore = ghostOgPendingRate128;
-    mathint deadlineBefore = ghostOgPendingDeadline64;
-    mathint pendingPublishedBefore = ghostOgPendingPublishedAt64;
-    bool maturedBefore = ogMaturedCVL(e);
-    mathint chargeBack = ogChargeBackCVL(e);
 
     _OracleGate.bindProofRequest(e, id, request);
 
@@ -270,15 +271,48 @@ rule hlOgARebindActivatesAMaturedPrintAndDropsAWaitingOne(env e, bytes32 id,
         && ghostOgGuardTauO64 == tauOBefore && ghostOgGuardTauM64 == tauMBefore
         && ghostOgGuardTauStale64 == tauStaleBefore && ghostOgWindowEnd64 == windowEndBefore,
         "a rebind keeps the guard and the window");
+}
+
+// OG-HL-23b: a rebind moves the live row only by activating a matured waiting print.
+rule hlOgARebindMovesTheLiveRowOnlyByActivatingAMaturedPrint(env e, bytes32 id,
+    DataTypes.RateProofRequestParams request)
+{
+    setupOracleGateFixedValidState(e);
+    require(id == ghostOgCurrencyId, "SCOPE: the rebind of the followed currency, whose row the ghosts mirror");
+
+    mathint rateBefore = ghostOgAcceptedRate128;
+    mathint acceptedAtBefore = ghostOgAcceptedAt64;
+    mathint publishedBefore = ghostOgAcceptedPublishedAt64;
+    mathint pendingRateBefore = ghostOgPendingRate128;
+    mathint deadlineBefore = ghostOgPendingDeadline64;
+    mathint pendingPublishedBefore = ghostOgPendingPublishedAt64;
+    bool maturedBefore = ogMaturedCVL(e);
+
+    _OracleGate.bindProofRequest(e, id, request);
+
     assert(ghostOgAcceptedRate128 == (maturedBefore ? pendingRateBefore : rateBefore)
         && ghostOgAcceptedAt64 == (maturedBefore ? deadlineBefore : acceptedAtBefore)
         && ghostOgAcceptedPublishedAt64 == (maturedBefore ? pendingPublishedBefore : publishedBefore),
         "a rebind moves the live row only by activating a matured waiting print");
+}
+
+// OG-HL-23c: a rebind leaves no print waiting and gives a dropped one's charge back.
+rule hlOgARebindLeavesNoPrintWaitingAndGivesItsChargeBack(env e, bytes32 id,
+    DataTypes.RateProofRequestParams request)
+{
+    setupOracleGateFixedValidState(e);
+    require(id == ghostOgCurrencyId, "SCOPE: the rebind of the followed currency, whose row the ghosts mirror");
+
+    mathint spentBefore = ghostOgMoveAccumBps64;
+    mathint chargeBack = ogChargeBackCVL(e);
+
+    _OracleGate.bindProofRequest(e, id, request);
+
     assert(ghostOgPendingRate128 == 0 && ghostOgMoveAccumBps64 == spentBefore - chargeBack,
         "a rebind leaves no print waiting and gives a dropped one's charge back");
 }
 
-// OG-HL-24a: a currency counts as stale once the rate it serves has been live longer than the staleness age.
+// OG-HL-24a: a currency reads stale once its served rate has been live past the staleness age.
 rule hlOgIsStaleFollowsTheLiveAge(env e) {
     setupOracleGateFixedValidState(e);
 

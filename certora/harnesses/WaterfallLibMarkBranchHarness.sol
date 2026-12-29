@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {WaterfallLibMarkHarness} from "./WaterfallLibMarkHarness.sol";
 import {WaterfallLibBranchCopy} from "./WaterfallLibBranchCopy.sol";
+import {AycLib} from "src/lib/AycLib.sol";
 
 // The waterfall slice's harness plus one entry per branch of markYield's per-venue step (MV-HL-05a gain / 05b loss),
 // each running WaterfallLibBranchCopy's byte-equal copy of the branch helper on this contract's storage. A subclass, so
@@ -20,7 +21,8 @@ contract WaterfallLibMarkBranchHarness is WaterfallLibMarkHarness {
         require(live >= marked, "the loss branch");
         WaterfallLibBranchCopy.MarkContext memory ctx = WaterfallLibBranchCopy.MarkContext({
             venue: venue, marked: marked, live: live, aU: aU, tU: tU, backing: 0, gainBacking: gainBacking,
-            readGas: ayc.params[venue].readGas
+            readGas: ayc.params[venue].readGas, rateBps: ayc.params[venue].maxGainRateBps,
+            elapsed: AycLib.stampMark(venue) // 09b858ed: the loop stamps the venue's mark and sets the rate first
         });
         return WaterfallLibBranchCopy.markGainStep(currencies, currencyIds, aycMarked, ctx);
     }
@@ -34,7 +36,8 @@ contract WaterfallLibMarkBranchHarness is WaterfallLibMarkHarness {
         require(live < marked, "the gain branch");
         WaterfallLibBranchCopy.MarkContext memory ctx = WaterfallLibBranchCopy.MarkContext({
             venue: venue, marked: marked, live: live, aU: aU, tU: tU, backing: backing, gainBacking: 0,
-            readGas: ayc.params[venue].readGas
+            readGas: ayc.params[venue].readGas, rateBps: 0,
+            elapsed: AycLib.stampMark(venue) // 09b858ed: the loop stamps the venue's mark before either branch
         });
         return WaterfallLibBranchCopy.markLossStep(currencies, currencyIds, aycMarked, ctx);
     }

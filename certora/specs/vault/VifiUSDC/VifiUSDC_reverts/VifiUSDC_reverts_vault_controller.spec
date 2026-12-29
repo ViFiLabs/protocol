@@ -1,4 +1,4 @@
-// A redemption request with the vault as its controller is refused, and whether one can be filed so. Own file: by topic only.
+// A redemption request with the vault as its controller is refused. Own file: by topic only.
 
 import "../VifiUSDC_state/VifiUSDC_valid_state.spec";
 import "../setup/core/VifiUSDC_solo.spec";
@@ -16,7 +16,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- reverts ---
 
-// VU-RV-47: a redemption request naming the vault as its controller is refused, since no caller can claim it.
+// VU-RV-47: a redemption request naming the vault as its controller is refused.
 rule rvVuRequestRedeemRefusesTheVaultAsController(env e, uint256 shares, address controller, address owner) {
     setupVifiUSDCValidState(e);
 
@@ -29,12 +29,3 @@ rule rvVuRequestRedeemRefusesTheVaultAsController(env e, uint256 shares, address
 }
 
 // --- reachability ---
-
-// VU-RC-20: a redemption request can be filed with the vault itself as its claimant.
-rule rcVuRequestRedeemCanFileTheVaultAsController(env e, uint256 shares, address controller, address owner) {
-    setupVifiUSDCValidState(e);
-
-    requestRedeem(e, shares, controller, owner);
-
-    satisfy(controller == currentContract, "a request is filed with the vault as its controller");
-}

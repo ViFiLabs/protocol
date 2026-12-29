@@ -87,7 +87,7 @@ interface IOracleGate is IRateSource {
     /// deletes OracleZk's stored print and the gate's pending print, and takes the pending print's charge
     /// back if its window is still open; a pending reset is deleted too, and its charge stays spent. It keeps
     /// the live rate and its clock, including a pending print whose delay has passed, which the gate already
-    /// serves. A new proof must then be newer than the live rate
+    /// serves. A new proof must then be newer than every print the gate has accepted, a dropped one included
     /// @param currencyId The registered currency
     /// @param request The Reclaim verifier, the date format of the source, the oldest source observation a print
     /// may carry in seconds (from one day up to the gate's longest tauStale, else OracleZk refuses the call
@@ -217,7 +217,8 @@ interface IOracleGate is IRateSource {
     /// @return state The stored state; all zero if the currency is not registered
     function currencyState(bytes32 currencyId) external view returns (DataTypes.OracleGateState memory state);
 
-    /// @notice Returns the signed time of the newest print the gate has accepted, pending or live
+    /// @notice Returns the signed time of the newest print the gate has accepted, pending, live or dropped by a
+    /// rebind
     /// @dev OracleZk refuses a proof that is not newer than this, so a print the gate rejected never blocks
     /// an older proof the gate has not judged
     /// @param currencyId The currency

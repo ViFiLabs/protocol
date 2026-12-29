@@ -34,7 +34,7 @@ override function mvVaultLiquidityCVL() returns (uint256, uint256, bool) {
 
 // --- reachability ---
 
-// VU-RC-16a: with the vault funded and a loss above the dust unmarked, a redemption can empty another's claim.
+// VU-RC-16a: with claims funded and a loss over dust unrecorded, a redemption can empty another's claim.
 rule rcVuAClaimUnderALossAboveTheDustCanZeroAnotherControllersClaim(env e, uint256 shares, address receiver,
     address controller, address other, uint64 ep)
 {

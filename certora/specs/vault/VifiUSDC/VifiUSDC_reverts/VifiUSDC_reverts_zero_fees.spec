@@ -1,4 +1,4 @@
-// After a fee change that moves a time fee rate, its zeroed twin can go through. Own file: by topic only.
+// After a time-fee change, a second change from the same state can go through. Own file: by topic only.
 
 import "../VifiUSDC_state/VifiUSDC_valid_state.spec";
 import "../setup/core/VifiUSDC_solo.spec";
@@ -16,7 +16,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- reachability ---
 
-// VU-RC-28: after a fee change that moves the management or performance rate, its zeroed twin can go through.
+// VU-RC-28: after a time-fee change, a second change from the same state can go through.
 // NOTE: The zeroed change's two runs, at a first change of a rate the second change's fee accrual reads first.
 rule rcVuAFeeChangeThatMovesARateLeavesTheZeroedChangeAPath(env e, uint16 entry, uint16 exit, uint16 mgmt,
     uint16 perf, bool zeroEntry, bool zeroExit, bool zeroMgmt, bool zeroPerf)

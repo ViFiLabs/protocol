@@ -18,9 +18,6 @@ override function onMarkVifiKeeperCVL(env e) {
 // The core model's drawFloat word for word but its dust test, which reads the scene's one impairment residual, the one
 // maxDraw reads, as MetaVifi.drawFloat reads _impairmentResidual for both.
 override function mvDrawFloatCVL(env e, address core, uint256 amount) returns uint256 {
-    if (to_mathint(e.block.timestamp) < ghostMvCvlPausedUntil256) {
-        revert("ProtocolPaused");
-    }
     mathint residual = ghostMvCvlResidual256;
     mathint tolerated = to_mathint(amount) > MV_CVL_MAX_DRAW() && residual <= AYC_ROUNDING_DUST_MV_CVL()
         && to_mathint(amount) <= ghostMvCvlAU256 ? amount - MV_CVL_MAX_DRAW() : 0;

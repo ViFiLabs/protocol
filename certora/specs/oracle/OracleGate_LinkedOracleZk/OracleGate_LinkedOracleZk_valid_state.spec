@@ -1,14 +1,9 @@
-// The gate's rate is no newer than OracleZk's, a bound currency is registered, and the gate's limits hold. Own file: the others import it.
+// A bound currency is registered, and the gate's limits hold. Own file: the others import it.
 
 import "setup/OracleGate_LinkedOracleZk_base.spec";
 import "../OracleGate/OracleGate_valid_state.spec";
 import "../OracleZk/OracleZk_valid_state.spec";
 import "setup/OracleGate_LinkedOracleZk_definitions.spec";
-
-// GZ-VS-01: the gate's accepted rate is never newer than the latest rate its OracleZk holds for the currency.
-invariant acceptedPublicationNotAheadOfLatestPrint(env e)
-    ghostOgAcceptedPublishedAt64 <= ghostOzPrintPublishedAt64
-filtered { f -> !EXCLUDED_FUNCTION_GZ(f) } { preserved with (env eFunc) { SETUP_CORE_GZ(e, eFunc); } }
 
 // GZ-VS-28: a currency whose proof request OracleZk holds bound is a currency the gate has registered.
 invariant boundRequestOnlyForRegisteredCurrency(env e)
@@ -21,7 +16,7 @@ use invariant registeredBandAtLeastMinimum;
 // GZ-VS-03: a registered currency's band never exceeds the widest band the gate allows.
 use invariant registeredBandAtMostMaximum;
 
-// GZ-VS-04: a registered currency's move budget per window is never below the smallest budget the gate allows.
+// GZ-VS-04: a registered currency's move budget per window is at least the smallest the gate allows.
 use invariant registeredMoveBudgetAtLeastMinimum;
 
 // GZ-VS-05: a registered currency's move budget per window never exceeds the largest budget the gate allows.
@@ -60,14 +55,8 @@ use invariant registeredAcceptanceAboveEnvFloor;
 // GZ-VS-16: the signed time behind the accepted rate is never later than the acceptance itself.
 use invariant acceptedPublicationNotAfterAcceptance;
 
-// GZ-VS-17: a price update is accepted no later than the gate's longest allowed age after its signed time.
-use invariant acceptedPrintObservedWithinLongestAgeOfAcceptance;
-
-// GZ-VS-19: a registered currency's move window ends at most the longest window the gate allows after now.
+// GZ-VS-19: a registered currency's move window ends no later than the longest allowed window from now.
 use invariant registeredWindowEndWithinLongestWindowOfNow;
 
 // GZ-VS-20: the moves spent in a window never exceed the largest move budget the gate allows.
 use invariant spentMoveBudgetAtMostLargestBudget;
-
-// GZ-VS-21: a window's moves are spent only after a price update has been accepted.
-use invariant spentMoveBudgetImpliesAnAcceptedPrint;

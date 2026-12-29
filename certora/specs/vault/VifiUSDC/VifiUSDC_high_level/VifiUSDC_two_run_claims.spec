@@ -16,7 +16,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- high_level ---
 
-// VU-HL-48: while idle USDC covers it, a redemption rerun from one saved state goes through and pays as before.
+// VU-HL-48: while idle USDC covers it, a redemption rerun from one state reports the same assets.
 // NOTE: The control of the two runs above: nothing moves between them. It cuts a claim paid in part by a venue,
 // where the core model draws the friction afresh per call.
 rule hlVuARedemptionRunAgainFromOneStatePaysTheSame(env e, uint256 shares, address receiver, address controller) {
@@ -106,7 +106,7 @@ rule rcVuAnotherControllersWithdrawalCanFollowAPaidWithdrawalFromOneState(env e,
     satisfy(alone > 0 && second == alone, "a paid withdrawal leaves the other's claim and mine a path that pays");
 }
 
-// VU-RC-31: while idle USDC covers the claim, a paid redemption can be paid again from one saved state.
+// VU-RC-31: while idle USDC covers it, a paid redemption can be paid again from one state.
 // NOTE: The paths the control above reaches past a first claim that moved a persistent ghost. It cuts a claim paid
 // in part by a venue, where the core model draws the friction afresh per call.
 rule rcVuARedemptionCanRunAgainAfterAPaidOneFromOneState(env e, uint256 shares, address receiver,

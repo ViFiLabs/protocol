@@ -16,7 +16,7 @@ methods {
 // Reached from setupSusdsAdapter through the override of setupSusdsAdapterModels in each rate spec.
 function setupSusdsAdapterRateNeighbours() {
     require(_SusdsAdapter.usdc() != _SusdsAdapter,
-        "TRUSTED: the adapter is built over the Base USDC constant, a token other than the adapter (Addresses.USDC)");
+        "TRUSTED: the adapter's USDC immutable, a constructor argument PSM3's usdc() must match, is not the adapter");
     setupPSM3Rate(_SusdsAdapter.usdc(), SUSDS_AY_CVL());
     setupMetaVifiCvl();
     require(ghostERC20Allowances256[_SusdsAdapter.usdc()][_SusdsAdapter][PSM3_AY_CVL()] == max_uint256,

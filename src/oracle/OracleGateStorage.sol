@@ -62,6 +62,8 @@ abstract contract OracleGateStorage is IOracleGate {
     address internal immutable i_zk;
     mapping(bytes32 currencyId => DataTypes.OracleGateState state) internal s_states;
     mapping(bytes32 currencyId => DataTypes.OracleResetApproval approval) internal s_resetApprovals;
+    /// @dev The signed time of the newest pending print a rebind has dropped; zero until one is dropped.
+    mapping(bytes32 currencyId => uint64 publishedAt) internal s_droppedPublishedAt;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Constructor                        */

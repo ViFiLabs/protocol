@@ -8,6 +8,8 @@ methods {
     // UNSAFE: where no setup pins the venues to the stand-ins, another venue's pull writes nothing and answers freely
     unresolved external in AycLib._ => DISPATCH [
         _.valuationInUSDC(),
+        _.priceUpdatedAt(),
+        _.principal(),
         _.withdrawableNow(),
         _.withdrawExact(uint256,address),
         AycUsdcBalanceStub.balanceOf(address)

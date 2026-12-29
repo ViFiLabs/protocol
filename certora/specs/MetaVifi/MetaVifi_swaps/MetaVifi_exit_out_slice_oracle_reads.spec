@@ -39,13 +39,12 @@ function mvExitRateSourceFlagCVL() returns bool {
     return answer;
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-216: with the reverse desk's price unset, a contraction asks the rate source nothing, so no oracle rate,
-// stale or rejected, changes what it pays.
-// NOTE: Both contraction modes; the desk's door quotes nothing before its rate checks, and the exit prices off the
-// supply ratio and the vpAMM.
-rule utMvAContractionWithTheDeskOffAsksTheRateSourceNothing(env e, bytes32 id, int256 amount, bytes data) {
+// MV-HL-298: with the desk off, a contraction never asks the rate source.
+// NOTE: Both modes, so no oracle rate, stale or rejected, changes what it pays. The desk's door quotes nothing before
+// its rate checks, and the exit prices off the supply ratio and the vpAMM.
+rule hlMvAContractionWithTheDeskOffAsksTheRateSourceNothing(env e, bytes32 id, int256 amount, bytes data) {
     requireVarqExitKeyMatchesTokens(id);
     requireVarqExitPoolManagerApart();
     requireVarqExitLegsOverThisCore(id);
@@ -62,6 +61,8 @@ rule utMvAContractionWithTheDeskOffAsksTheRateSourceNothing(env e, bytes32 id, i
 
 // MV-RC-242: with the reverse desk's price unset, a contraction can go through.
 // NOTE: The read rule asserts over the calls that return; this shows one returns with the desk off.
+// NOTE: The example's start is not real: one raw unit of FT exists while balances are near 2^128. The code cannot hold
+// it. The exit there is of that one raw unit: it buys nothing and pays nothing.
 rule rcMvAContractionWithTheDeskOffCanGoThrough(env e, bytes32 id, int256 amount, bytes data) {
     requireVarqExitKeyMatchesTokens(id);
     requireVarqExitPoolManagerApart();

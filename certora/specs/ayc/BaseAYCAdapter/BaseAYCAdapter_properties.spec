@@ -32,7 +32,7 @@ filtered { f -> !EXCLUDED_FUNCTION_AY(f) } {
 
 // --- high_level ---
 
-// AY-HL-01: the adapter never values its position above its cost basis plus the gain its admission allows.
+// AY-HL-01: the adapter never values its position above its cost basis plus its allowed gain.
 rule hlAyValuationNeverExceedsTheGainCeiling(env e) {
     setupBaseAYCAdapterValidState(e);
 
@@ -68,10 +68,8 @@ rule hlAyWithdrawalLeavesTheAdaptersUsdcUnchanged(env e, uint256 usdcOut, addres
         "a withdrawal paid elsewhere does not move the adapter's USDC");
 }
 
-// --- unit_tests ---
-
-// AY-UT-01: a deposit raises the adapter's cost basis by exactly the amount deposited.
-rule utAyDepositRaisesTheBasisByItsAmount(env e, uint256 usdcIn) {
+// AY-HL-04: a deposit raises the adapter's cost basis by exactly the amount deposited.
+rule hlAyDepositRaisesTheBasisByItsAmount(env e, uint256 usdcIn) {
     setupBaseAYCAdapterValidState(e);
 
     mathint basisBefore = ghostAyPrincipal256;
@@ -81,8 +79,8 @@ rule utAyDepositRaisesTheBasisByItsAmount(env e, uint256 usdcIn) {
     assert(ghostAyPrincipal256 == basisBefore + usdcIn, "a deposit adds exactly its amount to the venue's basis");
 }
 
-// AY-UT-02: a withdrawal scales the cost basis by the share of the capped valuation it leaves.
-rule utAyWithdrawalCutsTheBasisToTheShareOfValueLeft(env e, uint256 usdcOut, address to) {
+// AY-HL-05: a withdrawal scales the cost basis by the share of the capped valuation it leaves.
+rule hlAyWithdrawalCutsTheBasisToTheShareOfValueLeft(env e, uint256 usdcOut, address to) {
     setupBaseAYCAdapterValidState(e);
 
     mathint basisBefore = ghostAyPrincipal256;
@@ -95,8 +93,8 @@ rule utAyWithdrawalCutsTheBasisToTheShareOfValueLeft(env e, uint256 usdcOut, add
     assert(ghostAyPrincipal256 == basisExpected, "a withdrawal keeps the basis share of the value left, rounded down");
 }
 
-// AY-UT-03: a deposit pulls exactly the amount deposited from the protocol.
-rule utAyDepositPullsExactlyItsAmountFromTheCore(env e, uint256 usdcIn) {
+// AY-HL-06: a deposit pulls exactly the amount deposited from the protocol.
+rule hlAyDepositPullsExactlyItsAmountFromTheCore(env e, uint256 usdcIn) {
     setupBaseAYCAdapterValidState(e);
 
     address usdc = currentContract.usdc();
@@ -109,8 +107,8 @@ rule utAyDepositPullsExactlyItsAmountFromTheCore(env e, uint256 usdcIn) {
         "a deposit takes exactly its amount from the core");
 }
 
-// AY-UT-04: a deposit moves exactly its amount to the venue's USDC holder.
-rule utAyDepositMovesItsAmountIntoTheVenue(env e, uint256 usdcIn) {
+// AY-HL-07: a deposit moves exactly its amount to the venue's USDC holder.
+rule hlAyDepositMovesItsAmountIntoTheVenue(env e, uint256 usdcIn) {
     setupBaseAYCAdapterValidState(e);
 
     address usdc = currentContract.usdc();
@@ -122,8 +120,8 @@ rule utAyDepositMovesItsAmountIntoTheVenue(env e, uint256 usdcIn) {
     assert(ghostERC20Balances128[usdc][holder] == holderBefore + usdcIn, "a deposit lands whole in the venue");
 }
 
-// AY-UT-05: a withdrawal delivers exactly the amount asked to the receiver it names.
-rule utAyWithdrawalDeliversExactlyItsAmountToTheReceiver(env e, uint256 usdcOut, address to) {
+// AY-HL-08: a withdrawal delivers exactly the amount asked to the receiver it names.
+rule hlAyWithdrawalDeliversExactlyItsAmountToTheReceiver(env e, uint256 usdcOut, address to) {
     setupBaseAYCAdapterValidState(e);
 
     address usdc = currentContract.usdc();
@@ -134,8 +132,8 @@ rule utAyWithdrawalDeliversExactlyItsAmountToTheReceiver(env e, uint256 usdcOut,
     assert(ghostERC20Balances128[usdc][to] == receiverBefore + usdcOut, "the receiver gets exactly what was asked");
 }
 
-// AY-UT-06: a withdrawal reports as consumed the fall in capped valuation, or zero for a zero withdrawal.
-rule utAyWithdrawalReportsTheFallOfItsValuationAsConsumed(env e, uint256 usdcOut, address to) {
+// AY-HL-09: a withdrawal reports as consumed the capped valuation's fall, or zero for a zero withdrawal.
+rule hlAyWithdrawalReportsTheFallOfItsValuationAsConsumed(env e, uint256 usdcOut, address to) {
     setupBaseAYCAdapterValidState(e);
 
     mathint valueBefore = currentContract.valuationInUSDC(e);
@@ -147,8 +145,8 @@ rule utAyWithdrawalReportsTheFallOfItsValuationAsConsumed(env e, uint256 usdcOut
     assert(to_mathint(consumed) == (usdcOut == 0 ? 0 : fall), "the venue reports the value its payment used up");
 }
 
-// AY-UT-07: a deposit moves the USDC of no account but the protocol and the venue's USDC holder.
-rule utAyDepositMovesNoOtherAccountsUsdc(env e, uint256 usdcIn, address account) {
+// AY-HL-10: a deposit moves no account's USDC but the protocol's and the venue's USDC holder's.
+rule hlAyDepositMovesNoOtherAccountsUsdc(env e, uint256 usdcIn, address account) {
     setupBaseAYCAdapterValidState(e);
 
     address usdc = currentContract.usdc();
@@ -162,8 +160,8 @@ rule utAyDepositMovesNoOtherAccountsUsdc(env e, uint256 usdcIn, address account)
         "a deposit moves no third party's USDC");
 }
 
-// AY-UT-08: a withdrawal moves the USDC of no account but the receiver and the venue's USDC holder.
-rule utAyWithdrawalMovesNoOtherAccountsUsdc(env e, uint256 usdcOut, address to, address account) {
+// AY-HL-11: a withdrawal moves no account's USDC but the receiver's and the venue's USDC holder's.
+rule hlAyWithdrawalMovesNoOtherAccountsUsdc(env e, uint256 usdcOut, address to, address account) {
     setupBaseAYCAdapterValidState(e);
 
     address usdc = currentContract.usdc();
@@ -176,8 +174,8 @@ rule utAyWithdrawalMovesNoOtherAccountsUsdc(env e, uint256 usdcOut, address to, 
         "a withdrawal moves no third party's USDC");
 }
 
-// AY-UT-09: the adapter reports that it settles every withdrawal in the calling transaction.
-rule utAyVenueReportsItSettlesSynchronously(env e) {
+// AY-HL-12: the adapter reports that it settles every withdrawal in the calling transaction.
+rule hlAyVenueReportsItSettlesSynchronously(env e) {
     setupBaseAYCAdapterValidState(e);
 
     bool synchronous = currentContract.isSynchronous(e);

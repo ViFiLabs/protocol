@@ -8,7 +8,8 @@ override function setupssAMMHookModels() {
     setupssAMMHookNeighbours();
 }
 
-// SS-VT-01: a commitment lock the stable pool sets always ends one commitment period after the call that set it.
+// SS-VT-01: a new commitment lock always ends one commitment period after the call that set it.
+// SCOPE: calls without ether only; a deposit with ether always reverts, and no deposit sets a lock.
 rule vtSsLockIsSetOnlyToOneCommitmentPeriodFromNow(env e, method f, calldataarg args, address owner)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
@@ -54,7 +55,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         "a lock disappears only with the payout it guarded");
 }
 
-// SS-VT-04: the rent an owner has banked with the stable pool falls only when that rent is settled.
+// SS-VT-04: an owner's banked rent falls only in a rent settlement.
 rule vtSsBankedRentFallsOnlyWhenSettled(env e, method f, calldataarg args, address owner)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
@@ -82,7 +83,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         "every entry but the swap nets its PoolManager legs to zero");
 }
 
-// SS-VT-12: only a sweep or a swap callback moves the pool's excess claims on its first currency.
+// SS-VT-12: of the pool's calls, only a sweep or swap moves its excess first currency claims.
 rule vtSsOnlyASweepOrASwapMovesTheFirstCurrencyExcessClaims(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
@@ -90,17 +91,19 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
 
     address pm = _ssAMMHook.poolManager();
     uint256 claimId = require_uint256(to_mathint(ghostSsPoolKeyCurrencyZero));
-    mathint excessBefore = ghostERC6909Balances128[pm][_ssAMMHook][claimId] - ghostSsReserveZero128;
+    mathint excessBefore = ghostERC6909Balances128[pm][_ssAMMHook][claimId] - ghostSsReserveZero128
+        - ghostSsEscrowTotalZero128;
 
     f(e, args);
 
-    assert(ghostERC6909Balances128[pm][_ssAMMHook][claimId] - ghostSsReserveZero128 != excessBefore
+    assert(ghostERC6909Balances128[pm][_ssAMMHook][claimId] - ghostSsReserveZero128 - ghostSsEscrowTotalZero128
+        != excessBefore
         => f.selector == sig:sweep(address, address).selector
         || f.selector == sig:beforeSwap(address, PoolIdLibrary.PoolKey, Hooks.SwapParams, bytes).selector,
         "no entry but a sweep or a swap moves the first leg's excess claims");
 }
 
-// SS-VT-13: only a sweep or a swap callback moves the pool's excess claims on its second currency.
+// SS-VT-13: of the pool's calls, only a sweep or swap moves its excess second currency claims.
 rule vtSsOnlyASweepOrASwapMovesTheSecondCurrencyExcessClaims(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
@@ -108,11 +111,13 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
 
     address pm = _ssAMMHook.poolManager();
     uint256 claimId = require_uint256(to_mathint(ghostSsPoolKeyCurrencyOne));
-    mathint excessBefore = ghostERC6909Balances128[pm][_ssAMMHook][claimId] - ghostSsReserveOne128;
+    mathint excessBefore = ghostERC6909Balances128[pm][_ssAMMHook][claimId] - ghostSsReserveOne128
+        - ghostSsEscrowTotalOne128;
 
     f(e, args);
 
-    assert(ghostERC6909Balances128[pm][_ssAMMHook][claimId] - ghostSsReserveOne128 != excessBefore
+    assert(ghostERC6909Balances128[pm][_ssAMMHook][claimId] - ghostSsReserveOne128 - ghostSsEscrowTotalOne128
+        != excessBefore
         => f.selector == sig:sweep(address, address).selector
         || f.selector == sig:beforeSwap(address, PoolIdLibrary.PoolKey, Hooks.SwapParams, bytes).selector,
         "no entry but a sweep or a swap moves the second leg's excess claims");

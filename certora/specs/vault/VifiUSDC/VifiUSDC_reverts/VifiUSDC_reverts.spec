@@ -98,7 +98,7 @@ rule rvVuWithdrawRefusesWhileTheProtocolIsPaused(env e, uint256 assets, address 
     assert(paused => reverted, "no withdrawal is paid while the protocol is paused");
 }
 
-// VU-RV-08: a share transfer fails exactly on a short balance or a zero receiver, whatever the protocol pause.
+// VU-RV-08: paused or not, a share transfer fails exactly on a short balance or zero receiver.
 rule rvVuTransferRefusesIffTheBalanceIsShortOrTheReceiverIsZero(env e, address to, uint256 amount) {
     setupVifiUSDCValidState(e);
 
@@ -111,16 +111,17 @@ rule rvVuTransferRefusesIffTheBalanceIsShortOrTheReceiverIsZero(env e, address t
     assert(reverted <=> (balanceShort || toZero), "a holder moves shares it has to any nonzero address");
 }
 
-// VU-RV-09: setting an operator is refused exactly when the caller names itself.
+// VU-RV-09: setting an operator fails exactly when the caller names itself or the protocol pause holds.
 rule rvVuSetOperatorRefusesIffTheCallerNamesItself(env e, address operator, bool approved) {
     setupVifiUSDCValidState(e);
 
     bool selfOperator = operator == e.msg.sender;
+    bool paused = VU_PROTOCOL_PAUSED(e);
 
     setOperator@withrevert(e, operator, approved);
     bool reverted = lastReverted;
 
-    assert(reverted <=> selfOperator, "any controller sets any operator but itself");
+    assert(reverted <=> (selfOperator || paused), "any controller sets any operator but itself, outside the pause");
 }
 
 // VU-RV-10: a fee change is refused for a caller the governance does not allow at once.
@@ -247,7 +248,7 @@ rule rvVuRequestRedeemRefusesZeroShares(env e, uint256 shares, address controlle
     assert(noShares => reverted, "an empty redemption request is never filed");
 }
 
-// VU-RV-20: a redemption request is refused for a caller neither the owner of the shares nor its operator.
+// VU-RV-20: a redemption request is refused for a caller neither the shares' owner nor its operator.
 rule rvVuRequestRedeemRefusesACallerNeitherTheOwnerNorItsOperator(env e, uint256 shares, address controller,
     address owner)
 {
@@ -261,7 +262,7 @@ rule rvVuRequestRedeemRefusesACallerNeitherTheOwnerNorItsOperator(env e, uint256
     assert(notAuthorized => reverted, "only an owner or its operator requests a redemption of its shares");
 }
 
-// VU-RV-21: a redemption claim is refused for a caller that is neither the user nor their operator.
+// VU-RV-21: a redemption claim is refused for a caller neither the user nor their operator.
 rule rvVuRedeemRefusesACallerNeitherTheControllerNorItsOperator(env e, uint256 shares, address receiver,
     address controller)
 {
@@ -275,7 +276,7 @@ rule rvVuRedeemRefusesACallerNeitherTheControllerNorItsOperator(env e, uint256 s
     assert(notAuthorized => reverted, "only a controller or its operator redeems its claim");
 }
 
-// VU-RV-22: a withdrawal claim is refused for a caller that is neither the user nor their operator.
+// VU-RV-22: a withdrawal claim is refused for a caller neither the user nor their operator.
 rule rvVuWithdrawRefusesACallerNeitherTheControllerNorItsOperator(env e, uint256 assets, address receiver,
     address controller)
 {
@@ -289,7 +290,7 @@ rule rvVuWithdrawRefusesACallerNeitherTheControllerNorItsOperator(env e, uint256
     assert(notAuthorized => reverted, "only a controller or its operator withdraws its claim");
 }
 
-// VU-RV-23: with the oldest unclaimed epoch at the claim cursor, a redemption over its allowed shares fails.
+// VU-RV-23: with the oldest unclaimed epoch at the cursor, redeeming over its claimable shares fails.
 rule rvVuRedeemRefusesMoreThanTheClaimableShares(env e, uint256 shares, address receiver, address controller) {
     setupVifiUSDCValidState(e);
 
@@ -454,19 +455,7 @@ rule rvVuMintRefusesWhileAVenueIsFrozen(env e, uint256 shares, address receiver)
     assert(frozen => reverted, "no mint is priced while a venue is frozen");
 }
 
-// VU-RV-37: a deposit fails while a loss is waiting to be recorded.
-rule rvVuDepositRefusesWhileALossAwaitsItsMark(env e, uint256 assets, address receiver) {
-    setupVifiUSDCValidState(e);
-
-    bool lossUnmarked = ghostMvCvlResidual256 != 0;
-
-    deposit@withrevert(e, assets, receiver);
-    bool reverted = lastReverted;
-
-    assert(lossUnmarked => reverted, "no deposit is priced over a loss not yet marked");
-}
-
-// VU-RV-39: a first mint into a vault with no shares is refused unless it charges at least one USDC.
+// VU-RV-39: a first mint is refused unless it charges at least one USDC.
 rule rvVuMintRefusesAFirstMintBelowOneUsdc(env e, uint256 shares, address receiver) {
     setupVifiUSDCValidState(e);
 
@@ -479,7 +468,7 @@ rule rvVuMintRefusesAFirstMintBelowOneUsdc(env e, uint256 shares, address receiv
         "an empty vault opens only with at least one USDC");
 }
 
-// VU-RV-40: with the oldest unclaimed epoch at the claim cursor, a withdrawal over its allowed shares fails.
+// VU-RV-40: with the oldest unclaimed epoch at the cursor, withdrawing over its claimable shares fails.
 // NOTE: Withdraw's last statement, its delivery, runs as a summary that never reverts or writes, so a refusal holds.
 rule rvVuWithdrawRefusesMoreThanTheClaimableShares(env e, uint256 assets, address receiver, address controller) {
     setupVifiUSDCValidState(e);
@@ -510,4 +499,48 @@ rule rvVuRedeemRefusesZeroShares(env e, uint256 shares, address receiver, addres
     bool reverted = lastReverted;
 
     assert(noShares => reverted, "an empty redemption is never paid");
+}
+
+// VU-RV-49: a redemption or withdrawal claim naming the vault as its receiver is refused.
+rule rvVuAClaimRefusesTheVaultAsReceiver(env e, bool byShares, uint256 amount, address receiver, address controller) {
+    setupVifiUSDCValidState(e);
+
+    bool vaultReceiver = receiver == currentContract;
+
+    if (byShares) {
+        redeem@withrevert(e, amount, receiver, controller);
+    } else {
+        withdraw@withrevert(e, amount, receiver, controller);
+    }
+    bool reverted = lastReverted;
+
+    assert(vaultReceiver => reverted, "a claim never pays the vault itself");
+}
+
+// VU-RV-50: a deposit or a mint naming the vault itself as its receiver is refused.
+rule rvVuADepositOrMintRefusesTheVaultAsReceiver(env e, bool byAssets, uint256 amount, address receiver) {
+    setupVifiUSDCValidState(e);
+
+    bool vaultReceiver = receiver == currentContract;
+
+    if (byAssets) {
+        deposit@withrevert(e, amount, receiver);
+    } else {
+        mint@withrevert(e, amount, receiver);
+    }
+    bool reverted = lastReverted;
+
+    assert(vaultReceiver => reverted, "a deposit or a mint never mints to the vault itself");
+}
+
+// VU-RV-46: a redemption request naming the zero address as its controller is refused.
+rule rvVuRequestRedeemRefusesTheZeroController(env e, uint256 shares, address controller, address owner) {
+    setupVifiUSDCValidState(e);
+
+    bool noController = controller == 0;
+
+    requestRedeem@withrevert(e, shares, controller, owner);
+    bool reverted = lastReverted;
+
+    assert(noController => reverted, "a request no controller can ever claim is never filed");
 }

@@ -1,11 +1,14 @@
 import "../../../shared/env.spec";
 import "../../../shared/models/ReclaimVerifier_cvl.spec";
 import "OracleZk_parser.spec";
+import "OracleZk_date_parser.spec";
 
 using OracleZk as _OracleZk;
 
 methods {
     function _OracleZk.gate() external returns (address) envfree;
+    function _OracleZk.MIN_SOURCE_AGE() external returns (uint64) envfree;
+    function _OracleZk.MAX_SOURCE_AGE_LIMIT() external returns (uint64) envfree;
 }
 
 definition EXCLUDED_FUNCTION_OZ(method f) returns bool =
@@ -25,6 +28,8 @@ definition MAX_RATE_CHARS_OZ_CVL() returns mathint = 64;
 definition MAX_RATE_DECIMALS_OZ_CVL() returns mathint = 18;
 // SAFE: retyped literal of ReclaimProofUtils.validUrlPrefix, no getter: a trusted URL prefix holds at least 10 bytes
 definition MIN_URL_PREFIX_LENGTH_OZ_CVL() returns mathint = 10;
+// SAFE: retyped `1 days` of OracleZk.latestPrint, which turns a print's observedDay into seconds
+definition SECONDS_PER_DAY_OZ_CVL() returns mathint = 86400;
 
 function setupBoundariesOracleZk() {
 }
@@ -79,6 +84,18 @@ persistent ghost mathint ghostOzPrintEpoch32 {
     axiom ghostOzPrintEpoch32 >= 0 && ghostOzPrintEpoch32 <= max_uint32;
 }
 
+// SAFE: the axioms restate the width of the uint64 field this ghost mirrors.
+persistent ghost mathint ghostOzProofRequestMaxSourceAge64 {
+    init_state axiom ghostOzProofRequestMaxSourceAge64 == 0;
+    axiom ghostOzProofRequestMaxSourceAge64 >= 0 && ghostOzProofRequestMaxSourceAge64 <= max_uint64;
+}
+
+// SAFE: the axioms restate the width of the uint32 field this ghost mirrors.
+persistent ghost mathint ghostOzPrintObservedDay32 {
+    init_state axiom ghostOzPrintObservedDay32 == 0;
+    axiom ghostOzPrintObservedDay32 >= 0 && ghostOzPrintObservedDay32 <= max_uint32;
+}
+
 hook Sload address val _OracleZk.s_proofRequests[KEY bytes32 id].verifier {
     if (IS_PINNED_CURRENCY_OZ(id)) {
         require(ghostOzProofRequestVerifier == val,
@@ -102,6 +119,19 @@ hook Sload bytes32 val _OracleZk.s_proofRequests[KEY bytes32 id].parametersHash 
 hook Sstore _OracleZk.s_proofRequests[KEY bytes32 id].parametersHash bytes32 val {
     if (IS_PINNED_CURRENCY_OZ(id)) {
         ghostOzProofRequestParametersHash = val;
+    }
+}
+
+hook Sload uint64 val _OracleZk.s_proofRequests[KEY bytes32 id].maxSourceAge {
+    if (IS_PINNED_CURRENCY_OZ(id)) {
+        require(require_uint64(ghostOzProofRequestMaxSourceAge64) == val,
+            "SAFE: binds the read to the oldest source observation the currency's request admits");
+    }
+}
+
+hook Sstore _OracleZk.s_proofRequests[KEY bytes32 id].maxSourceAge uint64 val {
+    if (IS_PINNED_CURRENCY_OZ(id)) {
+        ghostOzProofRequestMaxSourceAge64 = val;
     }
 }
 
@@ -140,6 +170,19 @@ hook Sload uint32 val _OracleZk.s_prints[KEY bytes32 id].epoch {
 hook Sstore _OracleZk.s_prints[KEY bytes32 id].epoch uint32 val {
     if (IS_PINNED_CURRENCY_OZ(id)) {
         ghostOzPrintEpoch32 = val;
+    }
+}
+
+hook Sload uint32 val _OracleZk.s_prints[KEY bytes32 id].observedDay {
+    if (IS_PINNED_CURRENCY_OZ(id)) {
+        require(require_uint32(ghostOzPrintObservedDay32) == val,
+            "SAFE: binds the read to the day the latest print's source observed its rate");
+    }
+}
+
+hook Sstore _OracleZk.s_prints[KEY bytes32 id].observedDay uint32 val {
+    if (IS_PINNED_CURRENCY_OZ(id)) {
+        ghostOzPrintObservedDay32 = val;
     }
 }
 

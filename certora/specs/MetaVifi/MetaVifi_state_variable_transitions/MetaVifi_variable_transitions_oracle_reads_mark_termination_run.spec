@@ -17,5 +17,5 @@ override function ogIsStaleCVL(address gate, bytes32 currencyId, env e) returns 
     return e.block.timestamp - ghostOgCvlAcceptedAt64[gate][currencyId] > ghostOgCvlTauStale64[gate][currencyId];
 }
 
-// SCOPE: each conf's method runs one mark door: markYield, realizeForLoss, declareTermination or enforceTermination
-use rule vtMvANonPricingDoorNeverAsksTheOracle;
+// SCOPE: each conf runs one function: markYield, writeDown, realizeForLoss, declareTermination or enforceTermination
+use rule vtMvOnlySwapsAndPricePostsAskTheOracle;

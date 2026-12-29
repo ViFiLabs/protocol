@@ -33,11 +33,12 @@ function navSliceRhoCVL() returns uint256 {
     return ghostNavSliceRho;
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-128: nav reads no token balance, the ssAMM's rwaFiat among them.
+// MV-HL-243: the spot-price nav reads no token balance, the stable pool's fiat among them.
 // NOTE: The rule writes the slice's balance map once, between its two nav reads.
-rule utMvNavReadsNoTokenBalance() {
+// UNSAFE: a balance read inside the pool answers would not show
+rule hlMvNavReadsNoTokenBalance() {
     uint256 navBefore = _NavSlice.navWad();
 
     // every holder's balance of every token moves here, the PoolManager's rwaFiat among them

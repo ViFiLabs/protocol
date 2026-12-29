@@ -5,9 +5,10 @@ import "../../shared/tokens/erc20.spec";
 import "../../oracle/OracleGate/setup/OracleGate_cvl.spec";
 import "../setup/otc/MetaVifi_otc_slice_definitions_free_clip.spec";
 
-// MV-UT-141d: an OTC round trip across any print in the same block pays out no more USDC than it took.
+// MV-HL-251d: one currency listed, a same-block OTC round trip across any print never gains USDC.
 // NOTE: Each leg fills any amount up to the one it asks, its clip answered free; the core lists one currency.
-rule utMvAnOtcRoundTripAcrossAnyPrintPaysOutNoMoreThanItTook(env e, bytes32 ccy, uint256 usdIn, uint256 printRate) {
+// UNSAFE: a core with a second listed currency is not checked; we lose that core
+rule hlMvAnOtcRoundTripAcrossAnyPrintPaysOutNoMoreThanItTook(env e, bytes32 ccy, uint256 usdIn, uint256 printRate) {
     otcSliceScene(ccy);
     address gate = _OtcSlice.rateSourceOf(ccy);
 

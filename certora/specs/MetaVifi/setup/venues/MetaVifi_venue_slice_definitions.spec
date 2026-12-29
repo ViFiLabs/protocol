@@ -27,7 +27,47 @@ function setupMvVenueSlice(env e) {
     require(token != _WaterfallMark, "SCOPE: USDC is a token of its own, not the core");
     // The USDC's address is free apart from the scene's other contracts; the stub sits there for fund's reads.
     require(token == _AycUsdcStub, "SAFE: the USDC sits at its balance stub");
+    // The caps' writers: listAdapter and stepAdapterCap after _requireGasCaps; delistAdapter deletes with the listing.
+    require(currentContract.ayc.params[_AycVenueA].readGas >= 50000
+        && currentContract.ayc.params[_AycVenueA].readGas <= 1200000
+        && currentContract.ayc.params[_AycVenueA].writeGas >= 150000
+        && currentContract.ayc.params[_AycVenueA].writeGas <= 3000000
+        && currentContract.ayc.params[_AycVenueB].readGas >= 50000
+        && currentContract.ayc.params[_AycVenueB].readGas <= 1200000
+        && currentContract.ayc.params[_AycVenueB].writeGas >= 150000
+        && currentContract.ayc.params[_AycVenueB].writeGas <= 3000000,
+        "SAFE: a listed venue's caps passed _requireGasCaps, read 50,000-1,200,000 and write 150,000-3,000,000");
 }
+
+// The skipped-venue payout's case, shared with its revert rules: the first venue refuses, the second answers and pays.
+function setupMvVenueSliceFundCase(env e) {
+    setupMvVenueSlice(e);
+    require(e.msg.value == 0, "SCOPE: fund is a library call of the core; its harness wrapper takes no ether");
+    require(mvVenueSliceListsTheTwoStandIns(), "UNSAFE: the registry lists the two stand-ins, a single venue is cut");
+    uint256 stateA = _AycVenueA.stateCount();
+    uint256 stateB = _AycVenueB.stateCount();
+    require(_AycVenueA.refusesValuationAt(stateA) || _AycVenueA.refusesWithdrawAt(stateA),
+        "SCOPE: the case, the first venue refuses its value read or its withdrawal");
+    require(!_AycVenueB.refusesValuationAt(stateB) && _AycVenueB.valuationAt(stateB) > 0
+        && !_AycVenueB.refusesWithdrawAt(stateB),
+        "SCOPE: the case, the second venue answers a value and does not refuse its withdrawal");
+}
+
+// The gas fund's first ask of a venue must hold: two reads and two writes at its caps, with the 1/64 each call keeps
+// back (AycLib._requireAsk, _withReserve, rounded up).
+definition MV_FUND_ASK_FLOOR(mathint readGas, mathint writeGas) returns mathint =
+    ((2 * readGas + 2 * writeGas) * 64 + 62) / 63;
+
+// fund's gas floor: the gas the call holds covers the first ask of each stand-in.
+definition MV_GAS_COVERS_BOTH_ASKS(mathint gasLeft, mathint readA, mathint writeA, mathint readB, mathint writeB)
+    returns bool = gasLeft >= MV_FUND_ASK_FLOOR(readA, writeA) && gasLeft >= MV_FUND_ASK_FLOOR(readB, writeB);
+
+// The second venue holds the USDC its withdrawal delivers, or its transfer fails.
+definition MV_SECOND_HOLDS_WHAT_IT_DELIVERS(mathint held, mathint delivered) returns bool = held >= delivered;
+
+// The idle USDC and the second venue's delivery reach the payout.
+definition MV_IDLE_AND_SECOND_COVER_THE_PAYOUT(mathint idle, mathint delivered, mathint amount) returns bool =
+    idle + delivered >= amount;
 
 // Venue calls dispatch only to the stand-ins: any other listed venue runs no code.
 function mvVenueSliceListsTheTwoStandIns() returns bool {

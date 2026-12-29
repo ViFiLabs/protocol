@@ -4,19 +4,10 @@ import "setup/ViFiFactory_create_currency_ngn_point_definitions.spec";
 // file's name sorts before its definitions'.
 using OracleGate as _Gate;
 
-// --- unit_tests ---
+// --- high_level ---
 
-// VF-UT-03: a completed createCurrency at the NGN point took the OracleGate as its rate source.
-rule utVfACompletedCreationAtTheNgnPointTookTheOracleGate(env e, ViFiFactory.CurrencyParams p) {
-    requireTheNgnAdmission(e, p);
-
-    createCurrency(e, p);
-
-    assert(p.rateSource == _Gate, "the registered currency prices from the chain's gate");
-}
-
-// VF-UT-04: a completed createCurrency at the NGN point took a hook whose amplification is the signed one.
-rule utVfACompletedCreationAtTheNgnPointTookTheSignedAmplification(env e, ViFiFactory.CurrencyParams p) {
+// VF-HL-03: ⭐ with the client's config, NGN's creation completes only on a hook of the signed amplification.
+rule hlVfACompletedCreationAtTheNgnPointTookTheSignedAmplification(env e, ViFiFactory.CurrencyParams p) {
     requireTheNgnAdmission(e, p);
 
     createCurrency(e, p);
@@ -26,7 +17,8 @@ rule utVfACompletedCreationAtTheNgnPointTookTheSignedAmplification(env e, ViFiFa
 
 // --- reachability ---
 
-// VF-RC-02: createCurrency can return at the NGN point.
+// VF-RC-02: with the client's config, NGN's creation can complete.
+// NOTE: The example's start is not real: it is 1970 and the first pool opens at price 0. The claim needs neither.
 rule rcVfCreateCurrencyCanReturnAtTheNgnPoint(env e, ViFiFactory.CurrencyParams p) {
     requireTheNgnAdmission(e, p);
 

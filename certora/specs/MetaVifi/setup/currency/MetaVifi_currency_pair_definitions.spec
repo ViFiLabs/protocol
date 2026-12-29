@@ -5,7 +5,7 @@
 definition REGISTRATION_DOOR_MV(method f) returns bool =
     f.selector == sig:registerCurrency(bytes32, DataTypes.Currency, GenesisMath.Genesis, uint256).selector;
 
-// The hub moves, which the two currency reserved-float invariant leaves out.
+// The hub moves: the reserved-float and USDC cover invariants take them only in the run where their code runs.
 // UNSAFE: on this lane the keyed AirlockLib model answers pushToHub and pullFromHub with a free float, no hub book
 definition HUB_MOVE_DOOR_MV(method f) returns bool =
     f.selector == sig:pushToHub(bytes32, uint256).selector

@@ -1,11 +1,11 @@
-// How far an exact-in exit raises the rate. Own file: by topic only; it could join high_level_exit_rate_rise_exact_out.
+// How far an exit raises the rate, exact in and exact out. Own file: its mulDiv bracket override.
 
 import "../MetaVifi_state/MetaVifi_valid_state.spec";
 import "../setup/core/MetaVifi_solo.spec";
 import "../setup/core/MetaVifi_baseline_cuts.spec";
 import "../setup/core/MetaVifi_high_level_definitions.spec";
 
-// The exact-in exit's rise of the protocol rate, with mulDiv bracketed by its two products in this verify spec.
+// The exits' rise of the protocol rate, with mulDiv bracketed by its two products in this verify spec.
 
 // PROVER: the same integer as the floor's mulDivRoundingCVL, bracketed by products instead of / and %
 override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathint denominator, bool roundingUp)
@@ -28,9 +28,33 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
     return result;
 }
 
-// MV-UT-89: an exact-in exit raises the protocol rate by under one token plus its exercise, over the RT left.
-// NOTE: Each mulDiv is bracketed by the two products that bind its quotient.
-rule utMvTheExactInExitRaisesTheProtocolRateByUnderOneTokenPlusItsExercise(env e, bytes32 id, uint256 optR,
+// MV-HL-214: an exact-in exit lifts the protocol rate only by rounding.
+// NOTE: The rise is under (RT burned + 1) / (RT left) raw units. Each mulDiv is bracketed by its two products.
+// UNSAFE: only the exit's own booking is checked; we lose the pool swap, the callback and the payout
+rule hlMvTheExactInExitRaisesTheProtocolRateByUnderOneTokenPlusItsExercise(env e, bytes32 id, uint256 optR,
+    uint256 rate, uint256 available) {
+    require(id == ghostMvCurrencyIdOne, "SCOPE: the scene's currency, whose supplies the rule reads");
+    mathint fiatSupplyBefore = ghostERC20TotalSupply256[ghostMvOneCurrencyFt];
+    mathint redemptionSupplyBefore = ghostERC20TotalSupply256[ghostMvOneCurrencyRt];
+    require(redemptionSupplyBefore > 0
+        && to_mathint(rate) == fiatSupplyBefore * WAD_MV_CVL() / redemptionSupplyBefore,
+        "SCOPE: the exit's rate is the protocol rate it reads");
+
+    _MetaVifi.exitExactInBookStep(e, id, optR, rate, available);
+
+    mathint fiatSupplyAfter = ghostERC20TotalSupply256[ghostMvOneCurrencyFt];
+    mathint redemptionSupplyAfter = ghostERC20TotalSupply256[ghostMvOneCurrencyRt];
+    mathint burned = redemptionSupplyBefore - redemptionSupplyAfter;
+    assert(redemptionSupplyBefore > 0 && redemptionSupplyAfter > 0
+        => fiatSupplyAfter * 10^18 * redemptionSupplyBefore
+            < fiatSupplyBefore * 10^18 * redemptionSupplyAfter + (burned + 10^18) * redemptionSupplyBefore,
+        "the rate gains under the exercise plus one token over the tokens left");
+}
+
+// MV-HL-222: an exact-out exit lifts the protocol rate only by rounding.
+// NOTE: The rise is under (RT burned + 1) / (RT left) raw units. Each mulDiv is bracketed by its two products.
+// UNSAFE: only the exit's own booking is checked; we lose the pool swap, the callback and the payout
+rule hlMvTheExactOutExitRaisesTheProtocolRateByUnderOneTokenPlusItsExercise(env e, bytes32 id, uint256 usdcOut,
     uint256 rate) {
     require(id == ghostMvCurrencyIdOne, "SCOPE: the scene's currency, whose supplies the rule reads");
     mathint fiatSupplyBefore = ghostERC20TotalSupply256[ghostMvOneCurrencyFt];
@@ -39,7 +63,7 @@ rule utMvTheExactInExitRaisesTheProtocolRateByUnderOneTokenPlusItsExercise(env e
         && to_mathint(rate) == fiatSupplyBefore * WAD_MV_CVL() / redemptionSupplyBefore,
         "SCOPE: the exit's rate is the protocol rate it reads");
 
-    _MetaVifi.exitExactInBookStep(e, id, optR, rate);
+    _MetaVifi.exitExactOutBookStep(e, id, usdcOut, rate);
 
     mathint fiatSupplyAfter = ghostERC20TotalSupply256[ghostMvOneCurrencyFt];
     mathint redemptionSupplyAfter = ghostERC20TotalSupply256[ghostMvOneCurrencyRt];

@@ -19,9 +19,10 @@ methods {
     function _VarqExit.exitRootOf(bytes32, uint256) external returns (uint256) envfree;
 }
 
-// MV-UT-236: an exact-in exit with the desk off buys back at most 1e12 RT wei less than its root, never more.
+// MV-HL-305: with the desk off, an exact-in exit buys back its root within 1e12 RT wei.
 // NOTE: The RT bought is the burn plus the zR rise; the root is read before the call, on the reserves the exit reads.
-rule utMvAnExactInExitBuysBackItsRootCutToWholeDollars(env e, bytes32 id, int256 amount, uint256 ftIn, bytes data) {
+// NOTE: The run that its emptiness check found buys back nothing: the root there is 2 RT wei.
+rule hlMvAnExactInExitBuysBackItsRootCutToWholeDollars(env e, bytes32 id, int256 amount, uint256 ftIn, bytes data) {
     requireVarqExitKeyMatchesTokens(id);
     requireVarqExitPoolManagerApart();
     requireVarqExitLegsOverThisCore(id);

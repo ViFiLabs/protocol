@@ -35,7 +35,7 @@ override function mvVaultLiquidityCVL() returns (uint256, uint256, bool) {
 
 // --- access_control ---
 
-// VU-AC-14a: while a loss above the dust waits to be recorded, no call sells shares or prices an epoch.
+// VU-AC-14a: while a loss over dust is unrecorded, no call sells shares or prices an epoch.
 rule acVuWhileALossAboveTheDustAwaitsItsMarkNoCallSellsSharesOrPricesAnEpoch(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);
@@ -54,7 +54,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
 
 // --- reachability ---
 
-// VU-RC-38a: while a loss above the dust waits to be recorded, a holder can still transfer shares.
+// VU-RC-38a: while a loss over dust is unrecorded, a holder can still transfer shares.
 rule rcVuWhileALossAboveTheDustAwaitsItsMarkAHolderCanStillTransferShares(env e, address to, uint256 amount) {
     setupVifiUSDCValidState(e);
 

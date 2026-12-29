@@ -2,7 +2,7 @@
 
 import "MetaVifi_high_level_expansion_fee.spec";
 
-// MV-HL-12a: an exact-out expansion with the OTC desk off raises the two fee books by its fee on the input, rounded up.
+// MV-HL-12a: with the desk off, an exact-out expansion books its fee, rounded up.
 rule hlMvAnExactOutExpansionWithTheDeskOffBooksItsFeeRoundedUp(env e, bytes32 id, int256 amount, address recipient,
     bytes data)
 {
@@ -22,7 +22,7 @@ rule hlMvAnExactOutExpansionWithTheDeskOffBooksItsFeeRoundedUp(env e, bytes32 id
         == (usdcIn * gamma + WAD_MV_CVL() - 1) / WAD_MV_CVL(), "the two fee books gain the input's fee, rounded up");
 }
 
-// MV-HL-12b: an exact-in expansion with the OTC desk off raises the two fee books by its fee on the input, rounded up.
+// MV-HL-12b: with the desk off, an exact-in expansion books its fee, rounded up.
 rule hlMvAnExactInExpansionWithTheDeskOffBooksItsFeeRoundedUp(env e, bytes32 id, int256 amount, address recipient,
     bytes data)
 {

@@ -16,7 +16,7 @@ override function onMarkVifiKeeperCVL(env e) {
     mvMarkYieldEffectCVL();
 }
 
-// VU-ST-06a: a newly priced epoch owes its shares at its price, rounded down, less the exit fee rounded up.
+// VU-ST-06a: a newly priced epoch owes its shares at its price less the rounded-up exit fee.
 rule stVuPricedObligationIsTheBatchValueLessTheExitFeeRoundedUp(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -24,7 +24,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
 
     bool pricedBefore = ghostVuEpochFulfilled[ep];
     mathint batch = ghostVuEpochSharesRequested256[ep];
-    mathint exitFee = ghostVuExitFeeBps16;
+    mathint exitFee = ghostVuEpochExitFeeBps16[ep];
 
     f(eFunc, args);
 

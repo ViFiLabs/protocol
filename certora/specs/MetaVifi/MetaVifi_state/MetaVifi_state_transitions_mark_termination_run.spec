@@ -13,3 +13,4 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
 
 // UNSAFE: conf cuts addLiquidity from every property
 use rule stMvTerminationIsFinal;
+use rule stMvTheLockedClaimRateIsWrittenOnce;

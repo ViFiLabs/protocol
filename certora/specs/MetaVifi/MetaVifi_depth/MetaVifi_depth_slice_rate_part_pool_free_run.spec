@@ -20,7 +20,7 @@ methods {
 // returns. The free pull also drops its two takes and its xR write: the slice starts from free storage and balances,
 // so a core balance before the call covers any burn the takes would have funded, and an assert Verified here holds
 // for the code.
-use rule utMvRemoveDepthNeverLowersTheProtocolRate;
+use rule hlMvRemoveDepthNeverLowersTheProtocolRate;
 
 // PROVER: the same integer as the floor's mulDivRoundingCVL, bracketed by products instead of / and %
 override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathint denominator, bool roundingUp)

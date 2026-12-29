@@ -6,11 +6,11 @@ import "../../ayc/BaseAYCAdapter/setup/BaseAYCAdapter_cvl.spec";
 import "../setup/venues/MetaVifi_venue_slice_mark_backing_definitions.spec";
 import "../setup/venues/MetaVifi_venue_slice_mark_empty_definitions.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-233: a covered mark clears the watermark of every venue whose principal and value read zero.
+// MV-HL-302: a covered mark clears the watermark of every venue whose principal and value read zero.
 // NOTE: Covered: the read backing, each empty venue counted at zero, covers aU, tU and all escrow.
-rule utMvACoveredMarkClearsTheWatermarkOfAnEmptyVenue(env e, uint256 aU, uint256 tU) {
+rule hlMvACoveredMarkClearsTheWatermarkOfAnEmptyVenue(env e, uint256 aU, uint256 tU) {
     setupMvVenueSlice(e);
 
     bool twoStandIns = mvVenueSliceListsTheTwoStandIns();

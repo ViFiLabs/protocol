@@ -1032,16 +1032,70 @@ contract OracleGateTest is OracleFixture {
         assertEq(state.pendingDeadline, 0);
         assertEq(state.moveAccumBps, 0, "its charge is taken back from the open window");
         assertEq(state.acceptedRate, genesisRate);
+        assertEq(state.acceptedPublishedAt, 0, "the live rate's signed time is unchanged");
         assertFalse(gate.isPending(CCY));
-        assertEq(gate.lastAcceptedPublishedAt(CCY), 0, "the floor is the live rate's again");
+        assertEq(gate.lastAcceptedPublishedAt(CCY), t, "the dropped print's signed time stays the floor");
 
         vm.warp(t + delay);
         assertEq(gate.rate(CCY), genesisRate, "the dropped print never goes live");
 
-        // A reading newer than the live rate but older than the dropped print publishes.
-        oracle.publishRate(CCY, abi.encode(_newSourceProof(at(10_200), uint32(t - 1))));
+        // The new source cannot publish a reading signed before the dropped print, and can publish a later one.
+        Reclaim.Proof memory earlier = _newSourceProof(at(10_200), uint32(t - 1));
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, t - 1, t));
+        oracle.publishRate(CCY, abi.encode(earlier));
+        oracle.publishRate(CCY, abi.encode(_newSourceProof(at(10_200), uint32(t + 30 minutes))));
         assertEq(_state().pendingRate, at(10_200));
         assertEq(_state().moveAccumBps, 200);
+    }
+
+    /// @dev A rebind that keeps the request drops the pending print. Its proof still fits, so it must not
+    /// publish again. The live rate's own signed time stays no later than the time it was accepted.
+    function test_bindProofRequest_aDroppedPrintIsNeverAcceptedAgain() public {
+        uint64 s = uint64(vm.getBlockTimestamp()) + 1 hours;
+        vm.warp(s);
+        bytes memory proof = abi.encode(proofFor(rateText(at(10_500)), uint32(s)));
+        oracle.publishRate(CCY, proof);
+        assertEq(_state().pendingRate, at(10_500), "the print is pending");
+
+        vm.warp(s + 30 minutes);
+        gate.bindProofRequest(CCY, source(address(verifier)));
+        assertEq(_state().pendingRate, 0, "the rebind drops it");
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, s, s));
+        oracle.publishRate(CCY, proof);
+        assertEq(gate.lastAcceptedPublishedAt(CCY), s, "the dropped print's signed time stays the floor");
+        DataTypes.OracleGateState memory state = _state();
+        assertLe(state.acceptedPublishedAt, state.acceptedAt, "the live rate was signed before it was accepted");
+
+        oracle.publishRate(CCY, abi.encode(proofFor(rateText(at(10_200)), uint32(s + 1))));
+        assertEq(_state().pendingRate, at(10_200), "a later proof publishes");
+    }
+
+    /// @dev Nothing is pending at a later rebind, so it leaves the dropped print's floor as it is. The older
+    /// print that the dropped one had replaced stays refused too.
+    function test_bindProofRequest_aLaterRebindKeepsTheDroppedFloor() public {
+        uint64 s = uint64(vm.getBlockTimestamp()) + 1 hours;
+        vm.warp(s);
+        bytes memory superseded = abi.encode(proofFor(rateText(at(10_600)), uint32(s)));
+        oracle.publishRate(CCY, superseded);
+        uint64 newest = s + 10 minutes;
+        vm.warp(newest);
+        bytes memory dropped = abi.encode(proofFor(rateText(at(9_600)), uint32(newest)));
+        oracle.publishRate(CCY, dropped);
+        assertEq(_state().pendingRate, at(9_600), "the newer print replaced the older one");
+
+        vm.warp(s + 20 minutes);
+        gate.bindProofRequest(CCY, source(address(verifier)));
+        assertEq(_state().pendingRate, 0, "the rebind drops it");
+        // Away to the new source and back again, with nothing pending at either rebind.
+        _bindNewSource();
+        gate.bindProofRequest(CCY, source(address(verifier)));
+        assertEq(gate.lastAcceptedPublishedAt(CCY), newest, "the later rebinds keep the floor");
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, s, newest));
+        oracle.publishRate(CCY, superseded);
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofNotNewer.selector, newest, newest));
+        oracle.publishRate(CCY, dropped);
     }
 
     function test_bindProofRequest_atTheActivationBoundary() public {
@@ -2183,6 +2237,10 @@ contract OraclePendingHandler is Test {
     uint256 public replacements;
     uint256 public rejections;
     uint256 public rebinds;
+    /// @dev The highest order floor the gate has reported, and how often it then reported a lower one. The
+    /// second must stay zero.
+    uint64 public highestFloor;
+    uint256 public floorFalls;
     /// @dev Prints published carrying a source date earlier than the claim's own day, inside the age.
     uint256 public olderDated;
     /// @dev Proofs whose source record was past the age, refused with the age error.
@@ -2420,7 +2478,11 @@ contract OraclePendingHandler is Test {
 
     /// @dev Records one step of the served rate: an ordinary step must stay within one band of the rate it
     /// replaced, a reset must land on the print it adopted, and no step may move back in publication time.
+    /// The order floor must not fall on any action.
     function _observe() internal {
+        uint64 floor = i_gate.lastAcceptedPublishedAt(i_currency);
+        if (floor < highestFloor) floorFalls++;
+        else highestFloor = floor;
         (uint256 rate, uint64 publishedAt) = _served();
         if (publishedAt < servedPublishedAt) stepBacks++;
         if (rate != servedRate) {
@@ -2572,6 +2634,12 @@ contract OraclePendingInvariantTest is OracleFixture {
         if (state.pendingRate != 0) assertGt(state.pendingPublishedAt, state.acceptedPublishedAt);
     }
 
+    /// @dev The signed time a new proof must pass never goes down, so a print the gate accepted is never
+    /// published again, a print a rebind dropped included.
+    function invariant_theOrderFloorNeverFalls() public view {
+        assertEq(handler.floorFalls(), 0, "the order floor fell");
+    }
+
     /// @dev A served reset is the print it adopted. While it waits it records no charge of its own to give
     /// back, and its window's total is the whole budget, which nothing lowers before it goes live.
     function invariant_aResetLandsOnItsPrintAndHoldsTheBudget() public view {
@@ -2623,6 +2691,12 @@ contract OraclePendingInvariantTest is OracleFixture {
         _checkInvariants();
         handler.poke();
         _checkInvariants();
+        // A print 2.5% above the served rate is still pending when the source is rebound, so the rebind drops it.
+        handler.publish(10_250, type(uint256).max);
+        _checkInvariants();
+        assertTrue(gate.isPending(CCY), "a print is pending for the rebind to drop");
+        handler.rebind();
+        _checkInvariants();
         // A step of 30% beyond the served rate, adopted by a reset, served after its own delay, then committed.
         handler.reset(3_000, 0);
         _checkInvariants();
@@ -2660,5 +2734,6 @@ contract OraclePendingInvariantTest is OracleFixture {
         invariant_theLiveRateNeverGoesBackInPublicationTime();
         invariant_aResetLandsOnItsPrintAndHoldsTheBudget();
         invariant_aStaleSourceNeverStoresOrAdvancesAPrint();
+        invariant_theOrderFloorNeverFalls();
     }
 }

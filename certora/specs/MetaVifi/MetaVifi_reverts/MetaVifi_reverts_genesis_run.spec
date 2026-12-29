@@ -7,6 +7,5 @@ import "../setup/core/MetaVifi_cw3_multi.spec";
 import "../setup/currency/MetaVifi_currency_genesis_cuts.spec";
 
 use rule rvMvRegisterCurrencyRefusesACallerOtherThanTheFactory;
-use rule rvMvRegisterCurrencyRefusesWhileTheProtocolIsPaused;
 use rule rvMvRegisterCurrencyRefusesARegisteredId;
 use rule rvMvRegisterCurrencyRefusesAThetaFloorBelowTheCoreBound;

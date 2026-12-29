@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1752 588" width="1752" height="588" role="img" aria-labelledby="t d">
+<title id="t">Scene layers: what a verification scene is built of</title>
+<desc id="d">The layers of a verification scene, top to bottom, each built on the ones above it. Shared: environment, math, domains, token model. Contract base: storage hooks, bounds, models of its own heavy code. Environment: models of the neighbours (CVL model), linked contracts (real bytecode). Valid state: invariants. Rules: transitions, high level, unit tests, reverts, access control, reachability. The two bottom layers are rules, not setup. The scene figures below draw the environment layer.</desc>
+<rect x="0.0" y="0.0" width="1752.0" height="588.0" fill="#FBFAF7"/>
+<rect x="40.0" y="24.0" width="1672.0" height="540.0" rx="20" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<rect x="58.0" y="48.0" width="15.0" height="15.0" rx="4" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2"/>
+<text x="84.0" y="61.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="19" fill="#16202B" text-anchor="start" font-weight="700">Scene layers</text>
+<rect x="1240.2" y="44.0" width="60.0" height="22.0" rx="8" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2"/>
+<text x="1310.2" y="59.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11.5" fill="#16202B" text-anchor="start">real compiled bytecode</text>
+<rect x="1475.9" y="44.0" width="60.0" height="22.0" rx="8" fill="#F2F0EA" stroke="#948F87" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="1545.9" y="59.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11.5" fill="#16202B" text-anchor="start">model, not the contract</text>
+<rect x="58.0" y="90.0" width="1636.0" height="80.0" rx="18" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.2"/>
+<text x="80.0" y="126.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="14" fill="#16202B" text-anchor="start" font-weight="700">Shared</text>
+<text x="80.0" y="147.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11" fill="#5A554E" text-anchor="start">one copy for all the scenes</text>
+<line x1="438.0" y1="106.0" x2="438.0" y2="154.0" stroke="#EBE6DC" stroke-width="1"/>
+<rect x="460.0" y="118.0" width="89.3" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="504.6" y="134.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">environment</text>
+<rect x="557.3" y="118.0" width="45.2" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="579.9" y="134.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">math</text>
+<rect x="610.5" y="118.0" width="64.1" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="642.5" y="134.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">domains</text>
+<rect x="682.6" y="118.0" width="89.3" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="727.2" y="134.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">token model</text>
+<rect x="58.0" y="184.0" width="1636.0" height="80.0" rx="18" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.2"/>
+<text x="80.0" y="220.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="14" fill="#16202B" text-anchor="start" font-weight="700">Contract base</text>
+<text x="80.0" y="241.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11" fill="#5A554E" text-anchor="start">one per verified contract</text>
+<line x1="438.0" y1="200.0" x2="438.0" y2="248.0" stroke="#EBE6DC" stroke-width="1"/>
+<rect x="460.0" y="212.0" width="101.9" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="510.9" y="228.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">storage hooks</text>
+<rect x="569.9" y="212.0" width="57.8" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="598.8" y="228.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">bounds</text>
+<rect x="635.7" y="212.0" width="196.4" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="733.9" y="228.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">models of its own heavy code</text>
+<rect x="58.0" y="278.0" width="1636.0" height="80.0" rx="18" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.2"/>
+<text x="80.0" y="314.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="14" fill="#16202B" text-anchor="start" font-weight="700">Environment</text>
+<text x="80.0" y="335.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11" fill="#5A554E" text-anchor="start">the neighbours the contract calls</text>
+<line x1="438.0" y1="294.0" x2="438.0" y2="342.0" stroke="#EBE6DC" stroke-width="1"/>
+<rect x="460.0" y="292.0" width="598.0" height="52.0" rx="12" fill="#F2F0EA" stroke="#9A948B" stroke-width="1.7" stroke-dasharray="6 5"/>
+<text x="475.0" y="315.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="13.5" fill="#6A655E" text-anchor="start">models of the neighbours</text>
+<text x="475.0" y="331.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#6A655E" text-anchor="start" letter-spacing="1.2">CVL MODEL</text>
+<rect x="1074.0" y="292.0" width="598.0" height="52.0" rx="12" fill="#CFE0F1" stroke="#1E2B38" stroke-width="2"/>
+<text x="1089.0" y="315.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="13.5" fill="#16202B" text-anchor="start" font-weight="700">linked contracts</text>
+<text x="1089.0" y="331.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="8.5" fill="#3C4753" text-anchor="start" letter-spacing="1.2">REAL BYTECODE</text>
+<rect x="58.0" y="372.0" width="1636.0" height="80.0" rx="18" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.2"/>
+<text x="80.0" y="408.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="14" fill="#16202B" text-anchor="start" font-weight="700">Valid state</text>
+<text x="80.0" y="429.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11" fill="#5A554E" text-anchor="start">proved first, then assumed by the rules</text>
+<line x1="438.0" y1="388.0" x2="438.0" y2="436.0" stroke="#EBE6DC" stroke-width="1"/>
+<rect x="460.0" y="400.0" width="83.0" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="501.5" y="416.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">invariants</text>
+<rect x="58.0" y="466.0" width="1636.0" height="80.0" rx="18" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.2"/>
+<text x="80.0" y="502.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="14" fill="#16202B" text-anchor="start" font-weight="700">Rules</text>
+<text x="80.0" y="523.0" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="11" fill="#5A554E" text-anchor="start">what the contract must do</text>
+<line x1="438.0" y1="482.0" x2="438.0" y2="530.0" stroke="#EBE6DC" stroke-width="1"/>
+<rect x="460.0" y="494.0" width="89.3" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="504.6" y="510.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">transitions</text>
+<rect x="557.3" y="494.0" width="83.0" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="598.8" y="510.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">high level</text>
+<rect x="648.3" y="494.0" width="83.0" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="689.8" y="510.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">unit tests</text>
+<rect x="739.3" y="494.0" width="64.1" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="771.3" y="510.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">reverts</text>
+<rect x="811.4" y="494.0" width="108.2" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="865.5" y="510.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">access control</text>
+<rect x="927.6" y="494.0" width="95.6" height="24.0" rx="8" fill="#F5F1E9" stroke="#E7E0D0" stroke-width="1.2"/>
+<text x="975.4" y="510.0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace" font-size="10.5" fill="#16202B" text-anchor="middle">reachability</text>
+</svg>

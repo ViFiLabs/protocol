@@ -14,7 +14,7 @@ override function setupERC4626AdapterModels() {
 
 // --- reachability ---
 
-// EA-RC-05a: an exact withdrawal from a supported AYC venue can consume two raw units above the USDC it pays.
+// EA-RC-05a: a supported venue's exact withdrawal can consume two raw units more than it pays.
 rule rcAyAnExactWithdrawalFromASupportedVaultCanConsumeTwoUnitsAboveItsUsdc(env e, uint256 usdcOut, address to) {
     setupBaseAYCAdapterValidState(e);
     require(eaVaultIsSupported(_ERC4626Adapter.vault()),

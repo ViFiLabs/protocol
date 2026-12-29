@@ -6,9 +6,12 @@ import "setup/MetaVifi_LinkedssAMMHook_properties_wide_rules_definitions.spec";
 
 // --- high_level ---
 
-// MS-HL-42: only the core's swaps and its rent claim move the Beta book, the rent index or a Guarantor's rent.
+// MS-HL-42: only swaps, rent claims and loss write-downs move the Beta book, index or Guarantors' rent.
 // NOTE: The locked row counts only at the three exit doors: a sweep zeroes its shares and with them its earned rent,
 // which no one can claim (the hook's sweep); the conf cuts the two swaps, the doors that earn the rent.
+// NOTE: The example's start is not real: the rent book is empty while the holder has rent to claim. The code cannot
+// hold it. The claim clears that rent and pays nothing.
+// UNSAFE: the calls that book a loss are cut, so the title's loss write-downs are untried; we lose a break there
 rule hlMsOnlyTheSwapsAndARentClaimMoveTheGuarantorsRent(env e, method f, calldataarg args, address h)
 filtered { f -> !EXCLUDED_FUNCTION_MS(f) } {
     setupMetaVifiLinkedssAMMHookValidState(e);
@@ -29,7 +32,9 @@ filtered { f -> !EXCLUDED_FUNCTION_MS(f) } {
         "the Guarantors' rent is earned at a swap and paid at a claim, and no other door moves it");
 }
 
-// MS-RC-22: a Guarantor external function on the core can complete while a Guarantor has rent to claim.
+// MS-RC-22: a Guarantor function on the core can complete while a Guarantor has rent to claim.
+// NOTE: The example starts from a pool with shares and one empty reserve, which the code cannot reach. A real case is
+// a Guarantor's withdrawal request while another Guarantor is owed rent. It is read from the code, not from a run.
 rule rcMsAGuarantorDoorCanCompleteWhileAGuarantorHasRentToClaim(env e, uint8 door, bytes32 id, address owner,
     uint256 a, uint256 b, uint256 c, address h)
 {
@@ -45,6 +50,8 @@ rule rcMsAGuarantorDoorCanCompleteWhileAGuarantorHasRentToClaim(env e, uint8 doo
 
 // MS-HL-43: no Guarantor external function on the core moves another holder's shares, active or pending.
 // NOTE: The four functions: a deposit, a withdrawal request, a payout and a book closure, each for the owner it names.
+// NOTE: In its examples the block number is 1, which no call reads. At the deposit two libraries sit at addresses 1
+// and 2; the run executes their own code there.
 rule hlMsAGuarantorDoorMovesNoOtherHoldersShares(env e, uint8 door, bytes32 id, address owner, uint256 a,
     uint256 b, uint256 c, address other)
 {
@@ -64,6 +71,7 @@ rule hlMsAGuarantorDoorMovesNoOtherHoldersShares(env e, uint8 door, bytes32 id, 
 }
 
 // MS-RC-23: a Guarantor external function on the core can complete while another holder holds shares.
+// NOTE: In its three examples the block number is 1; the deposit, the payout and the closure never read it.
 rule rcMsAGuarantorDoorCanCompleteWhileAnotherHolderHoldsShares(env e, uint8 door, bytes32 id, address owner,
     uint256 a, uint256 b, uint256 c, address other)
 {

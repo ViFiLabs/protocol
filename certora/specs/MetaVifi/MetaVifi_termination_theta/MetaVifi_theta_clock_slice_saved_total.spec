@@ -2,8 +2,8 @@
 
 import "../setup/termination/MetaVifi_theta_clock_slice_definitions.spec";
 
-// MV-UT-201: a clock step never takes the saved breach total past the grace window from a total within it.
-rule utMvThetaStepKeepsTheSavedTotalWithinTheWindow(env e, bool below, uint256 t, uint256 cUntil, uint256 gUntil,
+// MV-HL-283: a clock step never takes the saved total past the grace window.
+rule hlMvThetaStepKeepsTheSavedTotalWithinTheWindow(env e, bool below, uint256 t, uint256 cUntil, uint256 gUntil,
     uint256 grace)
 {
     require(grace > 0, "SAFE: the core's constructor keeps the grace window positive");
@@ -14,9 +14,9 @@ rule utMvThetaStepKeepsTheSavedTotalWithinTheWindow(env e, bool below, uint256 t
     assert(_ThetaClock.belowFor() <= grace, "the saved total stays within the window");
 }
 
-// MV-UT-24b: while a breach record cures, the saved total in the window, a dip after time above is never due.
+// MV-HL-169b: with saved total within the grace window, a later dip is not due at once.
 // NOTE: The saved total is capped at the window, as the fixed clock keeps it; the fix runs it down over time above.
-rule utMvAStepIntoAStretchBelowAfterTimeAboveIsNeverDue(env e, uint256 t, uint256 cUntil, uint256 gUntil,
+rule hlMvAStepIntoAStretchBelowAfterTimeAboveIsNeverDue(env e, uint256 t, uint256 cUntil, uint256 gUntil,
     uint256 grace)
 {
     require(grace > 0, "SAFE: the core's constructor keeps the grace window positive");

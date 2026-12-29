@@ -1,5 +1,5 @@
-// listAdapter's constants and its gas-fit sum for two venues, which the admitted run file of the mark order
-// point imports. Each is the code's own (src/lib/AycLib.sol, src/MetaVifi.sol), restated as a definition.
+// listAdapter's constants and its gas-fit sum for two venues, which the admitted definitions of the venue scenes
+// import. Each is the code's own (src/lib/AycLib.sol, src/MetaVifi.sol), restated as a definition.
 
 // AycLib's AYC_MAX_AGE_MIN and AYC_MAX_AGE_MAX, the price age a listing admits, in seconds.
 definition AYC_MAX_AGE_MIN_CVL() returns mathint = 86400;

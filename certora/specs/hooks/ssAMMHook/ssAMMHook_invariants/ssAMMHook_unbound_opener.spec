@@ -16,7 +16,7 @@ override function setupssAMMHookBindMode() {
 
 // --- reverts ---
 
-// SS-RV-37: the ssAMM pool admits one opener only: of two distinct senders, from one state, one is refused.
+// SS-RV-37: of two distinct senders opening the stable pool from one state, one is refused.
 rule rvSsThePoolAdmitsOneOpenerOnly(env e1, env e2, address s1, address s2, PoolIdLibrary.PoolKey key1,
     PoolIdLibrary.PoolKey key2, uint160 p1, uint160 p2)
 {

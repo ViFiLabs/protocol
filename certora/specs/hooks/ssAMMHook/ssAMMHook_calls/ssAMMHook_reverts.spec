@@ -1,4 +1,5 @@
-// When the stable pool and its hook refuse a call, entry by entry, and a rent settlement that never fails. Own file: by topic only.
+// When the stable pool and its hook refuse a call, entry by entry, and the rent settlement and ripe payout that go
+// through. Own file: by topic only.
 
 import "../ssAMMHook_invariants/ssAMMHook_valid_state.spec";
 import "../setup/ssAMMHook_solo.spec";
@@ -8,7 +9,22 @@ override function setupssAMMHookModels() {
     setupssAMMHookNeighbours();
 }
 
-// SS-RV-01: the stable pool's hook refuses every beforeAddLiquidity call.
+// --- definitions ---
+
+// The owner's payout fits the code's widths: the share supply within 256 bits, each leg's slice within int128.
+definition ssPayoutFits(address owner) returns bool =
+    SS_SHARE_SUPPLY() <= max_uint256
+    && (SS_SHARE_SUPPLY() == 0 ? 0 : ghostSsReserveZero128 * ghostSsPendingShares256[owner] / SS_SHARE_SUPPLY())
+        <= 2^127 - 1
+    && (SS_SHARE_SUPPLY() == 0 ? 0 : ghostSsReserveOne128 * ghostSsPendingShares256[owner] / SS_SHARE_SUPPLY())
+        <= 2^127 - 1;
+
+// The holder's pending rent plus all its shares earned at the core's index fits 256 bits, a bound settleRent keeps.
+definition ssRentFits(address holder) returns bool =
+    ghostSsRentPendingOf256[holder] + ghostSsShares256[holder] * ghostMvCvlRentIndex256[ghostSsCurrencyId] / 10^18
+        <= max_uint256;
+
+// SS-RV-01: the stable pool's hook refuses every before-addition call.
 rule rvSsBeforeAddLiquidityRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.ModifyLiquidityParams params, bytes hookData)
 {
@@ -20,7 +36,7 @@ rule rvSsBeforeAddLiquidityRefusesEveryCall(env e, address sender, PoolIdLibrary
     assert(reverted, "no position is added to the pool past the hook's own deposit door");
 }
 
-// SS-RV-02: the stable pool's hook refuses every beforeRemoveLiquidity call.
+// SS-RV-02: the stable pool's hook refuses every before-removal call.
 rule rvSsBeforeRemoveLiquidityRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.ModifyLiquidityParams params, bytes hookData)
 {
@@ -32,7 +48,7 @@ rule rvSsBeforeRemoveLiquidityRefusesEveryCall(env e, address sender, PoolIdLibr
     assert(reverted, "no position leaves the pool past the hook's own exit doors");
 }
 
-// SS-RV-03: the stable pool's hook refuses every afterInitialize call, a callback it does not implement.
+// SS-RV-03: the stable pool's hook refuses every after-initialization call, a callback it does not implement.
 rule rvSsAfterInitializeRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey key, uint160 sqrtPriceX96,
     int24 tick)
 {
@@ -44,7 +60,7 @@ rule rvSsAfterInitializeRefusesEveryCall(env e, address sender, PoolIdLibrary.Po
     assert(reverted, "the hook implements no callback after a pool opens");
 }
 
-// SS-RV-04: the stable pool's hook refuses every afterAddLiquidity call, a callback it does not implement.
+// SS-RV-04: the stable pool's hook refuses every after-addition call, a callback it does not implement.
 rule rvSsAfterAddLiquidityRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.ModifyLiquidityParams params, BalanceDeltaLibrary.BalanceDelta delta,
     BalanceDeltaLibrary.BalanceDelta feesAccrued, bytes hookData)
@@ -57,7 +73,7 @@ rule rvSsAfterAddLiquidityRefusesEveryCall(env e, address sender, PoolIdLibrary.
     assert(reverted, "the hook implements no callback after an addition");
 }
 
-// SS-RV-05: the stable pool's hook refuses every afterRemoveLiquidity call, a callback it does not implement.
+// SS-RV-05: the stable pool's hook refuses every after-removal call, a callback it does not implement.
 rule rvSsAfterRemoveLiquidityRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.ModifyLiquidityParams params, BalanceDeltaLibrary.BalanceDelta delta,
     BalanceDeltaLibrary.BalanceDelta feesAccrued, bytes hookData)
@@ -70,7 +86,7 @@ rule rvSsAfterRemoveLiquidityRefusesEveryCall(env e, address sender, PoolIdLibra
     assert(reverted, "the hook implements no callback after a removal");
 }
 
-// SS-RV-06: the stable pool's hook refuses every afterSwap call, a callback it does not implement.
+// SS-RV-06: the stable pool's hook refuses every after-swap call, a callback it does not implement.
 rule rvSsAfterSwapRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey key, Hooks.SwapParams params,
     BalanceDeltaLibrary.BalanceDelta delta, bytes hookData)
 {
@@ -82,7 +98,7 @@ rule rvSsAfterSwapRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey 
     assert(reverted, "the hook implements no callback after a swap");
 }
 
-// SS-RV-07: the stable pool's hook refuses every beforeDonate call, a callback it does not implement.
+// SS-RV-07: the stable pool's hook refuses every before-donation call, a callback it does not implement.
 rule rvSsBeforeDonateRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey key, uint256 amount0,
     uint256 amount1, bytes hookData)
 {
@@ -94,7 +110,7 @@ rule rvSsBeforeDonateRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolK
     assert(reverted, "the hook implements no callback before a donation");
 }
 
-// SS-RV-08: the stable pool's hook refuses every afterDonate call, a callback it does not implement.
+// SS-RV-08: the stable pool's hook refuses every after-donation call, a callback it does not implement.
 rule rvSsAfterDonateRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKey key, uint256 amount0,
     uint256 amount1, bytes hookData)
 {
@@ -106,7 +122,7 @@ rule rvSsAfterDonateRefusesEveryCall(env e, address sender, PoolIdLibrary.PoolKe
     assert(reverted, "the hook implements no callback after a donation");
 }
 
-// SS-RV-09: the stable pool's hook refuses every unlockCallback call, whatever data it carries.
+// SS-RV-09: the stable pool's hook refuses every unlock call, whatever data it carries.
 rule rvSsUnlockCallbackRefusesEveryCall(env e, bytes data) {
     setupssAMMHookValidState(e);
 
@@ -140,7 +156,7 @@ rule rvSsAddLiquidityRefusesADepositMissingALeg(env e, BaseCustomAccounting.AddL
     assert(aLegIsEmpty => reverted, "every deposit brings both currencies of the pool");
 }
 
-// SS-RV-12: the stable pool refuses a deposit that names no owner for the shares it would mint.
+// SS-RV-12: the stable pool refuses a deposit that names no owner for its shares.
 rule rvSsAddLiquidityRefusesTheZeroOwner(env e, BaseCustomAccounting.AddLiquidityParams params) {
     setupssAMMHookValidState(e);
 
@@ -164,7 +180,7 @@ rule rvSsRequestRemoveLiquidityRefusesACallerOtherThanTheCore(env e, address own
     assert(callerNotCore => reverted, "a withdrawal starts only through the core");
 }
 
-// SS-RV-14: the stable pool refuses a withdrawal request of no shares or of more than the owner's active shares.
+// SS-RV-14: the stable pool refuses withdrawal requests for zero shares or above the owner's active shares.
 rule rvSsRequestRemoveLiquidityRefusesNoSharesOrMoreThanTheOwnerHolds(env e, address owner, uint256 sharesOut) {
     setupssAMMHookValidState(e);
 
@@ -180,12 +196,12 @@ rule rvSsRequestRemoveLiquidityRefusesNoSharesOrMoreThanTheOwnerHolds(env e, add
 rule rvSsRemoveLiquidityRefusesACallerOtherThanTheCore(env e, BaseCustomAccounting.RemoveLiquidityParams params) {
     setupssAMMHookValidState(e);
 
-    bool callerNotCore = e.msg.sender != ghostSsCore;
+    bool fromTheCore = ssCalledByTheCore(e);
 
     _ssAMMHook.removeLiquidity@withrevert(e, params);
     bool reverted = lastReverted;
 
-    assert(callerNotCore => reverted, "a withdrawal is paid only through the core");
+    assert(!fromTheCore => reverted, "a withdrawal is paid only through the core");
 }
 
 // SS-RV-16: the stable pool refuses a withdrawal payout to an owner with no pending shares.
@@ -194,12 +210,13 @@ rule rvSsRemoveLiquidityRefusesAnOwnerWithNothingPending(env e, address owner,
 {
     setupssAMMHookValidState(e);
 
-    bool nothingPending = params.userInputSalt == to_bytes32(owner) && ghostSsPendingShares256[owner] == 0;
+    require(params.userInputSalt == to_bytes32(owner), "SCOPE: the salt names the owner the payout reaches");
+    bool hasPending = ssOwnerHasSharesPending(owner);
 
     _ssAMMHook.removeLiquidity@withrevert(e, params);
     bool reverted = lastReverted;
 
-    assert(nothingPending => reverted, "only shares an owner asked to withdraw are paid out");
+    assert(!hasPending => reverted, "only shares an owner asked to withdraw are paid out");
 }
 
 // SS-RV-17: the stable pool refuses a withdrawal payout before the owner's commitment lock has run out.
@@ -208,27 +225,28 @@ rule rvSsRemoveLiquidityRefusesBeforeTheCommitmentLockEnds(env e, address owner,
 {
     setupssAMMHookValidState(e);
 
-    bool stillLocked = params.userInputSalt == to_bytes32(owner) && e.block.timestamp < ghostSsUnlockAt256[owner];
+    require(params.userInputSalt == to_bytes32(owner), "SCOPE: the salt names the owner the payout reaches");
+    bool lockHasRun = ssOwnerLockHasRun(e, owner);
 
     _ssAMMHook.removeLiquidity@withrevert(e, params);
     bool reverted = lastReverted;
 
-    assert(stillLocked => reverted, "pending shares stay in the pool until their lock runs out");
+    assert(!lockHasRun => reverted, "pending shares stay in the pool until their lock runs out");
 }
 
 // SS-RV-18: the stable pool refuses to close a book for any caller but the protocol.
 rule rvSsClaimBookRefusesACallerOtherThanTheCore(env e, address owner) {
     setupssAMMHookValidState(e);
 
-    bool callerNotCore = e.msg.sender != ghostSsCore;
+    bool fromTheCore = ssCalledByTheCore(e);
 
     _ssAMMHook.claimBook@withrevert(e, owner);
     bool reverted = lastReverted;
 
-    assert(callerNotCore => reverted, "a book is closed only through the core");
+    assert(!fromTheCore => reverted, "a book is closed only through the core");
 }
 
-// SS-RV-19: the stable pool refuses to close the book of an owner holding no share, active or pending.
+// SS-RV-19: the stable pool refuses to close the book of an owner with no shares.
 rule rvSsClaimBookRefusesAnOwnerWithNoShares(env e, address owner) {
     setupssAMMHookValidState(e);
 
@@ -256,12 +274,12 @@ rule rvSsSweepRefusesACallerOtherThanTheCore(env e, address to0, address to1) {
 rule rvSsSettleRentRefusesACallerOtherThanTheCore(env e, address holder) {
     setupssAMMHookValidState(e);
 
-    bool callerNotCore = e.msg.sender != ghostSsCore;
+    bool fromTheCore = ssCalledByTheCore(e);
 
     _ssAMMHook.settleRent@withrevert(e, holder);
     bool reverted = lastReverted;
 
-    assert(callerNotCore => reverted, "rent is settled only by the core that pays it");
+    assert(!fromTheCore => reverted, "rent is settled only by the core that pays it");
 }
 
 // SS-RV-26: the stable pool refuses a deposit whose owner salt has bits beyond an address.
@@ -292,19 +310,29 @@ rule rvSsRemoveLiquidityRefusesASaltNamingNoAddress(env e, BaseCustomAccounting.
     assert(saltTooWide => reverted, "no payout goes to a truncated owner");
 }
 
-// SS-RV-31: the protocol's valueless settlement of a holder's rent never fails while that rent fits in 256 bits.
+// SS-RV-31: the protocol's ether-free rent settlement never fails while the rent fits in 256 bits.
 rule rvSsSettleRentFromTheCoreCompletes(env e, address holder) {
     setupssAMMHookValidState(e);
 
-    mathint index = ghostMvCvlRentIndex256[ghostSsCurrencyId];
-    mathint earned = ghostSsShares256[holder] * index / 10^18;
-    bool fromTheCore = e.msg.sender == ghostSsCore && e.msg.value == 0;
-    bool rentFits = ghostSsRentPendingOf256[holder] + earned <= max_uint256;
+    require(ssRentFits(holder), "SCOPE: rent within 256 bits, a bound and no refusal: the code's sum nets the debt");
+    require ssCalledByTheCore(e);
+    require ssNoEtherSent(e);
+
+    _ssAMMHook.settleRent@withrevert(e, holder);
+
+    assert(!lastReverted, "the core can always settle a holder's rent that fits its width");
+}
+
+// SS-RV-31a: the stable pool refuses a rent settlement that carries ether.
+rule rvSsSettleRentRefusesEther(env e, address holder) {
+    setupssAMMHookValidState(e);
+
+    bool noEther = ssNoEtherSent(e);
 
     _ssAMMHook.settleRent@withrevert(e, holder);
     bool reverted = lastReverted;
 
-    assert(fromTheCore && rentFits => !reverted, "the core can always settle a holder's rent that fits its width");
+    assert(!noEther => reverted, "settleRent is not payable");
 }
 
 // SS-RV-32: a stable pool swap whose specified amount is past the curve's bound is refused.
@@ -325,7 +353,7 @@ rule rvSsSwapRefusesASpecifiedAmountPastTheBoundInWad(env e, address sender, Poo
     assert(pastTheBound => reverted, "no swap past the curve's bound in WAD gets through");
 }
 
-// SS-RV-35: a swap is refused when its solved reserve, even three units higher, leaves the invariant short.
+// SS-RV-35: a swap whose solved reserve leaves the invariant short, even three units higher, is refused.
 // NOTE: The four short answers are the model's, unshown for the real curve.
 rule rvSsSwapRefusesASolveStillShortAfterThreeWei(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.SwapParams params, bytes hookData)
@@ -352,4 +380,100 @@ rule rvSsSwapRefusesASolveStillShortAfterThreeWei(env e, address sender, PoolIdL
     bool reverted = lastReverted;
 
     assert(stillShort => reverted, "a solve that three more wei still leave short of the invariant is refused");
+}
+
+// SS-RV-36: the protocol's payout to a ripe owner, without ether or minimums, never fails within limits.
+// NOTE: Within limits: the deadline is ahead, each payout is at most 2^127 - 1, the share supply fits 256 bits.
+rule rvSsRemoveLiquidityCompletesForARipeOwner(env e, address owner,
+    BaseCustomAccounting.RemoveLiquidityParams params)
+{
+    setupssAMMHookValidState(e);
+    require(params.userInputSalt == to_bytes32(owner), "SCOPE: the salt names the owner the payout reaches");
+    require(params.amount0Min == 0 && params.amount1Min == 0, "SCOPE: a payout that names no minimums");
+    require ssCalledByTheCore(e);
+    require ssNoEtherSent(e);
+    require ssOwnerIsNamed(owner);
+    require ssOwnerHasSharesPending(owner);
+    require ssOwnerLockHasRun(e, owner);
+    require ssDeadlineNotPast(e, params.deadline);
+    require ssPayoutFits(owner);
+
+    _ssAMMHook.removeLiquidity@withrevert(e, params);
+
+    assert(!lastReverted, "a ripe owner's payout within the code's widths completes");
+}
+
+// SS-RV-36a: the stable pool refuses payouts over 127 bits or priced against shares over 256 bits.
+rule rvSsRemoveLiquidityRefusesAPayoutPastTheCodesWidths(env e, address owner,
+    BaseCustomAccounting.RemoveLiquidityParams params)
+{
+    setupssAMMHookValidState(e);
+    require(params.userInputSalt == to_bytes32(owner), "SCOPE: the salt names the owner the payout reaches");
+
+    bool fits = ssPayoutFits(owner);
+
+    _ssAMMHook.removeLiquidity@withrevert(e, params);
+    bool reverted = lastReverted;
+
+    assert(!fits => reverted, "a payout past int128 or a share supply past 256 bits reverts");
+}
+
+// SS-RV-36c: the stable pool refuses a withdrawal payout whose deadline has passed.
+rule rvSsRemoveLiquidityRefusesAPastDeadline(env e, BaseCustomAccounting.RemoveLiquidityParams params) {
+    setupssAMMHookValidState(e);
+
+    bool deadlineAhead = ssDeadlineNotPast(e, params.deadline);
+
+    _ssAMMHook.removeLiquidity@withrevert(e, params);
+    bool reverted = lastReverted;
+
+    assert(!deadlineAhead => reverted, "a payout past its deadline is refused");
+}
+
+// SS-RV-36d: the stable pool refuses a withdrawal payout whose owner salt is the zero word.
+rule rvSsRemoveLiquidityRefusesTheZeroOwner(env e, address owner, BaseCustomAccounting.RemoveLiquidityParams params) {
+    setupssAMMHookValidState(e);
+    require(params.userInputSalt == to_bytes32(owner), "SCOPE: the salt names the owner the payout reaches");
+
+    bool named = ssOwnerIsNamed(owner);
+
+    _ssAMMHook.removeLiquidity@withrevert(e, params);
+    bool reverted = lastReverted;
+
+    assert(!named => reverted, "no payout goes to the zero owner");
+}
+
+// SS-RV-40: the stable pool refuses a book closure that carries ether.
+rule rvSsClaimBookRefusesEther(env e, address owner) {
+    setupssAMMHookValidState(e);
+
+    bool noEther = ssNoEtherSent(e);
+
+    _ssAMMHook.claimBook@withrevert(e, owner);
+    bool reverted = lastReverted;
+
+    assert(!noEther => reverted, "claimBook is not payable");
+}
+
+// SS-RV-39: the stable pool's hook refuses a read of claimable rent that carries ether.
+rule rvSsClaimableRentRefusesEther(env e, address holder) {
+    setupssAMMHookValidState(e);
+
+    bool noEther = ssNoEtherSent(e);
+
+    _ssAMMHook.claimableRent@withrevert(e, holder);
+    bool reverted = lastReverted;
+
+    assert(!noEther => reverted, "claimableRent is a view, not payable");
+}
+
+// SS-RV-24a: the stable pool's hook refuses a binding that carries ether.
+// NOTE: No setup: bindCurrency is not payable, so the refusal holds in every state, bound or not.
+rule rvSsBindCurrencyRefusesEther(env e, address core, bytes32 id) {
+    bool noEther = ssNoEtherSent(e);
+
+    _ssAMMHook.bindCurrency@withrevert(e, core, id);
+    bool reverted = lastReverted;
+
+    assert(!noEther => reverted, "bindCurrency is not payable");
 }

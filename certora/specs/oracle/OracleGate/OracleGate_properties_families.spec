@@ -14,7 +14,7 @@ override function setupOracleGateModels() {
 
 // --- access_control ---
 
-// OG-AC-04: a call the governance refuses completes only at poke, the gate's one external function open to all.
+// OG-AC-04: poke, open to all, is the only call that completes when governance refuses the caller.
 // NOTE: Each governed external function has its admit, iff or reach rule, bindProofRequest's below.
 rule acOgACallTheGovernanceRefusesCompletesOnlyAtPoke(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {

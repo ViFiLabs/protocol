@@ -12,11 +12,11 @@ override function setupSusdsAdapterModels() {
 // The adapter's exact withdrawal over PSM3 at one rate per block, from a start above the gain ceiling, read against
 // the venue's whole value as well as its capped valuation.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// SA-UT-14: from a start above the gain ceiling, a sUSDS pull leaves the venue's whole value at least its capped value
-// before, less the USDC it pays and two raw units.
-rule utAySusdsAPullAboveTheCeilingKeepsTheBookedValueLessItsUsdcAndTwoUnits(env e, uint256 usdcOut, address to) {
+// SA-HL-17: above the ceiling, pulls leave at least the counted value less payout and two units.
+// NOTE: What is left is read as the venue's whole value, the part above the gain ceiling too.
+rule hlAySusdsAPullAboveTheCeilingKeepsTheBookedValueLessItsUsdcAndTwoUnits(env e, uint256 usdcOut, address to) {
     setupBaseAYCAdapterValidState(e);
     uint256 valueBefore = _SusdsAdapter.valuationInUSDC(e);
     require(valueBefore > 0 && to_mathint(valueBefore) < susdsUncappedValueAyCVL(e),
@@ -30,8 +30,8 @@ rule utAySusdsAPullAboveTheCeilingKeepsTheBookedValueLessItsUsdcAndTwoUnits(env 
 
 // --- reachability ---
 
-// SA-RC-15: from a start above the gain ceiling, a sUSDS pull can spend more than two raw units of the venue's whole
-// value above the USDC it pays.
+// SA-RC-15: above the ceiling, a pull can spend over two raw units more than it pays.
+// NOTE: The spend is read on the venue's whole value, the part above the gain ceiling too.
 rule rcAySusdsAPullAboveTheCeilingCanSpendMoreThanTwoUnitsOverItsUsdc(env e, uint256 usdcOut, address to) {
     setupBaseAYCAdapterValidState(e);
     uint256 valueBefore = _SusdsAdapter.valuationInUSDC(e);

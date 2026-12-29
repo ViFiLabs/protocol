@@ -1,4 +1,4 @@
-// After a request opens an epoch, a retiming can leave it eligible past the next cutoff. Own file: by topic only.
+// A retiming can leave an epoch eligible past the next cutoff. Own file: by topic only.
 
 import "../VifiUSDC_state/VifiUSDC_valid_state.spec";
 import "../setup/core/VifiUSDC_solo.spec";
@@ -13,7 +13,7 @@ override function onMarkVifiKeeperCVL(env e) {
     mvMarkYieldEffectCVL();
 }
 
-// VU-RC-27: after a request opens an epoch, a retiming can leave it eligible past the next cutoff.
+// VU-RC-27: a retiming can leave a newly opened epoch eligible only after the next cutoff.
 rule rcVuARetimingCanLeaveAnEpochEligibleAfterTheNextCutoff(env e1, env e2, env e3, uint256 shares,
     address controller, address owner, uint64 cooldown, uint64 length)
 {

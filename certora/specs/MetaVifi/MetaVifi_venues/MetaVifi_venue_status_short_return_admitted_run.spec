@@ -17,5 +17,6 @@ override function setupMvVenueStatus(env e) {
     }
 }
 
-// NOTE: The rule as written, over the setup above.
+// NOTE: The rules as written, over the setup above.
 use rule rvMvAShortValueReturnNeverRevertsStatus;
+use rule rcMvAStatusCallCompletesOnAShortValueReturn;

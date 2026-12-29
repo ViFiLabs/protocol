@@ -3,9 +3,11 @@
 import "../setup/termination/MetaVifi_theta_clock_slice_definitions.spec";
 import "../setup/termination/MetaVifi_theta_clock_slice_step_hook_definitions.spec";
 
-// MV-UT-12: termination is never due at the step that opens a breach record.
-rule utMvTheOpeningStepIsNeverDue(env e, bool below, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) {
-    require(_ThetaClock.breachedAt() == 0 => _ThetaClock.belowFor() == 0, "PROVED: noBreachRecordHasNoTimeBelow");
+// MV-HL-159: the step that opens a breach record never makes a termination due.
+// UNSAFE: we assume no saved time while no breach record is open; we lose clocks breaking it
+rule hlMvTheOpeningStepIsNeverDue(env e, bool below, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) {
+    require(_ThetaClock.breachedAt() == 0 => _ThetaClock.belowFor() == 0,
+        "UNSAFE: with no breach record a clock saves no time below (MV-VS-31, undecided on the MetaVifi scene)");
     require(grace > 0, "SAFE: the core's constructor keeps the grace window positive");
 
     bool opened = _ThetaClock.step(e, below, t, cUntil, gUntil, grace);
@@ -14,8 +16,8 @@ rule utMvTheOpeningStepIsNeverDue(env e, bool below, uint256 t, uint256 cUntil, 
     assert(opened => !dueAfter, "a record opened at this step does not make the close due");
 }
 
-// MV-UT-24: while a breach record cures, a step into a stretch below after time above is never due at that step.
-rule utMvAStepIntoAStretchBelowIsNeverDue(env e, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) {
+// MV-HL-169: a dip after some time above the floor never makes a termination due at once.
+rule hlMvAStepIntoAStretchBelowIsNeverDue(env e, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) {
     require(grace > 0, "SAFE: the core's constructor keeps the grace window positive");
     setupThetaClockStepStart(grace);
     require(_ThetaClock.breachedAt() != 0 && !_ThetaClock.below() && t - _ThetaClock.since() < grace,
@@ -35,7 +37,9 @@ rule utMvAStepIntoAStretchBelowIsNeverDue(env e, uint256 t, uint256 cUntil, uint
 
 // --- reachability ---
 
-// MV-RC-39: a step into a stretch below the floor, after some time above it, can carry a saved breach time.
+// MV-RC-39: a dip after some time above the floor can start with breach time already saved.
+// NOTE: The example's grace window is a few seconds; the client's config sets 7 days.
+// NOTE: The first run file's example keeps a pause start of 1 that nothing on the path reads; the second's has none.
 rule rcMvAStepIntoAStretchBelowCanCarryBreachTime(env e, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) {
     require(grace > 0, "SCOPE: the core's constructor keeps the grace window nonzero");
     setupThetaClockStepStart(grace);

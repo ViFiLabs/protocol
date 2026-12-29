@@ -6,7 +6,8 @@ import "../setup/core/MetaVifi_baseline_cuts.spec";
 import "../setup/core/MetaVifi_high_level_definitions.spec";
 import "../setup/currency/MetaVifi_high_level_expansion_at_or_above_steps_cuts.spec";
 
-// MV-HL-106: an expansion at a books' rate at or above the oracle's never raises headroom.
+// MV-HL-106: at or above the oracle rate, a desk-off expansion never raises headroom.
+// UNSAFE: an expansion the OTC desk fills, in part or whole, is not checked; we lose those fills
 rule hlMvExpansionAtOrAboveOracleRateNeverRaisesHeadroom(env e, bytes32 id, int256 amount, address recipient,
     bytes data)
 {
@@ -26,7 +27,7 @@ rule hlMvExpansionAtOrAboveOracleRateNeverRaisesHeadroom(env e, bytes32 id, int2
         "at pR at or above oR an expansion never raises headroom");
 }
 
-// MV-RC-268: from a valid state with the books' rate at or above the oracle's, an expansion can complete.
+// MV-RC-268: an expansion can complete from a protocol rate at or above the oracle's.
 rule rcMvAnExpansionAtOrAboveTheOracleRateCanComplete(env e, bytes32 id, int256 amount, address recipient,
     bytes data)
 {

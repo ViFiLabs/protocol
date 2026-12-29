@@ -5,6 +5,8 @@ import "../setup/termination/MetaVifi_mark_termination_solo.spec";
 import "../setup/core/MetaVifi_cw3.spec";
 import "../setup/termination/MetaVifi_mark_termination_cuts.spec";
 
+// UNSAFE: conf cuts addLiquidity from every property
+
 // The PoolManager model's removal tie is off on this runner: the pull runs as written, bounded by what the model pays.
 override function pmCoreRemovalBeforeCVL(address caller, address currency0, address currency1, mathint liquidityDelta)
     returns bool {
@@ -13,9 +15,9 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
 
 // --- reachability ---
 
-// MV-RC-253: from the registered state, each mark and termination external function can return.
+// MV-RC-253: each mark and termination function can complete.
 // NOTE: One witness per external function the core's invariants run at here; every core invariant holds at the start.
-// UNSAFE: conf cuts addLiquidity from every property
+// UNSAFE: addLiquidity and registration are not checked; we lose a break in them
 rule rcMvEachMarkTerminationDoorReturnsFromTheRegisteredState(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) && !f.isView } {
     setupMetaVifiValidState(e);

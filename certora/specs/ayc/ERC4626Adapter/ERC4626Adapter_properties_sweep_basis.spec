@@ -26,7 +26,7 @@ rule rvAyASweepOfAVenueWithABasisIsRefused(env e, address to) {
 
 // --- reachability ---
 
-// EA-RC-10: the core's sweep of an AYC venue can be refused while the venue carries a basis.
+// EA-RC-10: the core's sweep can be refused while the venue carries a basis.
 rule rcAyTheCoresSweepOfAVenueWithABasisCanBeRefused(env e) {
     setupBaseAYCAdapterValidState(e);
     address core = _ERC4626Adapter.metaVifi();

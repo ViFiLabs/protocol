@@ -7,7 +7,7 @@ import "../setup/core/MetaVifi_baseline_cuts.spec";
 
 // --- reverts ---
 
-// MV-RV-252: the core refuses a vault binding from a caller the governance does not allow at once.
+// MV-RV-252: only a caller the governance allows at once can bind the core's vault.
 // NOTE: No setup call: from every start, bound or not, the gate refuses before the once and zero checks.
 rule rvMvAVaultBindingRefusesACallerTheGovernanceDoesNotAllow(env e, address vault_) {
     bool notAllowed = !mvGovernanceAllows(e.msg.sender, sig:setVault(address).selector);
@@ -18,7 +18,7 @@ rule rvMvAVaultBindingRefusesACallerTheGovernanceDoesNotAllow(env e, address vau
     assert(notAllowed => reverted, "only a caller the governance allows binds the vault");
 }
 
-// MV-RV-253: the core refuses a factory binding from a caller the governance does not allow at once.
+// MV-RV-253: only a caller the governance allows at once can bind the core's factory.
 // NOTE: No setup call: from every start, bound or not, the gate refuses before the once and zero checks.
 rule rvMvAFactoryBindingRefusesACallerTheGovernanceDoesNotAllow(env e, address factory_) {
     bool notAllowed = !mvGovernanceAllows(e.msg.sender, sig:setFactory(address).selector);
@@ -29,7 +29,7 @@ rule rvMvAFactoryBindingRefusesACallerTheGovernanceDoesNotAllow(env e, address f
     assert(notAllowed => reverted, "only a caller the governance allows binds the factory");
 }
 
-// MV-RV-254: the core refuses a keeper binding from a caller the governance does not allow at once.
+// MV-RV-254: only a caller the governance allows at once can bind the core's keeper.
 // NOTE: No setup call: from every start, bound or not, the gate refuses before the once and zero checks.
 rule rvMvAKeeperBindingRefusesACallerTheGovernanceDoesNotAllow(env e, address keeper_) {
     bool notAllowed = !mvGovernanceAllows(e.msg.sender, sig:setKeeper(address).selector);

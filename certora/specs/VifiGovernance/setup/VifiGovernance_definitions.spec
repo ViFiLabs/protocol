@@ -12,6 +12,91 @@ definition DEPLOYED_ROLE_GV(uint64 role) returns bool =
 // The seven days that bound the execution window, in seconds.
 definition MAX_EXECUTION_WINDOW_GV() returns mathint = 7 * 24 * 3600;
 
+// The role ids as the code declares them, for a quantified body, which cannot call the getters: AccessManager's
+// ADMIN_ROLE and VifiGovernance's four constants.
+definition ADMIN_ROLE_ID_GV() returns uint64 = 0;
+definition CURATOR_ROLE_ID_GV() returns uint64 = 1;
+definition ALLOCATOR_ROLE_ID_GV() returns uint64 = 2;
+definition GUARDIAN_ROLE_ID_GV() returns uint64 = 3;
+definition OWNER_ROLE_ID_GV() returns uint64 = 4;
+
+// The five roles a deployment appoints, by their ids.
+definition DEPLOYED_ROLE_ID_GV(uint64 role) returns bool =
+    role == ADMIN_ROLE_ID_GV() || role == OWNER_ROLE_ID_GV() || role == CURATOR_ROLE_ID_GV()
+    || role == ALLOCATOR_ROLE_ID_GV() || role == GUARDIAN_ROLE_ID_GV();
+
+// AccessManager's minSetback, five days: VifiGovernance does not override it.
+definition MIN_SETBACK_GV() returns mathint = 5 * 24 * 3600;
+
+// The value a packed Time.Delay answers at a time point, as its get: the new value once its effect is due, else
+// the old one. The packing: effect << 64 | valueBefore << 32 | valueAfter.
+definition DELAY_AT_GV(uint112 packed, mathint timepoint) returns mathint =
+    to_mathint(packed) / 2 ^ 64 <= timepoint ? to_mathint(packed) % 2 ^ 32 : (to_mathint(packed) / 2 ^ 32) % 2 ^ 32;
+
+// SAFE: the mirror of each member's packed execution delay and each role's packed grant delay, as the manager stores
+// them, zero before the constructor.
+persistent ghost mapping(uint64 => mapping(address => uint112)) ghostGvMemberDelay {
+    init_state axiom forall uint64 role. forall address account. ghostGvMemberDelay[role][account] == 0;
+}
+persistent ghost mapping(uint64 => uint112) ghostGvGrantDelay {
+    init_state axiom forall uint64 role. ghostGvGrantDelay[role] == 0;
+}
+
+hook Sload Time.Delay delay _roles[KEY uint64 role].members[KEY address account].delay {
+    require(ghostGvMemberDelay[role][account] == delay, "SAFE: binds a member's delay read to its mirror");
+}
+
+hook Sstore _roles[KEY uint64 role].members[KEY address account].delay Time.Delay newDelay {
+    ghostGvMemberDelay[role][account] = newDelay;
+}
+
+hook Sload Time.Delay delay _roles[KEY uint64 role].grantDelay {
+    require(ghostGvGrantDelay[role] == delay, "SAFE: binds a role's grant delay read to its mirror");
+}
+
+hook Sstore _roles[KEY uint64 role].grantDelay Time.Delay newDelay {
+    ghostGvGrantDelay[role] = newDelay;
+}
+
+// SAFE: the mirror of the deployment's inputs the harness records: the Curator's appointee, its execution delay,
+// the grant delay and the deployment's time.
+persistent ghost address ghostGvDeployedCurator;
+persistent ghost uint32 ghostGvDeployedCuratorDelay;
+persistent ghost uint32 ghostGvDeployedGrantDelay;
+persistent ghost uint256 ghostGvDeployedAt;
+
+hook Sload address curator currentContract.deployedAppointment.curator {
+    require(ghostGvDeployedCurator == curator, "SAFE: binds the recorded Curator's read to its mirror");
+}
+
+hook Sstore currentContract.deployedAppointment.curator address newCurator {
+    ghostGvDeployedCurator = newCurator;
+}
+
+hook Sload uint32 delay currentContract.deployedDelays.curator {
+    require(ghostGvDeployedCuratorDelay == delay, "SAFE: binds the recorded Curator delay's read to its mirror");
+}
+
+hook Sstore currentContract.deployedDelays.curator uint32 newDelay {
+    ghostGvDeployedCuratorDelay = newDelay;
+}
+
+hook Sload uint32 delay currentContract.deployedDelays.grant {
+    require(ghostGvDeployedGrantDelay == delay, "SAFE: binds the recorded grant delay's read to its mirror");
+}
+
+hook Sstore currentContract.deployedDelays.grant uint32 newDelay {
+    ghostGvDeployedGrantDelay = newDelay;
+}
+
+hook Sload uint256 time deployedTime {
+    require(ghostGvDeployedAt == time, "SAFE: binds the recorded deployment time's read to its mirror");
+}
+
+hook Sstore deployedTime uint256 newTime {
+    ghostGvDeployedAt = newTime;
+}
+
 // TRUSTED: a member's delay is one a grant writes: a change still pending is a cut, written at or before the block time
 function requireGvDelayWritten(env e, uint64 role, address account) {
     uint48 since;

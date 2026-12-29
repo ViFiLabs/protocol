@@ -45,3 +45,6 @@ function mvVenueSliceListsTheTwoCapacityVenues() returns bool {
     return _WaterfallMark.venueCount() == 2 && _WaterfallMark.venueAt(0) == _AycVenueCapA
         && _WaterfallMark.venueAt(1) == _AycVenueCapB;
 }
+
+// The idle USDC plus what fund can draw from the two venues, each at most its payable and its value, covers the payout.
+definition MV_IDLE_AND_VENUES_COVER_THE_PAYOUT(mathint cover, mathint amount) returns bool = cover >= amount;

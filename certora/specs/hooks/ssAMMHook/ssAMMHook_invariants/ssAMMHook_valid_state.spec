@@ -1,9 +1,9 @@
-// Pool invariants: share sums, locked minimum, reserves, claims, locks, scales, binding, amplification. Own file: the others import it.
+// Pool invariants: sums, reserves, claims, locks, scales, binding, amplification. Own file: the others import it.
 
 import "../setup/ssAMMHook_base.spec";
 import "../setup/ssAMMHook_definitions.spec";
 
-// SS-VS-01: every owner's active shares, the locked minimum included, add up to the pool's active share total.
+// SS-VS-01: every owner's active shares, the locked minimum included, sum to the active share total.
 invariant activeSharesSumToTheTotal(env e)
     ghostSsTotalShares256 == SS_SHARES_SUM()
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
@@ -80,9 +80,10 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     preserved with (env eFunc) { SETUP_SS(e, eFunc); }
 }
 
-// SS-VS-07: the pool's claims at the PoolManager on its first currency cover its reserve of that currency.
+// SS-VS-07: the pool's PoolManager claims on its first currency cover that currency's reserve and escrow.
 invariant currencyZeroReserveIsBackedByTheHooksClaims(env e)
-    SS_CLAIMS_ON(_ssAMMHook.poolManager(), ghostSsPoolKeyCurrencyZero) >= ghostSsReserveZero128
+    SS_CLAIMS_ON(_ssAMMHook.poolManager(), ghostSsPoolKeyCurrencyZero)
+        >= ghostSsReserveZero128 + ghostSsEscrowTotalZero128
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     preserved beforeSwap(address sender, PoolIdLibrary.PoolKey key, Hooks.SwapParams params, bytes hookData)
         with (env eFunc) {
@@ -96,9 +97,10 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     }
 }
 
-// SS-VS-08: the pool's claims at the PoolManager on its second currency cover its reserve of that currency.
+// SS-VS-08: the pool's PoolManager claims on its second currency cover that currency's reserve and escrow.
 invariant currencyOneReserveIsBackedByTheHooksClaims(env e)
-    SS_CLAIMS_ON(_ssAMMHook.poolManager(), ghostSsPoolKeyCurrencyOne) >= ghostSsReserveOne128
+    SS_CLAIMS_ON(_ssAMMHook.poolManager(), ghostSsPoolKeyCurrencyOne)
+        >= ghostSsReserveOne128 + ghostSsEscrowTotalOne128
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     preserved beforeSwap(address sender, PoolIdLibrary.PoolKey key, Hooks.SwapParams params, bytes hookData)
         with (env eFunc) {
@@ -117,7 +119,7 @@ invariant pendingSharesCarryALock(env e)
     forall address o. ghostSsPendingShares256[o] != 0 <=> ghostSsUnlockAt256[o] != 0
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } { preserved with (env eFunc) { SETUP_SS(e, eFunc); } }
 
-// SS-VS-10: once the pool is opened, its first currency's frozen scale is the one that currency's decimals give.
+// SS-VS-10: once the pool is open, its first currency's frozen scale matches that currency's decimals.
 invariant currencyZeroScaleMatchesItsDecimals(env e)
     ghostSsPoolKeyHooks != 0
         => SS_WAD_SCALE_OF(to_mathint(ghostERC20Decimals8[ghostSsPoolKeyCurrencyZero]), ghostSsWadScaleZero64)
@@ -129,7 +131,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     preserved with (env eFunc) { SETUP_SS(e, eFunc); }
 }
 
-// SS-VS-11: once the pool is open, its second currency's frozen scale is the one that currency's decimals give.
+// SS-VS-11: once the pool is open, its second currency's frozen scale matches that currency's decimals.
 invariant currencyOneScaleMatchesItsDecimals(env e)
     ghostSsPoolKeyHooks != 0
         => SS_WAD_SCALE_OF(to_mathint(ghostERC20Decimals8[ghostSsPoolKeyCurrencyOne]), ghostSsWadScaleOne64)
@@ -165,4 +167,14 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } { preserved with (env eFunc) { SETUP_
 // SS-VS-16: a pool with active shares holds some of its second currency.
 invariant poolWithSharesHoldsSomeCurrencyOne(env e)
     ghostSsTotalShares256 != 0 => ghostSsReserveOne128 != 0
+filtered { f -> !EXCLUDED_FUNCTION_SS(f) } { preserved with (env eFunc) { SETUP_SS(e, eFunc); } }
+
+// SS-VS-25: every owner's escrow of the first currency adds up to the pool's escrow total.
+invariant currencyZeroEscrowSumsToTheTotal(env e)
+    ghostSsEscrowTotalZero128 == SS_ESCROW_ZERO_SUM()
+filtered { f -> !EXCLUDED_FUNCTION_SS(f) } { preserved with (env eFunc) { SETUP_SS(e, eFunc); } }
+
+// SS-VS-26: every owner's escrow of the second currency adds up to the pool's escrow total.
+invariant currencyOneEscrowSumsToTheTotal(env e)
+    ghostSsEscrowTotalOne128 == SS_ESCROW_ONE_SUM()
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } { preserved with (env eFunc) { SETUP_SS(e, eFunc); } }

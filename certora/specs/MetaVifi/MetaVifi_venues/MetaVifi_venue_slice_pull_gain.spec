@@ -1,4 +1,4 @@
-// Whether a payout books all an open venue pays, the part above the value it consumed too. Own file: by topic only.
+// What a payout books of an open venue's pay, the part above the value it consumed too. Own file: by topic only.
 
 import "../../shared/env.spec";
 import "../../shared/math.spec";
@@ -12,39 +12,13 @@ methods {
     function _AycFriction.withdrawFrictionMax() external returns (uint256) envfree;
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-202: a payout books every unit an open venue pays, as the fall of its watermark or as pending gain.
-// NOTE: The venue pays what it is asked and reports consumed the fall of its own value, which may be less.
-rule utMvAPayoutBooksAllAnOpenVenuePays(env e, uint256 amount) {
-    setupMvVenueSlice(e);
-    require(mvVenueSliceListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
-    require(_WaterfallMark.exposureCapOf(e, _AycVenueA) != 0, "SCOPE: venue A open, its exposure cap above zero");
-    uint256 stateA = _AycVenueA.stateCount();
-    mathint valueBefore = _AycVenueA.valuationAt(stateA);
-    mathint valueAfter = _AycVenueA.valuationAt(mvVenueNextState(stateA));
-    mathint delivered = _AycVenueA.deliveredAt(stateA);
-    mathint consumed = _AycVenueA.consumedAt(stateA);
-    mathint watermark = _WaterfallMark.watermarkOf(_AycVenueA);
-    mathint pending = _WaterfallMark.pendingGainOf(e);
-    uint256 callsBefore = _AycVenueA.withdrawCalls();
-    uint256 bCallsBefore = _AycVenueB.withdrawCalls();
-
-    _WaterfallMark.fund(e, amount);
-
-    mathint asked = _AycVenueA.lastAsked();
-    bool onePullOfA = _AycVenueA.withdrawCalls() == callsBefore + 1 && _AycVenueB.withdrawCalls() == bCallsBefore;
-    bool paysTheAsk = delivered == asked && consumed <= asked && consumed == valueBefore - valueAfter;
-    assert(onePullOfA && paysTheAsk
-        => watermark - _WaterfallMark.watermarkOf(_AycVenueA) + _WaterfallMark.pendingGainOf(e) - pending >= asked,
-        "every unit an open venue pays is booked as its watermark's fall or as pending gain");
-}
-
-// MV-UT-202a: a payout from one open venue alone books its pay less friction as watermark fall or pending gain.
+// MV-HL-284a: a payout books an open venue's pay, less friction, as watermark fall or pending gain.
 // NOTE: The friction is the code's AYC_WITHDRAW_FRICTION_MAX, one rounding unit plus one raw unit: AycLib._settlePull
 // books a pull's excess over the value it consumed only when the excess is above that bound, so an excess up to it is
 // booked nowhere.
-rule utMvAPayoutBooksAllAnOpenVenuePaysButTheFriction(env e, uint256 amount) {
+rule hlMvAPayoutBooksAllAnOpenVenuePaysButTheFriction(env e, uint256 amount) {
     setupMvVenueSlice(e);
     require(mvVenueSliceListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
     require(_WaterfallMark.exposureCapOf(e, _AycVenueA) != 0, "SCOPE: venue A open, its exposure cap above zero");
@@ -72,7 +46,7 @@ rule utMvAPayoutBooksAllAnOpenVenuePaysButTheFriction(env e, uint256 amount) {
 
 // --- reachability ---
 
-// MV-RC-234: a pull that empties an open venue books what it paid and none of the yield left in it.
+// MV-RC-234: a pull emptying an open venue can book only its pay, not leftover yield.
 // NOTE: The USDC the stand-in keeps once its value reads zero is the yield its vault recognised inside the withdrawal;
 // AycLib._settlePull books a pull that empties the venue only up to the amount paid.
 rule rcMvAPullThatEmptiesAVenueBooksNoneOfTheYieldLeftInIt(env e, uint256 amount) {
@@ -100,7 +74,7 @@ rule rcMvAPullThatEmptiesAVenueBooksNoneOfTheYieldLeftInIt(env e, uint256 amount
         "the books take exactly the paid amount while the emptied venue still holds USDC");
 }
 
-// MV-RC-234a: a payout can empty an open venue with one pull that pays the venue's whole value.
+// MV-RC-234a: one pull can pay out an open venue's whole value and empty it.
 // NOTE: The reach above without its booking, so that an UNSAT there reads the booking, not a pull that never runs.
 rule rcMvAPayoutCanEmptyAnOpenVenueWithOnePull(env e, uint256 amount) {
     setupMvVenueSlice(e);

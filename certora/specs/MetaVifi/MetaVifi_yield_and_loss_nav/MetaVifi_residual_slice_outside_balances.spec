@@ -13,11 +13,12 @@ methods {
     function _Residual.impairmentResidual(uint256, uint256) external returns (uint256, uint256);
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-129: the backing comparison reads no balance held outside the core, the ssAMM's rwaFiat among them.
+// MV-HL-244: the backing comparison reads no balance held outside the core, the ssAMM's rwaFiat among them.
 // NOTE: The rule writes the slice's balance map once, between its two reads.
-rule utMvTheBackingComparisonReadsNoBalanceOutsideTheCore(env e, uint256 aU, uint256 tU) {
+// UNSAFE: a balance read inside a venue's answer would not show
+rule hlMvTheBackingComparisonReadsNoBalanceOutsideTheCore(env e, uint256 aU, uint256 tU) {
     uint256 residualBefore;
     uint256 claimBefore;
     residualBefore, claimBefore = _Residual.impairmentResidual(e, aU, tU);

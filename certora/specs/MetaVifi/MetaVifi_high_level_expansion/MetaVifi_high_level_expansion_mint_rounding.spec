@@ -6,8 +6,9 @@ import "../setup/core/MetaVifi_baseline_cuts.spec";
 import "../setup/core/MetaVifi_high_level_definitions.spec";
 import "../setup/currency/MetaVifi_high_level_expansion_over_steps_cuts.spec";
 
-// MV-UT-79: an expansion with the desk off mints at most its net dollars' worth of fiat at the oracle rate.
-rule utMvAnExpansionWithTheDeskOffMintsItsFiatRoundedDown(env e, bytes32 id, int256 amount, address recipient,
+// MV-HL-209: with the desk off, an expansion mints at most its net dollars' worth of fiat.
+// UNSAFE: its example is one borrowed 1,000 USDC purchase, read, not run; we lose other purchases
+rule hlMvAnExpansionWithTheDeskOffMintsItsFiatRoundedDown(env e, bytes32 id, int256 amount, address recipient,
     bytes data)
 {
     setupMetaVifiValidState(e);

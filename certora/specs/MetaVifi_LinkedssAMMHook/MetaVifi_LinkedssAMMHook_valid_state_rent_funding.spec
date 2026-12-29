@@ -5,7 +5,7 @@ import "setup/MetaVifi_LinkedssAMMHook_properties_definitions.spec";
 import "setup/MetaVifi_LinkedssAMMHook_variable_transitions_definitions.spec";
 import "setup/MetaVifi_LinkedssAMMHook_valid_state_rent_funding_definitions.spec";
 
-// MS-VS-10: the rent live Guarantors can claim never exceeds the Beta book by more than one unit per call made.
+// MS-VS-10: claimable rent exceeds the Beta book by at most one unit per call, absent losses.
 // NOTE: One wei per call is a debt re-base's rounding; the contraction door and the desk's forward fill are unchecked.
 invariant rentClaimsStayWithinTheBetaBookAndTheDoorDrift(env e)
     MS_RENT_POTENTIAL() - MS_RENT_BOOK_SCALED() <= WAD_SS_CVL() * ghostMsRentDoorCalls
@@ -25,25 +25,25 @@ filtered { f -> !EXCLUDED_FUNCTION_MS(f) } {
     {
         SETUP_MS(e, eFunc);
         requireMetaVifiLinkedssAMMHookInvariants(e);
-        requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e, owner);
+        requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e);
         ghostMsRentDoorCalls = ghostMsRentDoorCalls + 1;
     }
     preserved requestRemoveLiquidity(bytes32 id, address owner, uint256 sharesOut) with (env eFunc) {
         SETUP_MS(e, eFunc);
         requireMetaVifiLinkedssAMMHookInvariants(e);
-        requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e, owner);
+        requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e);
         ghostMsRentDoorCalls = ghostMsRentDoorCalls + 1;
     }
     preserved claimBook(bytes32 id, address owner) with (env eFunc) {
         SETUP_MS(e, eFunc);
         requireMetaVifiLinkedssAMMHookInvariants(e);
-        requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e, owner);
+        requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e);
         ghostMsRentDoorCalls = ghostMsRentDoorCalls + 1;
     }
     preserved claimRent(bytes32 id, address holder) with (env eFunc) {
         SETUP_MS(e, eFunc);
         requireMetaVifiLinkedssAMMHookInvariants(e);
-        requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e, holder);
+        requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e);
         ghostMsRentDoorCalls = ghostMsRentDoorCalls + 1;
     }
 }

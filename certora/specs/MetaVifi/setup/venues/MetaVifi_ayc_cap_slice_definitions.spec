@@ -1,7 +1,5 @@
 // The contract alias, methods entries and helper functions of the MetaVifi AYC cap slice spec, which imports this file.
 
-import "MetaVifi_ayc_fund_dispatch.spec";
-
 // Own scene over the real AycLib.stepAdapterCap and AycLib.readState, two venue stand-ins reached by dispatch; no core.
 // UNSAFE: optimistic loop_iter 3 drops a registry past three venues.
 // UNSAFE: a venue that answers fewer than 32 bytes is out of scene.

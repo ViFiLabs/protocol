@@ -3,6 +3,7 @@
 import "../MetaVifi_state/MetaVifi_valid_state.spec";
 import "../setup/core/MetaVifi_solo.spec";
 import "../setup/core/MetaVifi_cw3.spec";
+// TRUSTED: conf cuts setFactory, setKeeper, setVault from every property
 import "../setup/core/MetaVifi_baseline_cuts.spec";
 
 // The functions the parked redemption tokens may fall at in this scene: both swaps and both depth functions; the loss
@@ -13,7 +14,8 @@ definition PARKED_REDEMPTION_DOOR_MV(method f) returns bool =
     || f.selector == sig:addDepth(bytes32, uint256).selector
     || f.selector == sig:removeDepth(bytes32, uint256).selector;
 
-// MV-HL-37: only swaps, depth moves, loss realization and termination lower the parked redemption tokens.
+// MV-HL-37: apart from swaps, depth moves and registration, no function checked here lowers the parked RT.
+// UNSAFE: registration, markYield, writeDown, realizeForLoss and both terminations are not checked; we lose those calls
 rule hlMvParkedRedemptionFallsOnlyAtSwapsDepthMovesRealizationAndTermination(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) && !PARKED_REDEMPTION_DOOR_MV(f) } {
     SETUP_MV(e, e);

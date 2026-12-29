@@ -86,7 +86,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
         "a live move window is never advanced");
 }
 
-// OG-VT-09: when a call moves a currency's move window, the new window ends past the current block.
+// OG-VT-09: when a call moves a currency's window, the new window ends after the current block.
 rule vtOgAdvancedWindowEndsAfterNow(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -228,7 +228,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
         "a proof request is bound only through bindProofRequest");
 }
 
-// OG-VT-18: one call to the gate binds or replaces at most one proof request, for one currency at one OracleZk.
+// OG-VT-18: one gate call binds or replaces at most one currency's proof request, at one OracleZk.
 rule vtOgACallBindsTheProofRequestOfOneCurrencyAtMost(env e, method f, calldataarg args, address zk1, bytes32 id1,
     address zk2, bytes32 id2)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
@@ -265,7 +265,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
         "the move window advances in whole windows of its length");
 }
 
-// OG-ST-02: a call moving a registered currency's move window ends it at most one old window length after now.
+// OG-ST-02: a registered currency's moved window ends at most one old window length after now.
 rule stOgAdvancedWindowEndsWithinOneWindowOfNow(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     setupOracleGateValidState(e);
@@ -279,38 +279,6 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
 
     assert(windowEndAfter != windowEndBefore => windowEndAfter <= e.block.timestamp + tauMBefore,
         "an advanced window is the one that contains the current block");
-}
-
-// OG-ST-03: an accepted price update stamps the currency's acceptance with the block time.
-rule stOgAcceptanceStampsTheBlockTime(env e, method f, calldataarg args)
-filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
-    setupOracleGateValidState(e);
-
-    mathint publishedBefore = ghostOgAcceptedPublishedAt64;
-
-    f(e, args);
-
-    mathint publishedAfter = ghostOgAcceptedPublishedAt64;
-    mathint acceptedAtAfter = ghostOgAcceptedAt64;
-
-    assert(publishedAfter != publishedBefore => acceptedAtAfter == e.block.timestamp,
-        "an acceptance is stamped with the current block time");
-}
-
-// OG-ST-05: the signed time of an accepted price update is stored with the currency's rate.
-rule stOgAcceptanceRecordsThePrintTime(env e, method f, calldataarg args)
-filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
-    setupOracleGateValidState(e);
-
-    mathint publishedBefore = ghostOgAcceptedPublishedAt64;
-    mathint printPublishedAt = ogPrintPublishedAt();
-
-    f(e, args);
-
-    mathint publishedAfter = ghostOgAcceptedPublishedAt64;
-
-    assert(publishedAfter != publishedBefore => publishedAfter == printPublishedAt,
-        "an acceptance records the signed time of the print it judged");
 }
 
 // OG-ST-06: a registered currency's rate changes only when a new price update is accepted.
@@ -328,42 +296,6 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
 
     assert(rateAfter != rateBefore => publishedAfter != publishedBefore,
         "the accepted rate moves only with a newly accepted print");
-}
-
-// OG-ST-09: if a registered currency's move window advances with no acceptance, its spent moves start at zero.
-rule stOgWindowAdvancedWithoutAnAcceptanceStartsUnspent(env e, method f, calldataarg args)
-filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
-    setupOracleGateValidState(e);
-
-    mathint windowEndBefore = ghostOgWindowEnd64;
-    mathint publishedBefore = ghostOgAcceptedPublishedAt64;
-
-    f(e, args);
-
-    mathint windowEndAfter = ghostOgWindowEnd64;
-    mathint publishedAfter = ghostOgAcceptedPublishedAt64;
-    mathint spentAfter = ghostOgMoveAccumBps64;
-
-    assert(windowEndAfter != windowEndBefore && publishedAfter == publishedBefore => spentAfter == 0,
-        "a window advanced without an acceptance starts with nothing spent");
-}
-
-// OG-ST-10: while a registered currency's move window is live, only an acceptance changes its spent moves.
-rule stOgLiveWindowKeepsItsSpentMovesWithoutAnAcceptance(env e, method f, calldataarg args)
-filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
-    setupOracleGateValidState(e);
-
-    mathint windowEndBefore = ghostOgWindowEnd64;
-    mathint publishedBefore = ghostOgAcceptedPublishedAt64;
-    mathint spentBefore = ghostOgMoveAccumBps64;
-
-    f(e, args);
-
-    mathint publishedAfter = ghostOgAcceptedPublishedAt64;
-    mathint spentAfter = ghostOgMoveAccumBps64;
-
-    assert(e.block.timestamp < windowEndBefore && publishedAfter == publishedBefore => spentAfter == spentBefore,
-        "inside a live window the spent moves change only with an acceptance");
 }
 
 // OG-ST-11: a call moves the row of at most one currency of the gate.
@@ -427,7 +359,7 @@ rule hlOgAcceptedPrintIsNewerThanTheLastAccepted(env e) {
     assert(accepted => printPublishedAt > publishedBefore, "poke accepts only a newer print");
 }
 
-// OG-HL-02: the oracle rejects price updates older than the allowed age.
+// OG-HL-02: ⭐ the oracle rejects price updates older than the allowed age.
 rule hlOgAcceptedPrintWasSignedWithinThePrintAge(env e) {
     setupOracleGateValidState(e);
 
@@ -439,56 +371,6 @@ rule hlOgAcceptedPrintWasSignedWithinThePrintAge(env e) {
 
     assert(accepted => e.block.timestamp - printPublishedAt <= tauOBefore,
         "poke accepts only a print within its maximum age");
-}
-
-// OG-HL-05: the oracle says accepted exactly for the price updates it takes as new.
-rule hlOgPokeReportsAcceptanceExactlyWhenItTakesANewPrint(env e) {
-    setupOracleGateValidState(e);
-
-    mathint publishedBefore = ghostOgAcceptedPublishedAt64;
-
-    bool accepted; uint256 newRate; DataTypes.RejectReason reason;
-    accepted, newRate, reason = _OracleGate.poke(e, ghostOgCurrencyId);
-
-    mathint publishedAfter = ghostOgAcceptedPublishedAt64;
-
-    assert(accepted <=> publishedAfter != publishedBefore, "poke reports an acceptance exactly when it takes a print");
-}
-
-// OG-HL-06: a rejected price update leaves the currency's guard, rate, clocks, window and spend unchanged.
-rule hlOgRejectedPrintChangesNothing(env e) {
-    setupOracleGateValidState(e);
-
-    mathint bandBefore = ghostOgGuardBandBps64;
-    mathint budgetBefore = ghostOgGuardMoveBudgetBps64;
-    mathint tauOBefore = ghostOgGuardTauO64;
-    mathint tauMBefore = ghostOgGuardTauM64;
-    mathint tauStaleBefore = ghostOgGuardTauStale64;
-    mathint rateBefore = ghostOgAcceptedRate128;
-    mathint acceptedAtBefore = ghostOgAcceptedAt64;
-    mathint publishedBefore = ghostOgAcceptedPublishedAt64;
-    mathint windowEndBefore = ghostOgWindowEnd64;
-    mathint spentBefore = ghostOgMoveAccumBps64;
-
-    bool accepted; uint256 newRate; DataTypes.RejectReason reason;
-    accepted, newRate, reason = _OracleGate.poke(e, ghostOgCurrencyId);
-
-    mathint bandAfter = ghostOgGuardBandBps64;
-    mathint budgetAfter = ghostOgGuardMoveBudgetBps64;
-    mathint tauOAfter = ghostOgGuardTauO64;
-    mathint tauMAfter = ghostOgGuardTauM64;
-    mathint tauStaleAfter = ghostOgGuardTauStale64;
-    mathint rateAfter = ghostOgAcceptedRate128;
-    mathint acceptedAtAfter = ghostOgAcceptedAt64;
-    mathint publishedAfter = ghostOgAcceptedPublishedAt64;
-    mathint windowEndAfter = ghostOgWindowEnd64;
-    mathint spentAfter = ghostOgMoveAccumBps64;
-
-    assert(!accepted => (bandAfter == bandBefore && budgetAfter == budgetBefore && tauOAfter == tauOBefore
-        && tauMAfter == tauMBefore && tauStaleAfter == tauStaleBefore && rateAfter == rateBefore
-        && acceptedAtAfter == acceptedAtBefore && publishedAfter == publishedBefore
-        && windowEndAfter == windowEndBefore && spentAfter == spentBefore),
-        "a rejected print holds the last accepted state and the budget");
 }
 
 // OG-HL-07: the oracle reports a zero rate for a price update it rejects.
@@ -686,7 +568,7 @@ rule hlOgBindProofRequestHandsTheRequestToItsOracleZk(env e, bytes32 id,
         "the gate binds the request it is given at its own OracleZk");
 }
 
-// OG-HL-25: right after registration, an earlier update at the genesis rate within the allowed age is accepted.
+// OG-HL-25: right after registration, an earlier genesis-rate update within the allowed age is accepted.
 rule hlOgAPrintSignedBeforeRegistrationIsAcceptedWithinTheAge(env e, bytes32 id, uint256 genesisRate,
     DataTypes.OracleGuardParams limits)
 {
@@ -839,6 +721,24 @@ rule rcOgAPrintPastTheBudgetCanBeAcceptedInALaterWindow(env e1, env e2) {
         "a print past the budget can pass in a later window");
 }
 
+// OG-RC-13: a print refused as out of band can be accepted after the guard is retuned.
+rule rcOgARetuneCanLetAPrintOutsideTheBandIn(env e1, env e2, DataTypes.OracleGuardParams limits) {
+    setupOracleGateValidState(e1);
+    require(e2.block.timestamp >= e1.block.timestamp, "SCOPE: the second poke runs no earlier than the first");
+    mathint printRate = ogPrintRate();
+
+    bool accepted1; uint256 rate1; DataTypes.RejectReason reason1;
+    accepted1, rate1, reason1 = _OracleGate.poke(e1, ghostOgCurrencyId);
+
+    _OracleGate.setGuard(e1, ghostOgCurrencyId, limits);
+
+    bool accepted2; uint256 rate2; DataTypes.RejectReason reason2;
+    accepted2, rate2, reason2 = _OracleGate.poke(e2, ghostOgCurrencyId);
+
+    satisfy(reason1 == DataTypes.RejectReason.DEVIATION && accepted2 && to_mathint(rate2) == printRate,
+        "a widened band can let a refused print in");
+}
+
 // --- reverts ---
 
 // OG-RV-01: registering a currency fails for the zero id.
@@ -870,7 +770,7 @@ rule rvOgRegisterCurrencyRefusesARegisteredCurrency(env e, bytes32 id, uint256 g
     assert(registered => reverted, "registration refuses a currency already registered");
 }
 
-// OG-RV-03: registration refuses a genesis rate at or below the rate floor or at or above the rate ceiling.
+// OG-RV-03: registration refuses a genesis rate that is not strictly between the rate floor and ceiling.
 rule rvOgRegisterCurrencyRefusesABadGenesisRate(env e, bytes32 id, uint256 genesisRate,
     DataTypes.OracleGuardParams limits)
 {
@@ -884,7 +784,7 @@ rule rvOgRegisterCurrencyRefusesABadGenesisRate(env e, bytes32 id, uint256 genes
     assert(badRate => reverted, "registration refuses a genesis rate outside the range");
 }
 
-// OG-RV-04: registration refuses limits out of range, or a staleness age at or below the allowed age.
+// OG-RV-04: registration refuses limits out of range or a staleness age not above the allowed age.
 rule rvOgRegisterCurrencyRefusesLimitsOutsideTheCaps(env e, bytes32 id, uint256 genesisRate,
     DataTypes.OracleGuardParams limits)
 {
@@ -973,22 +873,6 @@ rule rvOgSetGuardRefusesLimitsOutsideTheCaps(env e, DataTypes.OracleGuardParams 
     assert(!withinCaps => reverted, "limits past the caps never land through a guard retune");
 }
 
-// OG-RV-23: with its window length in range, an allowed guard change within the caps goes through.
-rule rvOgSetGuardAdmitsAnAllowedCallerWithinTheCaps(env e, DataTypes.OracleGuardParams limits) {
-    setupOracleGateValidState(e);
-
-    bool allowed = ogGovernanceAllows(e.msg.sender, sig:setGuard(bytes32, DataTypes.OracleGuardParams).selector);
-    bool withinCaps = ogGuardWithinCaps(limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM,
-        limits.tauStale);
-    require(allowed, "SCOPE: a caller the governance allows");
-    require(withinCaps, "SCOPE: limits inside the caps");
-
-    _OracleGate.setGuard@withrevert(e, ghostOgCurrencyId, limits);
-    bool reverted = lastReverted;
-
-    assert(!reverted, "an allowed guard retune within the caps always goes through");
-}
-
 // OG-RV-10: setting the band of an unregistered currency fails.
 rule rvOgSetBandBpsRefusesAnUnregisteredCurrency(env e, bytes32 id, uint64 value) {
     setupOracleGateValidState(e);
@@ -1002,21 +886,6 @@ rule rvOgSetBandBpsRefusesAnUnregisteredCurrency(env e, bytes32 id, uint64 value
     assert(unregistered => reverted, "setBandBps refuses a currency that is not registered");
 }
 
-// OG-RV-11: setting a registered currency's band fails exactly for a refused caller or a band out of range.
-rule rvOgSetBandBpsRevertsIffRefusedOrOutsideTheCaps(env e, uint64 value) {
-    setupOracleGateValidState(e);
-
-    bool allowed = ogGovernanceAllows(e.msg.sender, sig:setBandBps(bytes32, uint64).selector);
-    bool withinCaps = ogGuardWithinCaps(value, ghostOgGuardMoveBudgetBps64, ghostOgGuardTauO64, ghostOgGuardTauM64,
-        ghostOgGuardTauStale64);
-
-    _OracleGate.setBandBps@withrevert(e, ghostOgCurrencyId, value);
-    bool reverted = lastReverted;
-
-    assert(reverted <=> (!allowed || !withinCaps),
-        "setBandBps fails exactly on a refused caller or a band past the caps");
-}
-
 // OG-RV-12: setting the move budget of an unregistered currency fails.
 rule rvOgSetMoveBudgetBpsRefusesAnUnregisteredCurrency(env e, bytes32 id, uint64 value) {
     setupOracleGateValidState(e);
@@ -1028,21 +897,6 @@ rule rvOgSetMoveBudgetBpsRefusesAnUnregisteredCurrency(env e, bytes32 id, uint64
     bool reverted = lastReverted;
 
     assert(unregistered => reverted, "setMoveBudgetBps refuses a currency that is not registered");
-}
-
-// OG-RV-13: setting a registered currency's budget fails exactly for a refused caller or a budget out of range.
-rule rvOgSetMoveBudgetBpsRevertsIffRefusedOrOutsideTheCaps(env e, uint64 value) {
-    setupOracleGateValidState(e);
-
-    bool allowed = ogGovernanceAllows(e.msg.sender, sig:setMoveBudgetBps(bytes32, uint64).selector);
-    bool withinCaps = ogGuardWithinCaps(ghostOgGuardBandBps64, value, ghostOgGuardTauO64, ghostOgGuardTauM64,
-        ghostOgGuardTauStale64);
-
-    _OracleGate.setMoveBudgetBps@withrevert(e, ghostOgCurrencyId, value);
-    bool reverted = lastReverted;
-
-    assert(reverted <=> (!allowed || !withinCaps),
-        "setMoveBudgetBps fails exactly on a refused caller or a budget past the caps");
 }
 
 // OG-RV-14: setting the allowed age of an unregistered currency fails.
@@ -1070,7 +924,7 @@ rule rvOgSetTauORefusesACallerTheGovernanceDoesNotAllow(env e, uint64 value) {
     assert(!allowed => reverted, "a caller the governance refuses cannot change the print age");
 }
 
-// OG-RV-25: for a permitted caller, an allowed age below the staleness age fails exactly when out of range.
+// OG-RV-25: given permission, an allowed age below the staleness age is set exactly when in range.
 rule rvOgSetTauOBelowTheStalenessAgeRefusesIffOutOfRangeForAnAllowedCaller(env e, uint64 value) {
     setupOracleGateValidState(e);
 
@@ -1178,7 +1032,7 @@ rule rvOgSetTauStaleRefusesACallerTheGovernanceDoesNotAllow(env e, uint64 value)
     assert(!allowed => reverted, "a caller the governance refuses cannot change the staleness age");
 }
 
-// OG-RV-31: for a permitted caller, a staleness age above the allowed age fails exactly when out of range.
+// OG-RV-31: given permission, a staleness age above the allowed age is set exactly when in range.
 rule rvOgSetTauStaleAboveThePrintAgeRefusesIffOutOfRangeForAnAllowedCaller(env e, uint64 value) {
     setupOracleGateValidState(e);
 
@@ -1293,3 +1147,5 @@ rule hlOgAnUnregisteredCurrencyReadsAsStale(env e) {
 
     assert(unregistered => stale, "a currency the gate never registered reads as stale");
 }
+
+// NOTE: eight rules here run in properties_pending_order.conf alone: this setup admits starts the gate never reaches.

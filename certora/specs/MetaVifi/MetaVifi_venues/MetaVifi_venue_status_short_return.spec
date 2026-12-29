@@ -3,6 +3,7 @@
 import "../../shared/env.spec";
 import "../../shared/math.spec";
 import "../../ayc/BaseAYCAdapter/setup/BaseAYCAdapter_cvl.spec";
+import "../setup/venues/MetaVifi_ayc_fund_dispatch.spec";
 import "../setup/venues/MetaVifi_venue_status_definitions.spec";
 
 using AycVenueShortReturn as _AycVenueShort;
@@ -30,6 +31,7 @@ function mvShortReturnSmall() returns bool {
 
 // MV-RV-151: a venue whose value read returns under 32 bytes never makes status revert.
 // NOTE: One listed stand-in and one short-return venue, every amount under 2^128.
+// UNSAFE: only amounts under 2^128 are checked
 rule rvMvAShortValueReturnNeverRevertsStatus(env e) {
     setupMvVenueStatus(e);
     bool listed = mvShortReturnListed();
@@ -42,15 +44,18 @@ rule rvMvAShortValueReturnNeverRevertsStatus(env e) {
         "a short answer from a venue never reverts the status call");
 }
 
-// MV-RC-82: a venue whose value read returns under 32 bytes can make status revert.
-rule rcMvAShortValueReturnCanRevertStatus(env e) {
+// MV-RC-82a: the status call can complete and count a venue with a short answer as silent.
+rule rcMvAStatusCallCompletesOnAShortValueReturn(env e) {
     setupMvVenueStatus(e);
     bool listed = mvShortReturnListed();
     bool small = mvShortReturnSmall();
+    bool holds = ghostMvShortReturnMarked256[_AycVenueShort] > 0;
 
-    _AycStatus.status@withrevert(e);
-    bool reverted = lastReverted;
+    uint256 total;
+    address[] unreadable;
+    uint256 frozenHeld;
+    total, unreadable, frozenHeld = _AycStatus.status(e);
 
-    satisfy(listed && small && e.msg.value == 0 && reverted,
-        "the status call can revert on a short answer from a venue");
+    satisfy(listed && small && holds && unreadable.length == 1 && unreadable[0] == _AycVenueShort,
+        "the status call completes and names the venue with the short answer unreadable");
 }

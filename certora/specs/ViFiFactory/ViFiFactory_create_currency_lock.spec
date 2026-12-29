@@ -43,7 +43,7 @@ rule rvVfCreateCurrencyRefusesALockAboveNinetyDays(env e, ViFiFactory.CurrencyPa
     assert(tooLong => reverted, "createCurrency refuses a lock above 90 days");
 }
 
-// VF-RV-03: createCurrency's checks, replayed, stop a lock above 90 days before the amplification is read.
+// VF-RV-03: a copy of the factory's checks stops locks above 90 days before reading the amplification.
 // NOTE: Read on the replayed checks, which a bridge holds to the external function's lines: under via-IR only the
 // replay's own amplification read resolves.
 rule rvVfTheReplayedChecksStopALockAboveNinetyDaysBeforeTheAmplificationRead(env e, ViFiFactory.CurrencyParams p) {
@@ -59,7 +59,7 @@ rule rvVfTheReplayedChecksStopALockAboveNinetyDaysBeforeTheAmplificationRead(env
 
 // --- reachability ---
 
-// VF-RC-04: createCurrency's replayed checks let a 90-day commitment lock past the lock check.
+// VF-RC-04: a copy of the factory's checks lets a 90-day commitment lock past the lock check.
 rule rcVfCreateCurrencyPassesALockOfNinetyDays(env e, ViFiFactory.CurrencyParams p) {
     requireAOneWordCurrencyName(p);
     mathint readsBefore = ghostVfAmplificationReads;

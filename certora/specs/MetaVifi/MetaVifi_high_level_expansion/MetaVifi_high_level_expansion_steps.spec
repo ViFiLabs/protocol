@@ -5,7 +5,7 @@ import "../setup/core/MetaVifi_solo.spec";
 import "../setup/core/MetaVifi_baseline_cuts.spec";
 import "../setup/core/MetaVifi_high_level_definitions.spec";
 
-// MV-HL-02a: with the books' rate at or below the oracle's, the funding rate quoted at it never exceeds one.
+// MV-HL-02a: at or below the oracle rate, the funding rate is at most one.
 rule hlMvTheFundingRateAtOrBelowOracleRateIsAtMostOne(env e, bytes32 id, uint256 rate) {
     require(id == ghostMvCurrencyIdOne, "SCOPE: the scene's currency, whose supplies the rule reads");
     bool atOrBelowOracleRate = ghostERC20TotalSupply256[ghostMvOneCurrencyFt] * WAD_MV_CVL()
@@ -16,7 +16,7 @@ rule hlMvTheFundingRateAtOrBelowOracleRateIsAtMostOne(env e, bytes32 id, uint256
     assert(atOrBelowOracleRate => to_mathint(lam) <= WAD_MV_CVL(), "at pR at most oR the funding rate is at most one");
 }
 
-// MV-HL-02b: at a funding rate of one or less, an expansion's funded RT never exceeds the dollars paid in.
+// MV-HL-02b: a funding rate of one or less gives at most one RT per net dollar.
 rule hlMvTheFundedRedemptionAtMostOneFundsNoSubsidy(env e, bytes32 id, uint256 deltaU, uint256 lam) {
     require(id == ghostMvCurrencyIdOne, "SCOPE: the scene's currency");
 

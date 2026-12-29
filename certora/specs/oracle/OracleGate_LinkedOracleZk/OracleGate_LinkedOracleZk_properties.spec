@@ -29,7 +29,7 @@ filtered { f -> f.contract == _OracleZk && !EXCLUDED_FUNCTION_GZ(f) } {
 
 // --- high_level ---
 
-// GZ-HL-01: a publication goes through only for a currency the gate registered, or the gate rolls it back.
+// GZ-HL-01: a publication stands only for a currency the gate registered.
 rule hlGzAPublicationStandsOnlyForACurrencyTheGateRegistered(env e, bytes proof) {
     setupOracleGateLinkedOracleZkCore(e);
     setupOracleZk(e);
@@ -57,7 +57,7 @@ rule rcGzPokeCanAcceptThePrintOracleZkHolds(env e) {
     satisfy(newRate == printRate && printRate != 0, "the gate can accept the print OracleZk holds");
 }
 
-// GZ-RC-02: the governance can register a new currency and bind it through the gate to a new OracleZk verifier.
+// GZ-RC-02: governance can register a new currency and bind it to a new OracleZk verifier.
 rule rcGzANewCurrencyCanBeRegisteredAndBoundInOracleZk(env e, bytes32 id, uint256 genesisRate,
     DataTypes.OracleGuardParams limits, DataTypes.RateProofRequestParams request)
 {

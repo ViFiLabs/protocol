@@ -346,7 +346,8 @@ library AycLib {
         uint256 principal = BaseAYCAdapter(venue).principal{gas: registry.params[venue].readGas}();
         uint256 watermark = marked[venue];
         // A basis blocks the delisting unless the venue is closed and reads zero. Then at most the rounding reserve
-        // of unbooked loss may remain, which the reserve already covers, and the row retires with the basis.
+        // of unbooked loss may remain, and the row retires with the basis. Each retirement is checked against the
+        // whole reserve, which it does not lower, so a mark before the delisting books the loss first.
         bool retiring = principal != 0;
         require(
             live == 0 && (retiring ? registry.closed[venue] && watermark <= registry.roundingReserve : watermark == 0),

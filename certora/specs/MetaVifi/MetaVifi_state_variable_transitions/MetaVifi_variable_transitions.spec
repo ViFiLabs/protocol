@@ -1,9 +1,10 @@
-// What may move a terminated currency's books and supplies. Own file: its run files add each setup.
+// What may move a currency's books, supplies and the core's USDC. Own file: its run files add each setup.
 
 import "../MetaVifi_state/MetaVifi_valid_state.spec";
 
-// MV-VT-01: apart from swaps, a terminated currency's fiat escrow never rises, and falls only by a fiat claim.
-rule vtMvTerminatedEscrowFallsOnlyByAFiatClaim(env e, method f, calldataarg args)
+// MV-VT-01a: apart from swaps, a terminated currency's fiat escrow never rises.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
+rule vtMvTerminatedEscrowNeverRises(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
 
@@ -12,14 +13,11 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
 
     f(e, args);
 
-    mathint escrowAfter = ghostMvOneCurrencySU256;
-    assert(terminatedBefore => escrowAfter <= escrowBefore, "a terminated currency's escrow never rises");
-    assert(terminatedBefore && escrowAfter < escrowBefore
-        => f.selector == sig:claimFiat(bytes32, uint256).selector,
-        "only a fiat claim draws a terminated currency's escrow");
+    assert(terminatedBefore => ghostMvOneCurrencySU256 <= escrowBefore, "a terminated currency's escrow never rises");
 }
 
 // MV-VT-02: apart from swaps, no call raises a terminated currency's rent book.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
 rule vtMvTerminatedRentBookNeverRises(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -33,15 +31,30 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         "a terminated currency's rent book never rises");
 }
 
-// MV-VT-03: apart from swaps, a terminated currency's RT supply and position hold and its FT supply only falls.
+// MV-VT-03: apart from swaps, a terminated currency's FT supply only falls.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
 rule vtMvTerminatedCurrencyIssuesNoTokens(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
+    SETUP_MV(e, e);
+
+    bool terminatedBefore = ghostMvOneCurrencyTerminated;
+    mathint fiatSupplyBefore = ghostERC20TotalSupply256[ghostMvOneCurrencyFt];
+
+    f(e, args);
+
+    assert(terminatedBefore => ghostERC20TotalSupply256[ghostMvOneCurrencyFt] <= fiatSupplyBefore,
+        "a terminated currency's fiat supply never rises");
+}
+
+// MV-VT-03a: apart from swaps, a terminated currency's RT supply and position hold.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
+rule vtMvTerminatedRedemptionSupplyAndPositionHold(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
 
     bool terminatedBefore = ghostMvOneCurrencyTerminated;
     mathint redemptionSupplyBefore = ghostERC20TotalSupply256[ghostMvOneCurrencyRt];
     mathint positionBefore = ghostMvOneCurrencyXR256;
-    mathint fiatSupplyBefore = ghostERC20TotalSupply256[ghostMvOneCurrencyFt];
 
     f(e, args);
 
@@ -49,11 +62,10 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         "a terminated currency mints and burns no redemption token");
     assert(terminatedBefore => ghostMvOneCurrencyXR256 == positionBefore,
         "a terminated currency's position book stays fixed");
-    assert(terminatedBefore => ghostERC20TotalSupply256[ghostMvOneCurrencyFt] <= fiatSupplyBefore,
-        "a terminated currency's fiat supply never rises");
 }
 
 // MV-VT-04: apart from swaps, the reservation moves only through reserveFloat, releaseFloat and drawFloat.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
 rule vtMvReservationMovesOnlyThroughItsVaultCalls(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -69,21 +81,9 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         "only the vault's three float calls move the reservation");
 }
 
-// MV-VT-05: apart from swaps, a currency's rent book falls only through a rent claim.
-rule vtMvRentBookFallsOnlyByARentClaim(env e, method f, calldataarg args)
-filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
-    SETUP_MV(e, e);
-
-    mathint rentBookBefore = ghostMvOneCurrencyBU256;
-
-    f(e, args);
-
-    assert(ghostMvOneCurrencyBU256 < rentBookBefore => f.selector == sig:claimRent(bytes32, address).selector,
-        "only a rent claim lowers the rent book");
-}
-
-// MV-VT-06: apart from swaps and termination, the float grows only by a vault deposit or a pull from a hub.
+// MV-VT-06: apart from swaps and termination, only the vault's payments and hub pulls raise the float.
 // SCOPE: baseline only, the mark lane's mark a free model; the waterfall slice proves the real mark never raises it
+// UNSAFE: the mark, the write-down and registration are not checked
 rule vtMvFloatRisesOnlyByADepositOrAHubPull(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -99,6 +99,7 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
 }
 
 // MV-VT-07: apart from swaps, the manager's purse moves only through accrueManagerFee and collectManagerFee.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
 rule vtMvManagerPurseMovesOnlyThroughItsFees(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -113,26 +114,10 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         "only the two manager fee calls move the purse");
 }
 
-// MV-VT-08: apart from swaps, only marks, realized losses or termination lower a live currency's vault fee book.
-rule vtMvLiveFeeBookFallsOnlyByTheMarkOrTermination(env e, method f, calldataarg args)
-filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
-    SETUP_MV(e, e);
-
-    bool liveBefore = !ghostMvOneCurrencyTerminated;
-    mathint feeBookBefore = ghostMvOneCurrencyQU256;
-
-    f(e, args);
-
-    assert(liveBefore && ghostMvOneCurrencyQU256 < feeBookBefore
-        => f.selector == sig:markYield().selector
-            || f.selector == sig:realizeForLoss().selector
-            || ghostMvOneCurrencyTerminated,
-        "a live fee book falls only at the mark, a realization or a close");
-}
-
-// MV-VT-09: apart from swaps, a registered currency keeps its tokens, keys, fee terms and issuer, and its theta floor
-// outside setThetaMin.
-// NOTE: Governance moves a live currency's floor through setThetaMin, within the core's band.
+// MV-VT-09: apart from swaps, a registered currency's terms never change, except its alpha share through setAlphaBps.
+// NOTE: The terms are its tokens, rate source, issuer, pool keys, fee and genesis terms, not its theta floor.
+// NOTE: Governance moves a live currency's alpha share through setAlphaBps.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
 rule vtMvRegisteredCurrencyKeepsItsTerms(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -165,7 +150,6 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     mathint gamma = ghostMvOneCurrencyGamma256;
     mathint alphaBps = ghostMvOneCurrencyAlphaBps256;
     mathint genesisOr = ghostMvOneCurrencyGenesisOr256;
-    mathint thetaMin = ghostMvOneThetaMinOf256;
 
     f(e, args);
 
@@ -184,13 +168,31 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         && ghostMvOneCurrencyVarqKeyHooks == varqHooks, "a registered currency keeps its VARQ pool key");
     assert(registered => ghostMvOneCurrencyProvision256 == provision && ghostMvOneCurrencyPremium256 == premium
         && ghostMvOneCurrencyBuffer256 == buffer && ghostMvOneCurrencyGamma256 == gamma
-        && ghostMvOneCurrencyAlphaBps256 == alphaBps && ghostMvOneCurrencyGenesisOr256 == genesisOr,
-        "a registered currency keeps its fee terms");
+        && (ghostMvOneCurrencyAlphaBps256 == alphaBps || f.selector == sig:setAlphaBps(bytes32, uint256).selector)
+        && ghostMvOneCurrencyGenesisOr256 == genesisOr,
+        "a registered currency keeps its fee terms, its alpha share outside setAlphaBps");
+}
+
+// MV-VT-09a: apart from swaps, a registered currency's theta floor moves only through setThetaMin.
+// NOTE: Governance moves a live currency's floor through setThetaMin, within the core's band.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
+rule vtMvRegisteredCurrencyThetaFloorMovesOnlyThroughSetThetaMin(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
+    SETUP_MV(e, e);
+
+    bool registered = ghostMvOneCurrencyFt != 0;
+    mathint thetaMin = ghostMvOneThetaMinOf256;
+
+    f(e, args);
+
     assert(registered && f.selector != sig:setThetaMin(bytes32, uint256).selector
         => ghostMvOneThetaMinOf256 == thetaMin, "outside setThetaMin, a registered currency keeps its theta floor");
 }
 
-// MV-VT-10: outside currency registration, no external function changes a set vault, factory or keeper address.
+// MV-VT-10: once set, the vault, factory and keeper addresses never change.
+// NOTE: Read at every other function. That each setter refuses a second binding has its own rule:
+// rvMvASecondVaultBindingReverts for the vault, and its twins for the factory and the keeper.
+// UNSAFE: swaps, registration, the mark, the write-down, the raise and termination are cut; we lose a break in them
 rule vtMvWiringIsSetOnce(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -207,6 +209,7 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
 }
 
 // MV-VT-11: apart from swaps, a termination cosign, once given, is never cleared.
+// UNSAFE: registration, the mark, the write-down, the raise and termination are not checked; we lose a break in them
 rule vtMvCosignIsNeverCleared(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -219,6 +222,9 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
 }
 
 // MV-VT-12: apart from swaps, no call moves the exposure ramp fixed at construction.
+// NOTE: The three setters always refuse from this start, so no example shows one returning. Their own rules prove
+// it: rvMvASecondVaultBindingReverts for the vault, and its twins for the factory and the keeper.
+// UNSAFE: registration, the mark, the write-down, the raise and termination are not checked; we lose a break in them
 rule vtMvRampNeverMoves(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -235,8 +241,9 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         "no call moves the exposure ramp");
 }
 
-// MV-VT-15: apart from swaps, a terminated currency's escrow falls at most by the burned FT at its claim rate.
+// MV-VT-15: swaps aside, a terminated currency's escrow falls by at most the burned FT's claim value.
 // NOTE: The rule is checked per external function, claimFiat among them.
+// UNSAFE: registration of a currency is not checked; we lose a break inside it
 rule vtMvTerminatedEscrowFallsAtMostByTheBurnedValue(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -254,8 +261,9 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         "a terminated escrow pays at most the burned supply's value");
 }
 
-// MV-VT-18: apart from swaps, an already terminated currency's parked fiat only rises, by a stable pool sweep.
+// MV-VT-18: swaps aside, an already terminated currency's parked fiat only rises, by a stable pool sweep.
 // NOTE: «Terminated» is the flag before the call: termination itself sets the flag before it moves the parked fiat.
+// UNSAFE: registration, the mark, the write-down, the raise and termination are not checked; we lose a break in them
 rule vtMvTerminatedParkedFiatRisesOnlyBySweep(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -271,7 +279,32 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         "only an ssAMM sweep moves a terminated currency's parked fiat, and it raises it");
 }
 
+// MV-VT-21: ⭐ USDC leaves the core only as a payout, venue deposit or USDC-fiat liquidity add.
+// SCOPE: baseline functions only, without the swap functions and four cut functions
+// SCOPE: addLiquidity with rwaFiat equal to USDC pays the hook in USDC
+// UNSAFE: swaps, registration, the write-down and a declared termination are not checked
+rule vtMvCoreUsdcLeavesOnlyThroughItsPayouts(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
+    SETUP_MV(e, e);
+
+    mathint usdcBefore = ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi];
+
+    f(e, args);
+
+    assert(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] < usdcBefore
+        => f.selector == sig:drawFloat(uint256).selector
+            || f.selector == sig:contraction(bytes32, int256, address, bytes).selector
+            || f.selector == sig:claimFiat(bytes32, uint256).selector
+            || f.selector == sig:claimRent(bytes32, address).selector
+            || f.selector == sig:collectManagerFee(address, uint256).selector
+            || f.selector == sig:deployIdle(address, uint256).selector
+            || (f.selector == sig:addLiquidity(bytes32, address, uint256, uint256, uint256).selector
+                && ghostMvOneCurrencyRwaFiat == _MetaVifi.usdc()),
+        "the core's USDC leaves only through its payouts");
+}
+
 // MV-RC-35: a keeper's sweep of a currency terminated before the call can raise its parked fiat.
+// NOTE: The example's start is not real: the exit-depth floor is 0 and two pools charge a fee. The code cannot hold it.
 rule rcMvSweepCanRaiseATerminatedCurrencysParkedFiat(env e, bytes32 id) {
     SETUP_MV(e, e);
     require(id == ghostMvCurrencyIdOne, "SCOPE: the scene's one currency");

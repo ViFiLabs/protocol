@@ -1,4 +1,4 @@
-// A raise lowers a watermark only below a trusted loss. Own file: by topic only; it could join raise_slice_capacity_total.
+// A raise lowers a watermark only below a trusted loss. Own file: by topic only; it could join raise_slice_hub_writedown.
 
 import "../../shared/math.spec";
 import "../../shared/tokens/erc20.spec";
@@ -10,13 +10,19 @@ methods {
     function _MetaVifiRaise.admissionParams(address) external returns (DataTypes.AdmissionParams) envfree;
 }
 
-// MV-UT-90: a raise lowers a venue's watermark only below a trusted loss, and never under its live value.
-rule utMvARaiseLowersAWatermarkOnlyToATrustedLiveValue(env e, address venue) {
+// MV-HL-215: a raise lowers a watermark only for a trusted loss, never under the live value.
+// NOTE: As AycLib reads a venue, one with no fresh price but a principal of zero counts as trusted, worth zero.
+rule hlMvARaiseLowersAWatermarkOnlyToATrustedLiveValue(env e, address venue) {
     mathint prior = _MetaVifiRaise.aycMarked(venue);
     DataTypes.AdmissionParams params = _MetaVifiRaise.admissionParams(venue);
     mathint priceTime = ghostWfVenuePriceTime[venue];
-    mathint live = ghostWfVenueValue[venue];
-    bool trusted = priceTime <= e.block.timestamp && e.block.timestamp - priceTime <= params.maxAge;
+    // valuationInUSDC(), priceUpdatedAt(), then principal()
+    bool fresh = ghostWfVenueAnswers[venue][to_bytes4(0xd3f6ed0f)]
+        && ghostWfVenueAnswers[venue][to_bytes4(0xb11c4eec)]
+        && priceTime <= e.block.timestamp && e.block.timestamp - priceTime <= params.maxAge;
+    bool empty = ghostWfVenueAnswers[venue][to_bytes4(0xba5d3078)] && ghostWfVenuePrincipal[venue] == 0;
+    bool trusted = fresh || empty;
+    mathint live = fresh ? ghostWfVenueValue[venue] : 0;
 
     _MetaVifiRaise.raise(e);
 
