@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
+import {HolderCutFixture} from "test/utils/HolderCutFixture.sol";
 import {aycValueOf} from "test/utils/AycViews.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -804,5 +805,266 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         (uint256 minted, uint256 paid) = _calls();
         assertLe(quotedShares, minted, "previewDeposit <= deposit over the fuzzed amounts with a gain paid out");
         assertGe(quotedAssets, paid, "previewMint >= mint over the fuzzed amounts with a gain paid out");
+    }
+}
+
+/// @notice The claim gate on the real core with a live currency: a priced epoch that is short of float, one or two
+/// venues whose part pull costs up to two raw units, and a venue loss no mark has booked. Claims wait only while the
+/// free float is below that loss. A claim's own pull can put it there, by no more than what the pulls cost, and one
+/// mark opens the claims again
+contract VifiUSDCClaimGateTest is HolderCutFixture {
+    uint256 internal constant HUB_PUSH = 120_000e6; // float parked in the hub, so the epoch is short
+    uint256 internal constant HUB_BACK = 40_000e6; // float that returns after the strike
+    uint256 internal constant MAX_LOSS = 5_000e6;
+
+    FaultyAYCAdapter[2] internal venues;
+    address internal stranger = makeAddr("stranger");
+
+    function setUp() public override {
+        super.setUp();
+        uint256 lpS = _deposit(lp, LP_SEED);
+        uint256 daveS = _deposit(dave, DAVE_SEED);
+        id = _createCurrency("NGN");
+        ids.push(id);
+        fundUSDC(address(router), EXPAND);
+        router.expansion(id, EXPAND, user);
+        meta.pushToHub(id, HUB_PUSH);
+
+        meta.delistAdapter(address(adapter));
+        for (uint256 i = 0; i < venues.length; i++) {
+            venues[i] = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+            _listAboveTheRamp(
+                meta,
+                address(venues[i]),
+                DataTypes.AdmissionParams(
+                    1_000_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+                )
+            );
+            // A pull that closes a position loses nothing, as there is nothing left in the venue to lose
+            venues[i].setLossSparesFullPull(true);
+        }
+
+        vm.prank(lp);
+        epoch = uint64(vault.requestRedeem(lpS, lp, lp));
+        vm.prank(dave);
+        vault.requestRedeem(daveS, dave, dave);
+        daveShares = daveS;
+        (, uint64 eligible,,,,) = vault.epochAt(epoch);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(epoch);
+        assertLt(paid, obligation, "fixture: the epoch is short of float");
+        meta.pullFromHub(id, HUB_BACK);
+    }
+
+    function _free() internal view returns (uint256) {
+        return meta.aU() - meta.aResU();
+    }
+
+    function _claimAll(address who) internal returns (uint256 quoted, uint256 received) {
+        quoted = vault.maxWithdraw(who);
+        received = _redeemerClaims(who);
+    }
+
+    /// @dev Deploys the idle USDC, loses `loss` in the last venue used, and lets a stranger's fund() reserve the
+    /// float down to that loss plus `margin`. With two venues the next claim takes a part pull from each
+    function _stageShortFloat(uint256 venueCount, uint256 loss, uint256 margin) internal {
+        uint256 idle = usdc.balanceOf(address(meta)) - meta.navL() / 100 - 1e6;
+        for (uint256 i = 0; i < venueCount; i++) {
+            meta.deployIdle(address(venues[i]), idle / venueCount);
+        }
+        venues[venueCount - 1].lose(loss);
+        vm.prank(stranger);
+        vault.fund();
+        assertEq(_free(), loss, "fund() reserves the float down to the unbooked loss");
+        if (margin != 0) meta.pullFromHub(id, margin);
+        if (venueCount == 2) {
+            venues[0].setLiquidityCap((vault.maxWithdraw(lp) - usdc.balanceOf(address(meta))) / 2);
+        }
+    }
+
+    /// @dev A run takes about 6 ms on a warm fork cache, about 10 minutes at the nightly count, so every profile takes
+    /// the same count
+    /// forge-config: default.fuzz.runs = 256
+    /// forge-config: pr.fuzz.runs = 256
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 256
+    function test_fuzz_claimGate_shutsOnlyWhileTheFreeFloatIsBelowTheUnbookedLoss(
+        uint256 lossSeed,
+        uint256 marginSeed,
+        uint256 frictionSeed,
+        bool twoVenues
+    ) public {
+        uint256 venueCount = twoVenues ? 2 : 1;
+        uint256 friction = bound(frictionSeed, 1, 2); // raw units a part pull costs a venue
+        uint256 cost = venueCount * friction;
+        uint256 loss = bound(lossSeed, 0, MAX_LOSS);
+        uint256 margin = bound(marginSeed, 0, 5);
+        _stageShortFloat(venueCount, loss, margin);
+        for (uint256 i = 0; i < venueCount; i++) {
+            venues[i].setWithdrawalLoss(friction);
+        }
+
+        uint256 daveBefore = vault.maxRedeem(dave);
+        assertGt(daveBefore, 0, "open before the other claim");
+        (uint256 quoted, uint256 received) = _claimAll(lp);
+        uint256 absorbed = cost < loss + margin ? cost : loss + margin;
+        assertEq(_free(), loss + margin - absorbed, "the free float pays what the pulls cost");
+        assertEq(quoted - received, cost - absorbed, "the claimant bears only what the float cannot");
+
+        bool shut = vault.maxRedeem(dave) == 0;
+        assertEq(shut, loss > 1 && margin < cost, "shut exactly while the float is below the loss past dust");
+        if (shut) {
+            assertLe(loss - _free(), 2 * venueCount, "below it by at most two raw units a venue");
+            assertEq(vault.claimableRedeemRequest(epoch, dave), 0);
+            assertEq(vault.pendingRedeemRequest(epoch, dave), daveShares, "the whole request is still owed");
+            vm.prank(dave);
+            vm.expectRevert(abi.encodeWithSelector(Errors.Vault__ExceedsClaimable.selector, 1, 0));
+            vault.redeem(1, dave, dave);
+        }
+
+        vm.prank(stranger);
+        keeper.markYield();
+        assertEq(vault.maxRedeem(dave), daveBefore, "one mark opens the whole claim");
+        venues[0].setLiquidityCap(type(uint256).max);
+        (quoted, received) = _claimAll(dave);
+        assertGt(received, 0);
+        assertLe(quoted - received, 2 * venueCount, "and it pays, less at most what its own pulls cost");
+    }
+}
+
+/// @notice The claim gate with no live currency. The free float is then all that a mark can book a loss against, so
+/// what a claim's pull costs past it stays unbooked. Sending that many raw USDC units to the core opens claims again
+/// and leaves the NAV unchanged. Deposits open with them when no shares are outstanding. A mark that took the whole free
+/// float leaves outstanding shares with no price, and deposits stay refused
+contract VifiUSDCClaimGateNoCurrencyTest is HolderCutFixture {
+    FaultyAYCAdapter internal faulty;
+    address internal carol = makeAddr("carol");
+    address internal stranger = makeAddr("stranger");
+
+    function setUp() public override {
+        super.setUp();
+        lpShares = _deposit(lp, LP_SEED);
+        daveShares = _deposit(dave, DAVE_SEED);
+        meta.delistAdapter(address(adapter));
+        faulty = new FaultyAYCAdapter(address(meta), Addresses.USDC);
+        _listAboveTheRamp(
+            meta,
+            address(faulty),
+            DataTypes.AdmissionParams(
+                1_000_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
+        );
+        faulty.setLossSparesFullPull(true);
+
+        vm.prank(lp);
+        epoch = uint64(vault.requestRedeem(lpShares, lp, lp));
+        vm.prank(dave);
+        vault.requestRedeem(daveShares, dave, dave);
+        (, uint64 eligible,,,,) = vault.epochAt(epoch);
+        vm.warp(eligible);
+        vault.fulfillEpoch();
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(epoch);
+        assertEq(paid, obligation, "fixture: the epoch is funded");
+    }
+
+    function _gap() internal view returns (uint256) {
+        return meta.aU() - meta.maxDraw();
+    }
+
+    function _lossMarked() internal view returns (bool marked) {
+        (,, marked) = meta.vaultLiquidity();
+    }
+
+    /// @dev A run takes about 9 ms on a warm fork cache, about 15 minutes at the nightly count, so every profile takes
+    /// the same count
+    /// forge-config: default.fuzz.runs = 256
+    /// forge-config: pr.fuzz.runs = 256
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 256
+    function test_fuzz_claimGate_withNoCurrencyASendOfTheGapOpensClaimsAndKeepsTheNav(
+        uint256 floatSeed,
+        uint256 marginSeed,
+        uint256 frictionSeed
+    ) public {
+        _deposit(carol, bound(floatSeed, 1_000e6, 150_000e6)); // the free float, past the priced epoch
+        meta.deployIdle(address(faulty), usdc.balanceOf(address(meta)) - meta.navL() / 100 - 1e6);
+        uint256 friction = bound(frictionSeed, 1, 2);
+        uint256 margin = bound(marginSeed, 0, 3);
+        faulty.lose(meta.aU() - meta.aResU() - margin);
+        faulty.setWithdrawalLoss(friction);
+
+        uint256 daveBefore = vault.maxRedeem(dave);
+        assertGt(daveBefore, 0, "open before the other claim");
+        _redeemerClaims(lp);
+        assertEq(vault.maxRedeem(dave) == 0, margin < friction, "shut iff the pull cost more than the margin");
+
+        vm.prank(stranger);
+        keeper.markYield();
+        uint256 gap = _gap();
+        assertEq(gap, friction > margin ? friction - margin : 0, "the cost past the margin stays unbooked");
+        assertLe(gap, 2);
+        assertEq(vault.maxRedeem(dave) == 0, gap > 1, "one raw unit is dust");
+        assertEq(_lossMarked(), gap <= 1);
+        keeper.markYield();
+        vm.warp(vm.getBlockTimestamp() + 8 days);
+        keeper.markYield();
+        assertEq(_gap(), gap, "later marks book none of it");
+
+        _sendTheGap(gap, daveBefore);
+
+        // What the mark left of the free float is all that carol's shares are worth
+        uint256 equity = margin > friction ? margin - friction : 0;
+        assertEq(vault.totalAssets(), equity, "holders' equity");
+        assertEq(vault.maxDeposit(stranger), equity == 0 ? 0 : type(uint256).max, "deposits follow the price");
+        vm.startPrank(stranger);
+        usdc.approve(address(vault), 10_000e6);
+        if (equity == 0) vm.expectRevert(abi.encodeWithSelector(Errors.Vault__PriceUndefined.selector));
+        vault.deposit(10_000e6, stranger);
+        vm.stopPrank();
+        assertGt(_redeemerClaims(dave), 0);
+    }
+
+    function test_claimGate_withNoCurrencyAndNoSharesASendOfTheGapOpensClaimsAndDeposits() public {
+        // A venue loss that reaches the reserved float, with every share already in the priced epoch
+        assertEq(vault.totalSupply(), 0, "fixture: every share is in the priced epoch");
+        assertEq(meta.aU(), meta.aResU(), "fixture: nothing is free beyond what is owed");
+        meta.deployIdle(address(faulty), usdc.balanceOf(address(meta)) - meta.navL() / 100 - 1e6);
+        uint256 daveBefore = vault.maxRedeem(dave);
+        assertGt(daveBefore, 0, "open before the loss");
+        faulty.lose(2);
+        keeper.markYield();
+        assertEq(_gap(), 2, "the reservation is not written down");
+        assertEq(vault.maxRedeem(dave), 0);
+        assertEq(vault.maxDeposit(stranger), 0);
+
+        _sendTheGap(2, daveBefore);
+
+        assertEq(vault.maxDeposit(stranger), type(uint256).max, "deposits are open");
+        vm.startPrank(stranger);
+        usdc.approve(address(vault), 10_000e6);
+        assertGt(vault.deposit(10_000e6, stranger), 0);
+        vm.stopPrank();
+        assertGt(_redeemerClaims(lp), 0);
+        assertGt(_redeemerClaims(dave), 0);
+    }
+
+    /// @dev Has a stranger send gap raw units to the core, and checks that this closes the gap, opens dave's claim
+    /// and moves no NAV. Leaves the stranger funded for a deposit
+    function _sendTheGap(uint256 gap, uint256 daveBefore) internal {
+        fundUSDC(stranger, 10_000e6 + gap);
+        if (gap > 1) {
+            vm.startPrank(stranger);
+            usdc.approve(address(vault), 10_000e6);
+            vm.expectRevert(abi.encodeWithSelector(Errors.Vault__LossNotMarked.selector));
+            vault.deposit(10_000e6, stranger);
+            vm.stopPrank();
+        }
+        uint256 navBefore = meta.nav();
+        vm.prank(stranger);
+        usdc.transfer(address(meta), gap);
+        assertEq(meta.nav(), navBefore, "the send moves no NAV");
+        assertEq(_gap(), 0);
+        assertEq(vault.maxRedeem(dave), daveBefore, "claims are open");
     }
 }
