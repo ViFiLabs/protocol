@@ -557,6 +557,15 @@ contract NetworkConfigTest is Test {
         wrapper.checkGovernanceCode(a);
     }
 
+    /// @dev An EIP-7702 delegation gives a key code, and it stays a key.
+    function test_checkGovernanceCode_refusesADelegatedKey() public {
+        VifiGovernance.Appointment memory a = _codedAppointment();
+        a.guardian = makeAddr("delegated key");
+        vm.etch(a.guardian, abi.encodePacked(hex"ef0100", supplied));
+        vm.expectRevert(bytes("governance guardian"));
+        wrapper.checkGovernanceCode(a);
+    }
+
     /// @dev The Curator and the Allocator may be keys.
     function test_checkGovernanceCode_acceptsCodelessCuratorAllocator() public view {
         VifiGovernance.Appointment memory a = _codedAppointment();

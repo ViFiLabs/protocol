@@ -394,9 +394,15 @@ library Deploy {
     /// the Guardian runs every core upgrade. All three are expected to be timelock or multisig contracts.
     /// A key there is refused before the broadcast; the Curator and Allocator may be held by keys.
     function checkGovernanceCode(VifiGovernance.Appointment memory a) internal view {
-        require(a.admin.code.length != 0, "governance admin");
-        require(a.owner.code.length != 0, "governance owner");
-        require(a.guardian.code.length != 0, "governance guardian");
+        require(_isContract(a.admin), "governance admin");
+        require(_isContract(a.owner), "governance owner");
+        require(_isContract(a.guardian), "governance guardian");
+    }
+
+    /// @dev A key with an EIP-7702 delegation holds 23 bytes of code that start with 0xef0100. It is still a key.
+    function _isContract(address account) private view returns (bool) {
+        bytes memory code = account.code;
+        return code.length != 0 && !(code.length == 23 && bytes3(code) == 0xef0100);
     }
 
     /// @dev The deploy key must leave every seat when genesis closes.

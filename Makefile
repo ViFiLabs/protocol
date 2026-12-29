@@ -377,8 +377,8 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 # silently linked.
 #
 # ANY KEYSTORE ACCOUNT MAY SIGN. It is seated in every role for the wiring and swept out at the end,
-# so it holds nothing afterwards. Genesis refuses an Admin or Owner in [governance.$(CHAIN_ID)] that
-# holds no code.
+# so it holds nothing afterwards. Genesis refuses an Admin, Owner or Guardian in
+# [governance.$(CHAIN_ID)] that holds no code.
 #   make deploy-vifi USDC=0x...   # Base Sepolia, over the prepare-sepolia-mocks MockUSDC
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.

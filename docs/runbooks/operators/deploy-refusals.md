@@ -73,7 +73,7 @@ Source: `script/deploy/DeployVifi.s.sol`, `script/helpers/Deploy.sol`, `src/Meta
 | `governance: no table for this chain` | `config.toml` has no `[governance.<chainId>]`. | Add the table. |
 | `governance: no <role> for this chain` | A holder key is missing in the table. | Add the key. |
 | `governance: zero holder` | A holder is the zero address. `[governance.8453]` keeps zero placeholders until the Safes exist. | Fill in the five Safe addresses before a mainnet deploy. |
-| `governance admin`, `governance owner`, `governance guardian` | The Admin, the Owner or the Guardian address has no code. | Use a Safe. A key cannot hold these roles. |
+| `governance admin`, `governance owner`, `governance guardian` | The Admin, the Owner or the Guardian address has no code, or is a key with EIP-7702 delegation code. | Use a Safe. A key cannot hold these roles. |
 | `deployer is admin`, `deployer is owner`, `deployer is curator`, `deployer is allocator`, `deployer is guardian` | The signing key is also a configured holder. | Use a deploy key that no holder uses. |
 | `poolmanager` | The chain's PoolManager has no code, or the chain has no network config. | Check `CHAIN_ID` and the RPC. |
 | `permit2` | Permit2 has no code on this chain. | Use a chain that has Permit2. |

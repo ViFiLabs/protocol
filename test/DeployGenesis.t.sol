@@ -34,7 +34,7 @@ contract DeployGenesisTest is Test {
     address internal curator = makeAddr("curator");
     address internal allocator = makeAddr("allocator");
     address internal guardian = makeAddr("guardian");
-    /// @dev The Admin and the Owner must hold code; two stand-in contracts deployed in `setUp`.
+    /// @dev Two stand-in contracts deployed in `setUp`. `Deploy.genesis` does not run `checkGovernanceCode`.
     address internal admin;
     address internal owner;
 

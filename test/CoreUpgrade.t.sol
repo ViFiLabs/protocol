@@ -274,7 +274,7 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
     function test_upgradeToAndCall_refusesALogicThatNamesNoUpgrader() public {
         address before = CoreProxy.implementationOf(address(meta));
         address next = address(new LogicWithoutUpgrader());
-        vm.expectRevert();
+        vm.expectRevert(bytes(""));
         meta.upgradeToAndCall(next, "");
         assertEq(CoreProxy.implementationOf(address(meta)), before, "unchanged");
     }

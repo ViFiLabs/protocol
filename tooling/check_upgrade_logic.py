@@ -43,8 +43,8 @@ def check_getters(cast, proxy, logic, upgrader, errors):
             errors.append(f"the new logic's {getter}() is {new}, the proxy's is {live}")
     new = read_address(cast, logic, "upgrader")
     if new != upgrader:
-        errors.append(f"the new logic's upgrader() is {new}, expected {upgrader}: the core refuses another upgrader "
-                      "at the execute")
+        errors.append(f"the new logic's upgrader() is {new}, expected {upgrader}: a core with the upgrader check "
+                      f"refuses it at the execute, and a core without the check hands {new} the upgrades")
 
 
 def check_immutables(cast, root, proxy, logic, upgrader, errors):
@@ -60,7 +60,8 @@ def check_new_upgrader(cast, config_text, chain, upgrader, errors, notes):
         errors.append(f"the new upgrader's delay is {delay} s, config.toml gives {wanted} s")
     if chain == MAINNET_CHAIN_ID and delay < MIN_MAINNET_UPGRADE_DELAY:
         errors.append(f"the new upgrader's delay is {delay} s, under the {MIN_MAINNET_UPGRADE_DELAY} s mainnet minimum")
-    notes.append(f"this upgrade moves the upgrader to {upgrader}: check its proposers, executors and cancellers by hand")
+    notes.append(f"this upgrade moves the upgrader to {upgrader}: it runs only if the core's logic leaves the "
+                 "upgrader check out. Check the new proposers, executors and cancellers by hand")
 
 
 def check_open(cast, proxy, errors):

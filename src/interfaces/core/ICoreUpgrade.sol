@@ -22,6 +22,7 @@ interface ICoreUpgrade {
     function lockUpgrades() external;
 
     /// @notice Returns the only address that may upgrade the core or lock upgrades
+    /// @dev Fixed in the logic contract's code: a new logic contract answers it before the proxy points at it
     /// @return The upgrade timelock
     function upgrader() external view returns (address);
 

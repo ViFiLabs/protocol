@@ -17,7 +17,7 @@ The delay is `[upgrade.<chainId>].delay` in `config.toml`: 7 days on Base mainne
 
 - It can replace all of the core's code, and every limit fixed in that code.
 - It can remove the lock, and the check that keeps the upgrader. Until upgrades are locked, the delay is the only protection.
-- The core refuses new logic that names another upgrader. A planned move takes two upgrades: [Move the upgrader](#move-the-upgrader).
+- The core refuses new logic that names another upgrader. A planned move takes two upgrade calls: [Move the upgrader](#move-the-upgrader).
 - A queued upgrade never expires. The timelock keeps it runnable until someone cancels it, so an old one can roll the core back to older code.
 - One delayed `updateDelay(0)` on the timelock makes every later upgrade instant. Treat a queued call to the timelock itself like a queued upgrade.
 - It keeps the storage. A new logic contract must only add variables after the last one. It must never reorder, remove or resize one.
@@ -132,7 +132,7 @@ Pass `--upgrader <address>` only for the second upgrade of [a move](#move-the-up
 
 ## Queue, watch, execute
 
-Before you queue, and after every execute, cancel every pending operation that you no longer mean to run.
+Before you queue, after every execute, and after an execute that the core refused, cancel every pending operation that you no longer mean to run.
 
 1. Owner Safe: `schedule(<Core>, 0, <upgradeToAndCall(<logic>, <data>)>, 0x0, <salt>, <delay>)` on the timelock. `<data>` is `0x`, or the call that fills [new state](#new-state).
 2. Publish the operation id and the logic address. Watch the timelock's `CallScheduled` event. Treat one that nobody announced as an incident, and cancel it.
@@ -166,18 +166,20 @@ Use this when the new code would show a live bug. This repo is public, so a comm
 7. Publish the operation id, the logic address, the deployer, the salt and the initcode hash. They fix the code now without showing it.
 8. Renew a pause before it ends. One pause lasts at most 7 days.
 9. Just before the execute, do steps 2 to 5 of [Before you execute](#before-you-execute), and map every new or changed [gated function](#gated-functions). The mapping call is public.
-10. After the delay, deploy the changed libraries first, in as many transactions as the 2^24 gas cap of one transaction needs. Then the Guardian Safe sends one batch that deploys the logic and executes. Keep the pause in force from the first library to the execute. Deployed code is public, so send these transactions back to back. Collect signatures outside the Safe transaction service. If someone already deployed a contract at its address, remove that step.
+10. After the delay, deploy the changed libraries first, in as many transactions as the 2^24 gas cap of one transaction needs. Then the Guardian Safe sends one batch that deploys the logic and executes. Keep the pause in force from the first library to the execute. Deployed code is public, so send these transactions back to back. Collect signatures outside the Safe transaction service. If someone already deployed a contract at its address, remove that step. An execute before the logic exists reverts with `FailedCall()`.
 11. Confirm the implementation slot, then release the pause.
 12. Publish the source, the tag and the deployment record.
 
 ## Move the upgrader
 
-The running logic holds the check, so a move to a new timelock takes two upgrades. Each one has the full delay.
+The running logic holds the check, so a move to a new timelock takes two upgrade calls. One `scheduleBatch` can hold both, so holders then get one delay of notice.
 
-1. Write logic that keeps the same upgrader and leaves the check out of `_authorizeUpgrade`. Upgrade to it.
-2. Upgrade to logic that is built with the new upgrader and has the check again. Run the check tool with `--upgrader`.
+1. Cancel every pending operation. A refused upgrade stays ready, and it can run after the first call.
+2. Write the first logic: the whole core, with the same upgrader, and the upgrader check taken out of `_authorizeUpgrade`.
+3. Build the second logic with the new upgrader and the check back. Run the check tool with `--upgrader`.
+4. Queue both upgrade calls in one `scheduleBatch`, so that no time passes between them.
 
-Between the two, the running logic accepts any upgrader. `test/CoreUpgrade.t.sol` runs this shape.
+`test/CoreUpgrade.t.sol` runs this shape with a stub as the first logic. Never install a stub: it has no core functions.
 
 ## Change a Safe on the timelock
 
