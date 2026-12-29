@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.7.0](https://github.com/ViFiLabs/protocol/compare/v0.6.0...v0.7.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** the core address is a proxy, the ramp arguments move from the constructor to initialize, and 15 getters are gone.
+
+### Features
+
+* **core:** check a new logic contract against the proxy before it is queued ([175a2f4](https://github.com/ViFiLabs/protocol/commit/175a2f49607ebce1c5a7755087a32bb6dd3ea68e))
+* **core:** compare the live role table with the compiled one ([6a9d2e0](https://github.com/ViFiLabs/protocol/commit/6a9d2e023735c616b7161a00fd531cc61820dda9))
+* **core:** put MetaVifi behind a UUPS proxy ([da43b7f](https://github.com/ViFiLabs/protocol/commit/da43b7f945414bddce85f60be543a02b43c5d07e))
+* **core:** refuse new logic that names another upgrader ([11419f7](https://github.com/ViFiLabs/protocol/commit/11419f784e7e01930d36902a3c2070a138d28551))
+* **core:** remove the permanent upgrade lock ([6df0a8f](https://github.com/ViFiLabs/protocol/commit/6df0a8faf38bd063af9d6f5ccdef9701ca89e9a8))
+* **governance:** refuse a Guardian with no code at deployment ([fdee4d7](https://github.com/ViFiLabs/protocol/commit/fdee4d75c9d4615824e915c5a01856088c1a8144))
+
+
+### Bug Fixes
+
+* **core:** check the numeric limits of the deployed core against config.toml ([9300c85](https://github.com/ViFiLabs/protocol/commit/9300c8514b6b9aa1b693210c96aba4596262387b))
+* **core:** close the audit gaps of the upgrader and Guardian checks ([941becf](https://github.com/ViFiLabs/protocol/commit/941becf76e080bd832ccb45aa57241c41cd18892))
+* **core:** close the upgrade-safety gaps of the proxied core ([be75871](https://github.com/ViFiLabs/protocol/commit/be758717a7fb73296da7125474ff8b3135985d6a))
+* **core:** name the exact compare to drop when the upgrader moves ([d374f11](https://github.com/ViFiLabs/protocol/commit/d374f11a72ac72246dafb7b4014ae412203e80bf))
+* **oracle:** keep a dropped print's signed time as the order floor ([0dfb7b9](https://github.com/ViFiLabs/protocol/commit/0dfb7b951df6ee341e026c9ac876b764de2d6526))
+* **oracle:** keep a dropped print's signed time as the order floor ([d4043c1](https://github.com/ViFiLabs/protocol/commit/d4043c17f714a1afa42f8a355cf67c41eaa60c58))
+
 ## [0.6.0](https://github.com/ViFiLabs/protocol/compare/v0.5.2...v0.6.0) (2026-12-23)
 
 
