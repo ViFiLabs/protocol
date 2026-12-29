@@ -152,7 +152,8 @@ function vpammWithdrawCVL(address hookAt, address core, PoolIdLibrary.PoolKey ke
     vpammRequireLedgerCVL(hookAt, pid);
     mathint r0 = ghostVpammReserve0128[hookAt][pid];
     mathint r1 = ghostVpammReserve1128[hookAt][pid];
-    if (amount0 > max_uint128 || amount1 > max_uint128) {
+    // toUint128 on both amounts, then the int128 cast of the event's amounts
+    if (amount0 > VPAMM_MAX_INT128() || amount1 > VPAMM_MAX_INT128()) {
         revert("vpAMM SafeCast");
     }
     vpammRequireOnPriceCVL(amount0, amount1, r0, r1);
