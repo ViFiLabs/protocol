@@ -74,7 +74,6 @@ library Errors {
     /// @notice The governance_ constructor argument has no code
     error Core__GovernanceHasNoCode(address governance);
     error Core__UpgraderHasNoCode(address upgrader);
-    error Core__UpgradesLocked();
     error Core__UpgradeDuringLock();
     error Core__UpgraderChanged(address upgrader);
     error Core__FeeExceedsPurse(uint256 requested, uint256 purse);

@@ -209,7 +209,6 @@ class FakeCast:
         self.implementation = LOGIC
         self.initialized = 1
         self.ramp = [500, 500, 4_000, 604_800]
-        self.locked = False
         self.min_delay = 3600
         anyone_but = [("PROPOSER_ROLE", "owner"), ("EXECUTOR_ROLE", "guardian"), ("CANCELLER_ROLE", "owner"),
                       ("CANCELLER_ROLE", "guardian")]
@@ -321,8 +320,6 @@ class FakeCast:
             if signature == "hasRole(bytes32,address)(bool)":
                 return ["true" if (args[0], args[1].lower()) in self.timelock_members else "false"]
             return [TIMELOCK_IDS[signature.split("(")[0]]]
-        if signature == "upgradesLocked()(bool)":
-            return ["true" if self.locked else "false"]
         holder = {CORE: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
                   NAMES["OracleGate"]: "gate", NAMES["VifiUSDC"]: "vault", NAMES["OracleZk"]: "zk",
                   NAMES["vpAMMHook"]: "hook"}[to]
@@ -497,11 +494,6 @@ class DeploymentVerifierTest(unittest.TestCase):
         vd.check_upgrade(self.cast, config, vd.MAINNET_CHAIN_ID,
                          {"MetaVifi": CORE, "TimelockController": TIMELOCK, vd.IMPLEMENTATION: LOGIC}, errors, [])
         self.assertRefused(errors, "mainnet minimum")
-
-    def test_locked_upgrades_are_noted_and_not_an_error(self):
-        self.cast.locked = True
-        self.assertEqual(self.run_verify()[0], [])
-        self.assertNoted("upgrades are locked")
 
     def test_a_missing_timelock_role_is_refused(self):
         self.cast.timelock_members.discard((TIMELOCK_IDS["EXECUTOR_ROLE"], HOLDERS["guardian"]))

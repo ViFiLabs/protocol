@@ -117,7 +117,6 @@ contract DeployGenesisTest is Test {
     function test_genesis_putsTheUpgradeTimelockBehindTheOwnerAndGuardian() public view {
         TimelockController t = g.upgradeTimelock;
         assertEq(g.metaVifi.upgrader(), address(t), "the core's upgrader");
-        assertFalse(g.metaVifi.upgradesLocked(), "upgrades open at genesis");
         assertEq(t.getMinDelay(), 3600, "the Base Sepolia delay");
         assertTrue(t.hasRole(t.PROPOSER_ROLE(), owner), "the Owner proposes");
         assertTrue(t.hasRole(t.CANCELLER_ROLE(), owner), "the Owner cancels");

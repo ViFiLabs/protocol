@@ -619,10 +619,7 @@ def check_upgrade(cast, config_text, chain, names, errors, notes):
         errors.append(f"the upgrade delay is {delay} s, config.toml gives {wanted} s")
     if chain == MAINNET_CHAIN_ID and delay < MIN_MAINNET_UPGRADE_DELAY:
         errors.append(f"the upgrade delay is {delay} s, under the {MIN_MAINNET_UPGRADE_DELAY} s mainnet minimum")
-    if cast.call(core, "upgradesLocked()(bool)")[0] == "true":
-        notes.append("upgrades are locked: the logic contract can no longer be replaced")
-    else:
-        notes.append(f"upgrades are open, through the timelock {timelock} after {delay} s")
+    notes.append(f"upgrades are open, through the timelock {timelock} after {delay} s")
 
 
 def timelock_members(cast, config_text, chain, names):

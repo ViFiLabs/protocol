@@ -69,11 +69,6 @@ def check_new_upgrader(cast, config_text, chain, upgrader, errors, notes):
                  "operations by hand")
 
 
-def check_open(cast, proxy, errors):
-    if cast.call(proxy, "upgradesLocked()(bool)")[0] == "true":
-        errors.append("upgrades are locked: the proxy refuses every new logic contract")
-
-
 def check_live_roles(cast, root, proxy, errors):
     check_role_table(cast, root, read_address(cast, proxy, "governance"), {"bindMetaVifi": proxy}, errors)
 
@@ -102,7 +97,6 @@ def check_new_logic(root, chain, cast, proxy, logic, libraries, upgrader=None, c
     section(errors, "limits", check_core_limits, cast, root, config_text, logic, errors, notes)
     if wanted != current:
         section(errors, "upgrader", check_new_upgrader, cast, config_text, chain, wanted, errors, notes)
-    section(errors, "lock", check_open, cast, proxy, errors)
     section(errors, "role table", check_live_roles, cast, root, proxy, errors)
     return errors
 

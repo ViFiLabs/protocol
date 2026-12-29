@@ -98,10 +98,6 @@ class UpgradeLogicTest(unittest.TestCase):
         del self.cast.codes[NEW]
         self.assertRefused(self.check(), "has no code")
 
-    def test_a_locked_core_is_refused(self):
-        self.cast.locked = True
-        self.assertRefused(self.check(), "upgrades are locked")
-
     def test_the_running_logic_is_refused(self):
         self.cast.implementation = NEW
         self.assertRefused(self.check(), "already runs")

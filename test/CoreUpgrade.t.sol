@@ -12,7 +12,6 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {ICoreUpgrade} from "src/interfaces/core/ICoreUpgrade.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -125,28 +124,6 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
         meta.upgradeToAndCall(next, "");
     }
 
-    function test_lockUpgrades_refusesAnyoneButTheUpgrader() public {
-        vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, stranger, MetaVifi.lockUpgrades.selector)
-        );
-        meta.lockUpgrades();
-        assertFalse(meta.upgradesLocked(), "still open");
-    }
-
-    function test_lockUpgrades_refusesEveryLaterUpgrade() public {
-        address next = address(_implementation(SHORTER_PAUSE_MAX, address(this)));
-        vm.expectEmit(address(meta));
-        emit ICoreUpgrade.UpgradesLocked();
-        meta.lockUpgrades();
-        assertTrue(meta.upgradesLocked(), "locked");
-
-        vm.expectRevert(Errors.Core__UpgradesLocked.selector);
-        meta.upgradeToAndCall(next, "");
-        vm.expectRevert(Errors.Core__UpgradesLocked.selector);
-        meta.lockUpgrades();
-    }
-
     function test_upgradeToAndCall_isRefusedInsideAV4Lock() public {
         inLockImplementation = address(_implementation(SHORTER_PAUSE_MAX, address(this)));
         vm.expectRevert(Errors.Core__UpgradeDuringLock.selector);
@@ -209,7 +186,8 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
 
     function test_timelock_neitherSafeCanDoTheOtherSafesStep() public {
         (TimelockController timelock, MetaVifi core) = _timelockedCore();
-        bytes memory data = abi.encodeCall(core.lockUpgrades, ());
+        address next = address(_implementation(SHORTER_PAUSE_MAX, address(timelock)));
+        bytes memory data = abi.encodeCall(core.upgradeToAndCall, (next, ""));
 
         vm.prank(guardianSafe);
         vm.expectPartialRevert(IAccessControl.AccessControlUnauthorizedAccount.selector);
@@ -224,13 +202,15 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
 
         vm.prank(ownerSafe);
         vm.expectRevert(
-            abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, ownerSafe, MetaVifi.lockUpgrades.selector)
+            abi.encodeWithSelector(
+                Errors.Core__NotAuthorized.selector, ownerSafe, UUPSUpgradeable.upgradeToAndCall.selector
+            )
         );
-        core.lockUpgrades();
+        core.upgradeToAndCall(next, "");
 
         vm.prank(guardianSafe);
         timelock.execute(address(core), 0, data, bytes32(0), bytes32(0));
-        assertTrue(core.upgradesLocked(), "the two Safes together lock it");
+        assertEq(CoreProxy.implementationOf(address(core)), next, "the two Safes together upgrade it");
     }
 
     /// @dev The second upgrade runs through the logic contract the first one installed, so it proves that logic can

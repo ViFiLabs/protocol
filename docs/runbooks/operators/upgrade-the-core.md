@@ -1,4 +1,4 @@
-# Upgrade the core, cancel an upgrade, or lock upgrades
+# Upgrade the core or cancel an upgrade
 
 For proposers, the Owner Safe and the Guardian Safe. No deployment of this core exists yet, and this procedure has not been rehearsed on a live network. **There is no upgrade script yet.** Deploying the new logic contract and building the Safe batches are manual until one exists.
 
@@ -9,14 +9,14 @@ For proposers, the Owner Safe and the Guardian Safe. No deployment of this core 
 | Queue an upgrade | Owner Safe | `schedule` on the upgrade timelock |
 | Cancel a queued upgrade | Owner Safe or Guardian Safe | `cancel(id)` on the timelock |
 | Execute it after the delay | Guardian Safe | `execute` on the timelock |
-| Lock upgrades for good | Queued and executed the same way, with `lockUpgrades()` as the call | |
 
 The delay is `[upgrade.<chainId>].delay` in `config.toml`: 7 days on Base mainnet. The timelock is the `TimelockController` entry in the deployment record. `<Core>` is the proxy, the `ERC1967Proxy` entry.
 
 ## What an upgrade can change
 
 - It can replace all of the core's code, and every limit fixed in that code.
-- It can remove the lock, and the check that keeps the upgrader. Until upgrades are locked, the delay is the only protection.
+- It can remove the check that keeps the upgrader.
+- The core has no function that ends upgrades. The two Safes and the delay are the protection for as long as upgrades can run.
 - The core refuses new logic that names another upgrader. A planned move takes two upgrade calls: [Move the upgrader](#move-the-upgrader).
 - A queued upgrade never expires. The timelock keeps it runnable until someone cancels it, so an old one can roll the core back to older code.
 - One delayed `updateDelay(0)` on the timelock makes every later upgrade instant. Treat a queued call to the timelock itself like a queued upgrade.
@@ -123,7 +123,6 @@ It fails when:
 - the logic contract or a library is not the build of this checkout;
 - `upgrader()`, `governance()`, `usdc()` or `poolManager()` differ from the proxy's;
 - a numeric limit in the logic code differs from `config.toml`;
-- upgrades are locked;
 - the live role table lacks a row of `VifiGovernance.sol`. It prints the `setTargetFunctionRole` call.
 
 Before the queue, a missing role row may stay open, because the Admin Safe can send it up to the execute. Fix every other failure first.
@@ -139,7 +138,7 @@ Before you queue, after every execute, and after an execute that the core refuse
 3. Anyone: run the [check](#check-before-you-queue) on `<logic>` from the tag.
 4. Before the execute, do [Before you execute](#before-you-execute).
 5. After the delay, Guardian Safe: `execute(<Core>, 0, <the same calldata>, 0x0, <salt>)`.
-6. Confirm: the proxy's implementation slot holds `<logic>`. Then read `upgrader()`, `governance()`, `usdc()`, `poolManager()` and `upgradesLocked()` on the proxy. Confirm each one, also the ones that the core guards.
+6. Confirm: the proxy's implementation slot holds `<logic>`. Then read `upgrader()`, `governance()`, `usdc()` and `poolManager()` on the proxy. Confirm each one, also the ones that the core guards.
 
 The call reverts with `Core__UpgradeDuringLock` if it runs inside a v4 lock. Send it as its own transaction. The calldata of an upgrade cannot call a `nonReentrant` function of the new logic: it reverts with `ReentrancyGuardReentrantCall`.
 
@@ -176,7 +175,7 @@ The running logic holds the compare of the two upgraders, so a move to a new tim
 
 1. Deploy the new timelock the way `Deploy.upgradeTimelock` does. From its events, confirm the proposer and the executor, that both can cancel, that the timelock is its only admin and that nothing is queued on it.
 2. Cancel every pending operation on the current timelock. A queued upgrade never expires.
-3. Write the first logic: the whole core, with the same upgrader. In `_authorizeUpgrade`, take out only the compare that reverts with `Core__UpgraderChanged`. Keep `_onlyUpgrader()`, the lock check and the v4 lock check.
+3. Write the first logic: the whole core, with the same upgrader. In `_authorizeUpgrade`, take out only the compare that reverts with `Core__UpgraderChanged`. Keep `_onlyUpgrader()` and the v4 lock check.
 4. Build the second logic with the new upgrader and that compare back.
 5. Deploy both. Run the [check](#check-before-you-queue) on each from the checkout that built it: the first without `--upgrader`, the second with `--upgrader <new timelock>`.
 6. Owner Safe: queue both `upgradeToAndCall` calls in one `scheduleBatch`. Publish the operation id, both logic addresses and the new timelock. Do [Before you execute](#before-you-execute).
@@ -191,4 +190,4 @@ Timelock roles are separate from `VifiGovernance`. Replacing a Safe there leaves
 1. Owner Safe: queue one `scheduleBatch` on the timelock that calls `grantRole` for the new Safe and `revokeRole` for the old one, for each role it holds.
 2. Current Guardian Safe: execute it after the delay. Do this before the old Safe is retired.
 
-Only the current executor can run a change of executor, and it can also cancel it. If the Guardian Safe is lost or hostile, no upgrade and no lock can ever run. If the Owner Safe is lost, nothing can be queued.
+Only the current executor can run a change of executor, and it can also cancel it. If the Guardian Safe is lost or hostile, no upgrade can ever run. If the Owner Safe is lost, nothing can be queued.

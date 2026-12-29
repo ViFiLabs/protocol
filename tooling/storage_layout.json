@@ -1257,16 +1257,6 @@
     "encoding": "inplace",
     "bytes": 32
    }
-  },
-  {
-   "label": "upgradesLocked",
-   "slot": 41,
-   "offset": 0,
-   "type": {
-    "type": "bool",
-    "encoding": "inplace",
-    "bytes": 1
-   }
   }
  ],
  "namespaces": {

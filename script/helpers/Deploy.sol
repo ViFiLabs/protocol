@@ -1088,7 +1088,7 @@ library Deploy {
     /*                     Upgrade authority                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The timelock that alone may upgrade the core or lock its upgrades.
+    /// @notice The timelock that alone may upgrade the core.
     /// @dev `proposer` queues an upgrade and may cancel it, `executor` runs it after `delay` and may also
     /// cancel it. `deployer` holds the timelock's admin only long enough to grant that second cancel right,
     /// then renounces it, which leaves the timelock as its own admin. A change of delay or of roles is
