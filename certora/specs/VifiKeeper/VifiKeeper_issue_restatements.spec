@@ -15,17 +15,17 @@ override function onRegisterViFiFactoryCVL(env e, bytes32 id, ViFiFactory.Curren
     mvRedrawNavCVL();
 }
 
-// The vpAMM's sqrt price as addDepth's band check computes it from the hook's price pair.
-persistent ghost uint160 ghostVkBandPrice;
+// The pair the hook's priceReserves answers, legs 0 and 1, and the sqrt price of a pair as a function of both legs.
+persistent ghost mapping(uint256 => uint256) ghostVkPair;
+persistent ghost ghostVkPriceOf(uint256, uint256) returns uint160;
 
 methods {
-    // SAFE: the price of the hook's pair answered by any value, the code's among them
-    function vpAMMMath.sqrtPriceX96Of(uint256 reserve0, uint256 reserve1) internal returns (uint160)
-        => vkBandPriceCVL();
+    // SAFE: the pair and its price are any values, the code's among them. The hook and pool asked are not checked
+    function _.priceReserves(PoolIdLibrary.PoolId id) external => vkPairCVL() expect (uint256, uint256) UNRESOLVED;
+    function vpAMMMath.sqrtPriceX96Of(uint256 r0, uint256 r1) internal returns (uint160) => ghostVkPriceOf(r0, r1);
 }
-
-function vkBandPriceCVL() returns uint160 {
-    return ghostVkBandPrice;
+function vkPairCVL() returns (uint256, uint256) {
+    return (ghostVkPair[0], ghostVkPair[1]);
 }
 
 // --- reverts ---
@@ -39,7 +39,7 @@ rule rvVkAddDepthRefusesAPoolPriceOutsideItsBand(env e, bytes32 id, uint256 usdc
 
     _VifiKeeper.addDepth@withrevert(e, id, usdcFromHub, minSqrtPriceX96, maxSqrtPriceX96);
     bool reverted = lastReverted;
-
-    bool outside = ghostVkBandPrice < minSqrtPriceX96 || ghostVkBandPrice > maxSqrtPriceX96;
+    uint160 price = ghostVkPriceOf(ghostVkPair[0], ghostVkPair[1]);
+    bool outside = price < minSqrtPriceX96 || price > maxSqrtPriceX96;
     assert(outside => reverted, "depth is added only while the pool's price sits in the band");
 }
