@@ -481,7 +481,7 @@ library Deploy {
     }
 
     /// @dev `[ayc.ramp]`, the exposure-cap ramp. Unguarded here for `resolveMaxGamma`'s reason:
-    /// `MetaVifi`'s constructor refuses zero and anything outside the compiled ramp by name
+    /// `MetaVifi.initialize` refuses zero and anything outside the compiled ramp by name
     /// (`AYC__RampOutOfRange`).
     function resolveRamp(string memory toml) internal pure returns (DataTypes.RampParams memory r) {
         r.initialBps = _tolerantUint(toml, ".ayc.ramp.initial_bps");
@@ -1119,8 +1119,9 @@ library Deploy {
     /// until `sweepRoles`.
     /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
-    /// whose whole privileged surface is bricked with no way back -- `Core__GovernanceHasNoCode` is
-    /// that refusal, and forge runs it in simulation before broadcasting anything.
+    /// whose whole privileged surface is bricked until an upgrade replaces the logic --
+    /// `Core__GovernanceHasNoCode` is that refusal, and forge runs it in simulation before
+    /// broadcasting anything.
     function metaVifi(
         uint256 rrMax,
         address usdc,

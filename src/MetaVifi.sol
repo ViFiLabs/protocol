@@ -111,7 +111,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     IPoolManager public immutable poolManager;
 
     /// @notice VifiGovernance, which answers every role-gated call on this contract
-    /// @dev Immutable and with no setter: role holders rotate inside VifiGovernance, never this pointer
+    /// @dev No setter: role holders rotate inside VifiGovernance. Only an upgrade can change this pointer
     address internal immutable i_governance;
 
     /// @notice The longest single pause, seconds, at most MAX_PAUSE_DURATION

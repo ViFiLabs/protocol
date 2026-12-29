@@ -31,7 +31,8 @@ library DataTypes {
         uint256 writeGas; // Gas the core forwards to the venue's exact withdrawal, at least the compiled floor.
     }
 
-    /// @dev The exposure-cap ramp, fixed at construction. Each bound is a share of AUM when the cap is written.
+    /// @dev The exposure-cap ramp, set once at initialize. Each bound is a share of AUM when the cap is written.
+    /// It is held inside AycRegistry, so a member added here moves every core slot after it.
     struct RampParams {
         uint256 initialBps; // Largest cap at listing, bps.
         uint256 stepBps; // Largest raise in one step, bps.
@@ -39,6 +40,7 @@ library DataTypes {
         uint256 window; // Shortest time between two raises, seconds.
     }
 
+    /// @dev Held inline in the middle of the core's storage, so a member added here can move every slot after it.
     struct AycRegistry {
         address[] venues;
         mapping(address venue => bool listed) listed;
