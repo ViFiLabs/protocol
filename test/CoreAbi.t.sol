@@ -71,6 +71,7 @@ contract CoreAbiTest is ForkFixture {
         _checkKeeper();
         _checkVault();
         _checkAdapters();
+        _checkUpgradeAuthority();
     }
 
     /// @dev VARQHook, ssAMMHook and vpAMMHook
@@ -158,6 +159,11 @@ contract CoreAbiTest is ForkFixture {
 
     function _checkAdapters() internal view {
         _read(0xcbe70a4a, abi.encode(stranger), WORD); // gainCeilingBps(address)
+    }
+
+    /// @dev The upgrade authority of the contracts around the core. A core without it would stop their upgrades
+    function _checkUpgradeAuthority() internal view {
+        assertEq(_addressAt(_read(0xaf269745, "", WORD), 0), address(this), "upgrader()");
     }
 
     /// @dev A view answers with exactly length bytes

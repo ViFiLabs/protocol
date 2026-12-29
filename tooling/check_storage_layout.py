@@ -1,18 +1,23 @@
-"""Check that the core's storage layout only appends to the committed one.
+"""Check that the storage layout of each proxied contract only appends to the committed one.
 
-The core runs behind a proxy, so an upgrade keeps every stored word. A new logic contract may add a variable after the
-last one, and a member at the end of a struct that a mapping holds or that a library keeps at its own location. It must
-never move, rename, retype, resize or remove one.
+A contract that runs behind a proxy keeps every stored word across an upgrade. A new logic contract may add a variable
+after the last one, and a member at the end of a struct that a mapping holds or that a library keeps at its own location.
+It must never move, rename, retype, resize or remove one.
 
-The baseline is tooling/storage_layout.json. It covers the core's linear layout, every type reached from it, and the
-namespaced structs that the linked libraries keep outside it. forge does not print those for the core, so
-test/utils/NamespacedLayout.sol declares each one as a variable. The slots of OpenZeppelin's own namespaced structs are
-not covered: the dependency pin fixes them. A word that the code packs by hand, such as the one _pack in
-src/lib/OtcLib.sol writes, shows as one uint256: compare its fields by hand.
+CONTRACTS names the contracts the check covers, and tooling/storage_layout.json holds one entry under each name: the
+contract's linear layout, every type reached from it, and the namespaced structs that its linked libraries keep outside
+it. forge does not print those structs for the contract, so the contract's harness declares each one as a variable. The
+harness of the core is test/utils/NamespacedLayout.sol. The slots of OpenZeppelin's own namespaced structs are not
+covered: the dependency pin fixes them. A word that the code packs by hand, such as the one _pack in src/lib/OtcLib.sol
+writes, shows as one uint256: compare its fields by hand.
+
+A new proxied contract adds its entry to CONTRACTS and records its first baseline with --write --init.
 
 Run with no argument to check the build against the baseline. Run with --write to record appended rows. --write refuses
-any change that is not an append, and it needs a baseline: add --init to record the first one. Run with --against FILE to
-check the build against the baseline of another release, the one the proxy runs: appended rows pass.
+any change that is not an append, and it needs a baseline: add --init to record the first one, of the whole file or of a
+contract that CONTRACTS newly names. --init allows no other change. Run with --against FILE to check the build against
+the baseline of another release, the one the proxies run: appended rows pass, and a contract that FILE does not hold is
+reported and not checked.
 """
 
 import argparse
@@ -26,8 +31,11 @@ from check_event_surface import strip_comments
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "tooling/storage_layout.json"
-CORE = "src/MetaVifi.sol:MetaVifi"
-HARNESS = "test/utils/NamespacedLayout.sol:NamespacedLayout"
+# Each contract behind a proxy: its forge target, and the harness that declares the namespaced structs its libraries
+# keep, or None when they keep none.
+CONTRACTS = {
+    "MetaVifi": ("src/MetaVifi.sol:MetaVifi", "test/utils/NamespacedLayout.sol:NamespacedLayout"),
+}
 ANNOTATION = re.compile(r"@custom:storage-location\s+erc7201:(\S+)\s+struct\s+(\w+)")
 LOCATION = re.compile(r"bytes32\s+(?:\w+\s+)?constant\s+\w+_STORAGE_LOCATION\s*=\s*([^;]+);")
 
@@ -73,18 +81,26 @@ def namespaces(root):
     return found
 
 
-def snapshot(root, core, harness):
-    """What the baseline holds, from the two inspected layouts and the sources under src/."""
-    variables = {row["type"]["type"]: row["type"] for row in rows(harness, harness["storage"])}
+def snapshot(root, inspected):
+    """What the baseline holds, from the sources under src/ and the inspected layouts: inspected maps a contract name to
+    its layout and the layout of its harness, or None."""
     declared = namespaces(root)
-    missing = sorted(struct for struct, _ in declared.values() if struct not in variables)
+    contracts = {}
+    covered = set()
+    for name, (layout, harness) in inspected.items():
+        variables = {}
+        if harness is not None:
+            variables = {row["type"]["type"]: row["type"] for row in rows(harness, harness["storage"])}
+        covered.update(variables)
+        contracts[name] = {
+            "storage": rows(layout, layout["storage"]),
+            "namespaces": {identifier: {"location": location, "struct": variables[struct]}
+                           for identifier, (struct, location) in declared.items() if struct in variables},
+        }
+    missing = sorted(struct for struct, _ in declared.values() if struct not in covered)
     if missing:
-        raise ValueError(f"{HARNESS} declares no variable of {', '.join(missing)}: add one")
-    return {
-        "core": rows(core, core["storage"]),
-        "namespaces": {identifier: {"location": location, "struct": variables[struct]}
-                       for identifier, (struct, location) in declared.items()},
-    }
+        raise ValueError(f"no harness declares a variable of {', '.join(missing)}: add one")
+    return contracts
 
 
 def compare_rows(old, new, where, errors):
@@ -124,25 +140,39 @@ def compare_types(old, new, where, growable, errors):
 
 
 def compare(old, new):
-    """The changes in new that are not appends to old."""
+    """The changes in new that are not appends to old. A contract that only new holds has no rows to keep."""
     errors = []
-    compare_rows(old["core"], new["core"], "MetaVifi", errors)
-    for identifier, entry in old["namespaces"].items():
-        now = new["namespaces"].get(identifier)
+    for name, contract in old.items():
+        now = new.get(name)
         if now is None:
-            errors.append(f"erc7201:{identifier}: removed")
+            errors.append(f"{name}: in the baseline and not in CONTRACTS, so no longer checked")
             continue
-        if now["location"] != entry["location"]:
-            errors.append(f"erc7201:{identifier}: location changed from {entry['location']} to {now['location']}")
-        compare_types(entry["struct"], now["struct"], f"erc7201:{identifier}", True, errors)
+        compare_rows(contract["storage"], now["storage"], name, errors)
+        for identifier, entry in contract["namespaces"].items():
+            where = f"{name} erc7201:{identifier}"
+            found = now["namespaces"].get(identifier)
+            if found is None:
+                errors.append(f"{where}: removed")
+                continue
+            if found["location"] != entry["location"]:
+                errors.append(f"{where}: location changed from {entry['location']} to {found['location']}")
+            compare_types(entry["struct"], found["struct"], where, True, errors)
     return errors
+
+
+def build(root, forge):
+    """The snapshot of the current build."""
+    inspected = {}
+    for name, (target, harness) in CONTRACTS.items():
+        inspected[name] = (inspect(root, forge, target), None if harness is None else inspect(root, forge, harness))
+    return snapshot(root, inspected)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--write", action="store_true", help="record appended rows in the baseline")
-    parser.add_argument("--init", action="store_true", help="with --write, record the first baseline")
-    parser.add_argument("--against", help="the baseline of the release the proxy runs")
+    parser.add_argument("--init", action="store_true", help="with --write, record a first baseline")
+    parser.add_argument("--against", help="the baseline of the release the proxies run")
     parser.add_argument("--forge", default="forge")
     args = parser.parse_args()
     if args.against and args.write:
@@ -151,24 +181,30 @@ def main():
         parser.error("--init goes with --write")
     path = Path(args.against) if args.against else ROOT / BASELINE
     try:
-        current = snapshot(ROOT, inspect(ROOT, args.forge, CORE), inspect(ROOT, args.forge, HARNESS))
+        current = build(ROOT, args.forge)
         baseline = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
     except (ValueError, KeyError, OSError) as error:
         parser.exit(1, f"error: {error}\n")
     if baseline is None and not args.init:
         parser.exit(1, f"error: no {path}: restore it from git, or record the first one with --write --init\n")
+    added = []
     if baseline is not None:
         errors = compare(baseline, current)
         for error in errors:
             print(f"storage layout: {error}", file=sys.stderr)
         if errors:
             parser.exit(1, "error: an upgrade keeps the stored words, so only appended rows are allowed\n")
+        added = [name for name in current if name not in baseline]
+    if args.against:
+        for name in added:
+            print(f"storage layout: {args.against} holds no {name}: not checked")
+        print(f"storage layout: only appends to {args.against}")
+        return 0
+    if added and not args.init:
+        parser.exit(1, f"error: no baseline of {', '.join(added)}: record the first one with --write --init\n")
     if args.write:
         path.write_bytes((json.dumps(current, indent=1) + "\n").encode())
         print(f"storage layout: wrote {BASELINE}")
-        return 0
-    if args.against:
-        print(f"storage layout: only appends to {args.against}")
         return 0
     if current != baseline:
         parser.exit(1, f"error: rows were appended: record them with --write and commit {BASELINE}\n")

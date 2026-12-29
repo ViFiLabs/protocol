@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {ForkFixture} from "test/ForkFixture.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+
+/// @notice The selectors and return sizes of the contracts around the core that another contract has built in: the
+/// three hooks, the keeper, the factory, the oracle gate and its zk verifier
+/// @dev The callers are the core and its libraries, the vault, the PoolManager, the factory, the keeper, and the gate
+/// and zk verifier between themselves. Every selector is a literal, taken from `cast sig` of the signature beside it,
+/// and every size is counted in words. A selector read off the contract would follow a changed signature and prove
+/// nothing. Each call goes to a live deployment: a gated function must answer with its own refusal, which a missing
+/// selector cannot (none of these contracts has a fallback, so an unknown selector reverts with no data)
+contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant WORD = 32;
+    // A PoolKey: two currencies, the fee, the tick spacing and the hook.
+    uint256 internal constant KEY_WORDS = 5;
+    // A poke answers whether the print was accepted, the new rate and the reject reason.
+    uint256 internal constant POKE_WORDS = 3;
+    bytes4 internal constant NOT_POOL_MANAGER = bytes4(keccak256("NotPoolManager()"));
+
+    MetaVifi internal meta;
+    ViFiFactory internal factory_;
+    bytes32 internal id;
+    ViFiFactory.CurrencyParams internal params;
+    address internal stranger = makeAddr("stranger");
+
+    function setUp() public override {
+        super.setUp();
+        meta = _deployGovernedCore(RR_MAX);
+        meta.setVault(lp);
+        factory_ = _deployFactory(meta);
+        meta.setFactory(address(factory_));
+        _deployKeeper(meta, factory_);
+        fundUSDC(lp, 2 * PROVISION);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), 2 * PROVISION);
+        meta.putFloat(2 * PROVISION);
+        vm.stopPrank();
+        address ssammHook_ = address(_deployHookFor(1_000));
+        params = ViFiFactory.CurrencyParams({
+            currencyName: "NGN",
+            rwaFiat: Addresses.CNGN,
+            rateSource: _gateFor("NGN"),
+            issuer: issuer,
+            provision: PROVISION,
+            premium: 66650670505745287797,
+            buffer: 0.5e18,
+            gamma: 0.002e18,
+            thetaMin: THETA_MIN,
+            alphaBps: ALPHA_BPS,
+            ssammA: 1_000,
+            ssammFee: 0,
+            ssammHook: ssammHook_,
+            varqHook: address(_deployVARQHookFor()),
+            vpammFee: 0,
+            vpammTickSpacing: 60
+        });
+        id = _admit(params);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        The ssAMM hook                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Called by the core's libraries, the factory and the keeper
+    function test_peripheryAbi_ssAMMHookKeepsItsViews() public view {
+        address hook = _ssamm();
+        _read(hook, 0x182148ef, "", KEY_WORDS * WORD); // poolKey()
+        _read(hook, 0x3a98ef39, "", WORD); // totalShares()
+        _read(hook, 0xce7c2ac2, abi.encode(issuer), WORD); // shares(address)
+        _read(hook, 0x2d9d5336, abi.encode(issuer), WORD); // pendingShares(address)
+        _read(hook, 0x75172a8b, "", 2 * WORD); // reserves()
+        _read(hook, 0x685150b8, "", 2 * WORD); // wadScales()
+        _read(hook, 0x9d0ee77b, abi.encode(Addresses.CNGN), WORD); // wadScale(address)
+        _read(hook, 0x455611f2, "", WORD); // amplification()
+        _read(hook, 0x56ca5851, "", WORD); // commitmentLock()
+    }
+
+    /// @dev Called by the core, except claimEscrow, which the keeper calls, and bindCurrency, which the factory calls
+    function test_peripheryAbi_ssAMMHookKeepsItsGatedCalls() public {
+        address hook = _ssamm();
+        bytes memory notCore = abi.encodeWithSelector(Errors.ssAMM__NotMetaVifi.selector);
+        BaseCustomAccounting.AddLiquidityParams memory add;
+        BaseCustomAccounting.RemoveLiquidityParams memory remove;
+        remove.deadline = type(uint256).max;
+
+        _refused(hook, 0xc2c18a57, abi.encode(issuer), notCore); // settleRent(address)
+        // addLiquidity((uint256,uint256,uint256,uint256,uint256,int24,int24,bytes32))
+        _refused(hook, 0x5cfd018a, abi.encode(add), notCore);
+        _refused(hook, 0x01780cc6, abi.encode(issuer, 1), notCore); // requestRemoveLiquidity(address,uint256)
+        // removeLiquidity((uint256,uint256,uint256,uint256,int24,int24,bytes32))
+        _refused(hook, 0xe43aa502, abi.encode(remove), notCore);
+        _refused(hook, 0x492e4fd8, abi.encode(issuer), notCore); // claimBook(address)
+        _refused(hook, 0xb8dc491b, abi.encode(address(meta), issuer), notCore); // sweep(address,address)
+        // claimEscrow(address)
+        _refused(hook, 0xf9b0631e, abi.encode(issuer), abi.encodeWithSelector(Errors.ssAMM__NotKeeper.selector));
+        // bindCurrency(address,bytes32)
+        _refused(hook, 0xc08ab6ff, abi.encode(meta, id), abi.encodeWithSelector(Errors.ssAMM__AlreadyBound.selector));
+    }
+
+    /// @dev The sizes the core's libraries and the keeper decode from calls that move state, read as the caller. The
+    /// payouts run with no lock open, so the hook holds each leg in escrow. claimEscrow and sweep move claims, so
+    /// they then run inside a lock
+    function test_peripheryAbi_ssAMMHookKeepsItsReturnSizes() public {
+        address hook = _ssamm();
+        _called(hook, address(meta), 0xc2c18a57, abi.encode(issuer), WORD); // settleRent(address)
+        _called(hook, address(meta), 0x01780cc6, abi.encode(issuer, 1), WORD); // requestRemoveLiquidity(address,uint256)
+
+        vm.warp(block.timestamp + ssAMMHook(hook).commitmentLock());
+        BaseCustomAccounting.RemoveLiquidityParams memory remove;
+        remove.deadline = block.timestamp;
+        remove.userInputSalt = bytes32(uint256(uint160(issuer)));
+        // removeLiquidity((uint256,uint256,uint256,uint256,int24,int24,bytes32))
+        _called(hook, address(meta), 0xe43aa502, abi.encode(remove), WORD);
+        _called(hook, address(meta), 0x492e4fd8, abi.encode(issuer), 2 * WORD); // claimBook(address)
+
+        IPoolManager(Addresses.POOL_MANAGER).unlock(abi.encode(hook));
+    }
+
+    /// @dev claimEscrow as the keeper calls it and sweep as the core does, both inside a lock
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        address hook = abi.decode(data, (address));
+        _called(hook, address(keeper), 0xf9b0631e, abi.encode(issuer), 2 * WORD); // claimEscrow(address)
+        _called(hook, address(meta), 0xb8dc491b, abi.encode(address(meta), issuer), 2 * WORD); // sweep(address,address)
+        return "";
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   The VARQ and vpAMM hooks                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev poolKey and varqCallback are the core's, the rest the factory's
+    function test_peripheryAbi_VARQHookKeepsItsSelectors() public {
+        address hook = address(meta.currency(id).varqKey.hooks);
+        _read(hook, 0x182148ef, "", KEY_WORDS * WORD); // poolKey()
+        assertEq(_addressAt(_read(hook, 0xd003d695, "", WORD), 0), address(meta), "metaVifi()");
+        assertEq(_addressAt(_read(hook, 0x3e413bee, "", WORD), 0), Addresses.USDC, "usdc()");
+        // bind(bytes32)
+        _refused(hook, 0x709152a1, abi.encode(id), abi.encodeWithSelector(Errors.VARQ__NotFactory.selector));
+        // varqCallback(bytes32,address,uint256,bytes)
+        _refused(
+            hook,
+            0x4d65c71c,
+            abi.encode(id, Addresses.USDC, 1, bytes("")),
+            abi.encodeWithSelector(Errors.VARQ__NotMetaVifi.selector)
+        );
+    }
+
+    /// @dev Called by the core's libraries, the factory and the keeper
+    function test_peripheryAbi_vpAMMHookKeepsItsSelectors() public {
+        address hook = address(vpammDoor);
+        PoolKey memory key = meta.currency(id).vpammKey;
+        PoolId poolId = PoolIdLibrary.toId(key);
+        _read(hook, 0x00bbf1e4, abi.encode(poolId), 2 * WORD); // reserves(bytes32)
+        _read(hook, 0x9d97e062, abi.encode(poolId), 2 * WORD); // priceReserves(bytes32)
+        assertEq(_addressAt(_read(hook, 0xd003d695, "", WORD), 0), address(meta), "metaVifi()");
+
+        bytes memory notCore =
+            abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMLiquidity.selector, address(stranger));
+        // deposit((address,address,uint24,int24,address),uint256,uint256)
+        _refused(hook, 0xd6d170cf, abi.encode(key, 1, 1), notCore);
+        // withdraw((address,address,uint24,int24,address),uint256,uint256)
+        _refused(hook, 0xac3267ff, abi.encode(key, 1, 1), notCore);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     The PoolManager's calls                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The callbacks each hook's address flags turn on, and the keeper's unlockCallback
+    function test_peripheryAbi_thePoolManagerKeepsItsCallbacks() public {
+        DataTypes.Currency memory c = meta.currency(id);
+        _checkCallbacks(address(c.ssammKey.hooks), c.ssammKey);
+        _checkCallbacks(address(c.varqKey.hooks), c.varqKey);
+        _checkCallbacks(address(vpammDoor), c.vpammKey);
+
+        // beforeRemoveLiquidity(address,(address,address,uint24,int24,address),(int24,int24,int256,bytes32),bytes)
+        _refused(
+            address(c.ssammKey.hooks), 0x21d0ee70, _liquidityArgs(c.ssammKey), abi.encodeWithSelector(NOT_POOL_MANAGER)
+        );
+        // beforeDonate(address,(address,address,uint24,int24,address),uint256,uint256,bytes)
+        _refused(
+            address(vpammDoor),
+            0xb6a8b0fa,
+            abi.encode(stranger, c.vpammKey, 1, 1, bytes("")),
+            abi.encodeWithSelector(NOT_POOL_MANAGER)
+        );
+        // unlockCallback(bytes)
+        _refused(
+            address(keeper),
+            0x91dd7346,
+            abi.encode(bytes("")),
+            abi.encodeWithSelector(Errors.Keeper__NotPoolManager.selector)
+        );
+    }
+
+    /// @dev beforeInitialize answers with its own selector, on a hook no pool names yet
+    function test_peripheryAbi_hooksAnswerBeforeInitializeInOneWord() public {
+        DataTypes.Currency memory c = meta.currency(id);
+        ssAMMHook freshssAMM = _deployHookFor(1_000);
+        VARQHook freshVARQ = _deployVARQHookFor();
+
+        _checkBeforeInitialize(address(freshssAMM), c.ssammKey);
+        _checkBeforeInitialize(address(freshVARQ), c.varqKey);
+        _checkBeforeInitialize(address(vpammDoor), c.vpammKey);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   The keeper and the factory                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The vault marks the venues through the keeper before it prices
+    function test_peripheryAbi_theVaultKeepsItsKeeperCall() public {
+        _called(address(keeper), stranger, 0xf599cf62, "", WORD); // markYield()
+    }
+
+    /// @dev vpammHook is the core's call, createCurrency and seedAmounts the keeper's
+    function test_peripheryAbi_factoryKeepsItsSelectors() public {
+        address factory = address(factory_);
+        assertEq(_addressAt(_read(factory, 0x9ae079fb, "", WORD), 0), address(vpammDoor), "vpammHook()");
+        _read(factory, 0x6059cc08, abi.encode(id), 2 * WORD); // seedAmounts(bytes32)
+        // createCurrency((string,address,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,
+        // uint256,address,address,uint24,int24))
+        _refused(factory, 0xec7c4655, abi.encode(params), abi.encodeWithSelector(Errors.Factory__NotKeeper.selector));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   The oracle gate and verifier              */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev rate, isStale and isPending are read by the core, rate by the keeper, isBound by the factory, and
+    /// lastAcceptedPublishedAt and poke by the zk verifier
+    function test_peripheryAbi_oracleGateKeepsItsSelectors() public {
+        address gate = address(oracleGate);
+        _read(gate, 0xee207024, abi.encode(id), WORD); // rate(bytes32)
+        _read(gate, 0xe35804f2, abi.encode(id), WORD); // isStale(bytes32)
+        _read(gate, 0xe531d8c7, abi.encode(id), WORD); // isPending(bytes32)
+        _read(gate, 0xe0d16cd8, abi.encode(id), WORD); // isBound(bytes32)
+        _read(gate, 0xf5118095, abi.encode(id), WORD); // lastAcceptedPublishedAt(bytes32)
+        _called(gate, stranger, 0x1504460f, abi.encode(id), POKE_WORDS * WORD); // poke(bytes32)
+    }
+
+    /// @dev Called by the gate that created the verifier
+    function test_peripheryAbi_oracleZkKeepsItsSelectors() public {
+        address zk = oracleGate.zk();
+        _read(zk, 0xbbcca700, abi.encode(id), 2 * WORD); // latestPrint(bytes32)
+        // proofRequests(bytes32), with the placeholder request the fixture binds
+        (bool ok, bytes memory data) = zk.staticcall(abi.encodePacked(bytes4(0xc34cf5c7), abi.encode(id)));
+        assertTrue(ok, "proofRequests(bytes32)");
+        assertEq(data, abi.encode(address(this), "https://test.example/", keccak256("fixture")), "proofRequests");
+
+        DataTypes.RateProofRequestParams memory request;
+        // registerProofRequest(bytes32,(address,uint8,uint64,string,bytes32))
+        _refused(
+            zk,
+            0x774bf9da,
+            abi.encode(id, request),
+            abi.encodeWithSelector(Errors.OracleZk__OnlyGate.selector, stranger)
+        );
+    }
+
+    /// @dev The ssAMM hook of the admitted currency
+    function _ssamm() internal view returns (address) {
+        return address(meta.currency(id).ssammKey.hooks);
+    }
+
+    /// @dev The three callbacks every hook has, each refused to anyone but the PoolManager
+    function _checkCallbacks(address hook, PoolKey memory key) internal {
+        bytes memory refusal = abi.encodeWithSelector(NOT_POOL_MANAGER);
+        // beforeInitialize(address,(address,address,uint24,int24,address),uint160)
+        _refused(hook, 0xdc98354e, abi.encode(stranger, key, uint160(1 << 96)), refusal);
+        // beforeAddLiquidity(address,(address,address,uint24,int24,address),(int24,int24,int256,bytes32),bytes)
+        _refused(hook, 0x259982e5, _liquidityArgs(key), refusal);
+        SwapParams memory swap = SwapParams({zeroForOne: true, amountSpecified: -1, sqrtPriceLimitX96: 0});
+        // beforeSwap(address,(address,address,uint24,int24,address),(bool,int256,uint160),bytes)
+        _refused(hook, 0x575e24b4, abi.encode(stranger, key, swap, bytes("")), refusal);
+    }
+
+    function _liquidityArgs(PoolKey memory key) internal view returns (bytes memory) {
+        ModifyLiquidityParams memory change;
+        return abi.encode(stranger, key, change, bytes(""));
+    }
+
+    function _checkBeforeInitialize(address hook, PoolKey memory key) internal {
+        bytes memory data = _called(
+            hook, Addresses.POOL_MANAGER, 0xdc98354e, abi.encode(address(factory_), key, uint160(1 << 96)), WORD
+        );
+        assertEq(data, abi.encode(bytes4(0xdc98354e)), "beforeInitialize");
+    }
+
+    /// @dev A view answers with exactly length bytes
+    function _read(address target, bytes4 selector, bytes memory args, uint256 length)
+        internal
+        view
+        returns (bytes memory data)
+    {
+        bool ok;
+        (ok, data) = target.staticcall(abi.encodePacked(selector, args));
+        assertTrue(ok, vm.toString(abi.encodePacked(selector)));
+        assertEq(data.length, length, vm.toString(abi.encodePacked(selector)));
+    }
+
+    /// @dev caller's call succeeds and answers with exactly length bytes
+    function _called(address target, address caller, bytes4 selector, bytes memory args, uint256 length)
+        internal
+        returns (bytes memory data)
+    {
+        vm.prank(caller);
+        bool ok;
+        (ok, data) = target.call(abi.encodePacked(selector, args));
+        assertTrue(ok, vm.toString(abi.encodePacked(selector)));
+        assertEq(data.length, length, vm.toString(abi.encodePacked(selector)));
+    }
+
+    /// @dev A stranger's call answers with exactly this revert
+    function _refused(address target, bytes4 selector, bytes memory args, bytes memory reason) internal {
+        vm.prank(stranger);
+        (bool ok, bytes memory data) = target.call(abi.encodePacked(selector, args));
+        assertFalse(ok, vm.toString(abi.encodePacked(selector)));
+        assertEq(data, reason, vm.toString(abi.encodePacked(selector)));
+    }
+
+    function _addressAt(bytes memory data, uint256 word) internal pure returns (address value) {
+        uint256 raw;
+        assembly ("memory-safe") {
+            raw := mload(add(data, mul(add(word, 1), 32)))
+        }
+        value = address(uint160(raw));
+    }
+}
