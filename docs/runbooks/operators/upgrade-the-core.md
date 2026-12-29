@@ -38,7 +38,7 @@ Before you queue, and after every execute, cancel every pending operation that y
 2. Publish the operation id and the logic address. Watch the timelock's `CallScheduled` event. Treat one that nobody announced as an incident, and cancel it.
 3. Anyone: check that the code at `<logic>` is the build of the tag.
 4. After the delay, Guardian Safe: `execute(<Core>, 0, <the same calldata>, 0x0, <salt>)`.
-5. Confirm: the proxy's implementation slot holds `<logic>`, and `upgrader()` and `upgradesLocked()` read as intended.
+5. Confirm: the proxy's implementation slot holds `<logic>`. Then read `upgrader()`, `governance()`, `usdc()`, `poolManager()` and `upgradesLocked()` on the proxy. An upgrade can change each of them.
 
 The call reverts with `Core__UpgradeDuringLock` if it runs inside a v4 lock. Send it as its own transaction. The calldata of an upgrade cannot call a `nonReentrant` function of the new logic: it reverts with `ReentrancyGuardReentrantCall`.
 

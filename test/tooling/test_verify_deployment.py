@@ -50,14 +50,25 @@ ADDRESSES_SOL = (
     f"    address internal constant RECLAIM_VERIFIER_BASE_SEPOLIA = {RECLAIM};\n"
     "}\n"
 )
-# Address-valued immutable slots per build. Every other build has one slot, which holds its own address.
-IMMUTABLE_SLOTS = {"MetaVifi": 5, "OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7}
+# The core's numbers as CONFIG gives them, in the order their slots follow the five address slots. The two grace
+# window bounds are read by the constructor only, so the core's code has no slot for them.
+LIMITS = {"i_rrMax": 1_500_000_000_000_000_000, "i_pauseMax": 604_800, "i_defendWindow": 86_400,
+          "i_defendCapBps": 2_500, "i_thetaMinFloor": 10_000_000_000_000_000,
+          "i_thetaMinCeiling": 500_000_000_000_000_000, "i_graceWindow": 604_800, "i_pendingLossWindow": 604_800}
+CONSTRUCTOR_ONLY = ("i_graceWindowFloor", "i_graceWindowCeiling")
+# Immutable slots per build. Every other build has one slot, which holds its own address.
+IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7}
 CURRENCY = "0x" + "c1" * 32
 CONFIG = (
     f"[governance.{CHAIN}]\n"
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
     + f'[upgrade.{CHAIN}]\ndelay = "3600"\n'
     + '[ayc.ramp]\ninitial_bps = 500\nstep_bps    = 500\nceiling_bps = 4_000\nwindow      = 604_800\n'
+    + '[core]\nrr_max = "1500000000000000000"\n'
+    + '[governance.windows]\npause_max           = 604800\ndefend_window = 86400\npending_loss_window = 604800\n'
+    + '[governance.caps]\ndefend_cap_bps = 2_500\n'
+    + '[termination]\ntheta_min_floor = "10000000000000000"\ntheta_min_ceiling = "500000000000000000"\n'
+    + 'grace_window = 604800\ngrace_window_floor = 86400\ngrace_window_ceiling = 2592000\n'
 )
 
 
@@ -79,7 +90,7 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
     """What each immutable slot of a correctly deployed contract holds."""
     governance = NAMES["VifiGovernance"]
     values = {
-        "MetaVifi": [governance, usdc, pm, TIMELOCK, where],
+        "MetaVifi": [governance, usdc, pm, TIMELOCK, where, *LIMITS.values()],
         "OracleGate": [governance, NAMES["OracleZk"]],
         "OracleZk": [NAMES["OracleGate"]],
         "VifiKeeper": [pm, CORE, NAMES["ViFiFactory"], permit2, usdc, governance],
@@ -88,6 +99,18 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
         "VifiUSDC": [usdc, usdc, CORE, governance, where, 6, (1 << 200) | 5],
     }.get(name, [where])
     return [int(value, 16) if isinstance(value, str) else value for value in values]
+
+
+def core_ast():
+    """The immutable declarations of the core. Slot i of the fake build is AST id i + 1, and the fifth slot is the
+    upgrade guard's address, which another source file declares."""
+    declared = [(1, "i_governance", "address"), (2, "usdc", "contract IERC20"), (3, "poolManager", "contract IPoolManager"),
+                (4, "i_upgrader", "address")]
+    declared += [(6 + i, name, "uint256") for i, name in enumerate(LIMITS)]
+    declared += [(90 + i, name, "uint256") for i, name in enumerate(CONSTRUCTOR_ONLY)]
+    return {"nodeType": "SourceUnit", "nodes": [{"nodeType": "ContractDefinition", "nodes": [
+        {"nodeType": "VariableDeclaration", "mutability": "immutable", "id": ident, "name": name,
+         "typeDescriptions": {"typeString": kind}} for ident, name, kind in declared]}]}
 
 
 def artifact(name):
@@ -107,6 +130,7 @@ def artifact(name):
         out["methodIdentifiers"] = {f"{door}(bytes32)": format(0x1000 + i, "08x") for i, door in enumerate(doors)}
         out["methodIdentifiers"]["zk()"] = "deadbeef"
     if name == "MetaVifi":
+        out["ast"] = core_ast()
         out["storageLayout"] = {"storage": [{"label": "x", "slot": "0", "offset": 0},
                                             {"label": "vault", "slot": str(VAULT_SLOT), "offset": VAULT_OFFSET}]}
     return out
@@ -902,6 +926,51 @@ class DeploymentVerifierTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shorter than its immutable slots"):
             vd.immutable_addresses("0x00", artifact_, addr(1))
 
+    # The core's numeric limits --------------------------------------------------------------------------------
+
+    def limit_slot(self, name):
+        return 5 + list(LIMITS).index(name)
+
+    def set_limit(self, name, value):
+        self.set_word("MetaVifi", self.limit_slot(name), hex(value))
+
+    def test_each_numeric_limit_of_the_logic_contract_must_be_the_configured_one(self):
+        honest = self.cast.codes[LOGIC]
+        for name, value in LIMITS.items():
+            with self.subTest(name):
+                self.cast.codes[LOGIC] = honest
+                self.set_limit(name, value + 1)
+                errors, _ = self.run_verify()
+                self.assertEqual(len(errors), 1, errors)
+                self.assertRefused(errors, f"the core's {name} is {value + 1}, config.toml gives")
+
+    def test_a_limit_the_core_does_not_read_after_construction_is_noted(self):
+        self.assertEqual(self.run_verify()[0], [])
+        for name in CONSTRUCTOR_ONLY:
+            self.assertNoted(f"holds no copy of {name}")
+
+    def test_a_build_without_an_ast_is_an_error_not_a_pass(self):
+        built = artifact("MetaVifi")
+        del built["ast"]
+        (self.root / "out" / "MetaVifi.sol" / "MetaVifi.json").write_text(json.dumps(built), encoding="utf-8")
+        self.assertRefused(self.run_verify()[0], "no AST")
+
+    def test_a_new_numeric_immutable_with_no_config_key_is_refused(self):
+        built = artifact("MetaVifi")
+        nodes = built["ast"]["nodes"][0]["nodes"]
+        nodes.append({"nodeType": "VariableDeclaration", "mutability": "immutable", "id": 99, "name": "i_newLimit",
+                      "typeDescriptions": {"typeString": "uint256"}})
+        (self.root / "out" / "MetaVifi.sol" / "MetaVifi.json").write_text(json.dumps(built), encoding="utf-8")
+        self.assertRefused(self.run_verify()[0], "i_newLimit has no config.toml key")
+
+    def test_an_immutable_the_core_source_does_not_declare_must_hold_the_logic_address(self):
+        self.set_word("MetaVifi", 4, hex(7))
+        self.assertRefused(self.run_verify()[0], "holds an immutable that MetaVifi.sol does not declare")
+
+    def test_a_config_without_a_limit_key_is_an_error_not_a_pass(self):
+        (self.root / "config.toml").write_text(CONFIG.replace("rr_max", "rr_maximum"), encoding="utf-8")
+        self.assertRefused(self.run_verify()[0], "limits: config.toml has no [core] rr_max")
+
     # Reclaim verifier -------------------------------------------------------------------------------------------
 
     def bind(self, verifier=RECLAIM, currency=CURRENCY):
@@ -1042,6 +1111,23 @@ class PinTableTest(unittest.TestCase):
         signature = "ProofRequestBound(bytes32,address,string,bytes32,uint8,uint64)"
         result = subprocess.run([cast, "sig-event", signature], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), vd.PROOF_REQUEST_BOUND)
+
+
+class CoreLimitTableTest(unittest.TestCase):
+    """The table of limits must cover the real core and name the keys the deploy helper reads."""
+
+    def test_the_table_names_every_numeric_immutable_of_the_core(self):
+        core = (ROOT / "src" / "MetaVifi.sol").read_text(encoding="utf-8")
+        declared = set(re.findall(r"^\s*uint256 (?:public |internal )?immutable (\w+);", core, re.M))
+        self.assertEqual(declared, set(vd.CORE_LIMITS))
+
+    def test_each_key_is_the_one_the_deploy_helper_reads_and_config_toml_holds(self):
+        deploy = (ROOT / "script" / "helpers" / "Deploy.sol").read_text(encoding="utf-8")
+        config = (ROOT / "config.toml").read_text(encoding="utf-8")
+        for name, (table, key) in vd.CORE_LIMITS.items():
+            with self.subTest(name):
+                self.assertIn(f'".{table}.{key}"', deploy)
+                self.assertGreater(vd.config_number(config, table, key), 0)
 
 
 class CastReadTest(unittest.TestCase):

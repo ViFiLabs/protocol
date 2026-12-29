@@ -55,6 +55,20 @@ INITIALIZABLE_SLOT = "0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c
 # The venue cap ramp: the fifth member of the registry at slot 21, one word per bound.
 RAMP_SLOT = 25
 RAMP_KEYS = ("initial_bps", "step_bps", "ceiling_bps", "window")
+# Core immutable -> (table, key) of config.toml, for every number the core's constructor takes. The code comparison
+# masks immutables and the core has no getter for these, so they are read out of the deployed logic code.
+CORE_LIMITS = {
+    "i_rrMax": ("core", "rr_max"),
+    "i_pauseMax": ("governance.windows", "pause_max"),
+    "i_defendWindow": ("governance.windows", "defend_window"),
+    "i_defendCapBps": ("governance.caps", "defend_cap_bps"),
+    "i_thetaMinFloor": ("termination", "theta_min_floor"),
+    "i_thetaMinCeiling": ("termination", "theta_min_ceiling"),
+    "i_graceWindow": ("termination", "grace_window"),
+    "i_graceWindowFloor": ("termination", "grace_window_floor"),
+    "i_graceWindowCeiling": ("termination", "grace_window_ceiling"),
+    "i_pendingLossWindow": ("governance.windows", "pending_loss_window"),
+}
 # The shortest upgrade delay the deploy accepts on Base mainnet, as in script/helpers/Deploy.sol.
 MIN_MAINNET_UPGRADE_DELAY = 7 * 24 * 3600
 # RoleGranted(bytes32,address,address) and RoleRevoked(bytes32,address,address), which the timelock emits.
@@ -509,6 +523,67 @@ def check_immutables(cast, root, names, errors):
     section(errors, "MetaVifi", check_immutable_addresses, cast, root, "MetaVifi", logic, core_values, errors)
 
 
+def immutable_declarations(artifact):
+    """AST id to (name, type) for each immutable the artifact's own source file declares. solc keys
+    immutableReferences by that id."""
+    tree = artifact.get("ast")
+    if not tree:
+        raise ValueError("the build artifact has no AST: build with ast = true in foundry.toml (make compile)")
+    found, pending = {}, [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, dict):
+            if node.get("nodeType") == "VariableDeclaration" and node.get("mutability") == "immutable":
+                found[str(node["id"])] = (node["name"], node["typeDescriptions"]["typeString"])
+            pending.extend(node.values())
+    return found
+
+
+def config_number(config_text, table, key):
+    value = read_table(config_text, table).get(key)
+    if value is None:
+        raise ValueError(f"config.toml has no [{table}] {key}")
+    return int(value.strip('"').replace("_", ""))
+
+
+def check_core_limits(cast, root, config_text, where, errors, notes):
+    """Every number built into the logic contract at `where` is the one config.toml gives."""
+    artifact = find_artifact(root, "MetaVifi")
+    declared = immutable_declarations(artifact)
+    references = artifact["deployedBytecode"].get("immutableReferences", {})
+    code = bytes.fromhex(cast.code(where)[2:])
+
+    def words(identifier):
+        found = set()
+        for span in references[identifier]:
+            end = span["start"] + span["length"]
+            if end > len(code):
+                raise ValueError(f"{where} is shorter than its immutable slots")
+            found.add(int.from_bytes(code[span["start"]:end], "big"))
+        return found
+
+    numbers = {name: identifier for identifier, (name, kind) in declared.items()
+               if kind != "address" and not kind.startswith("contract ")}
+    for name in sorted(set(numbers) - set(CORE_LIMITS)):
+        errors.append(f"the core's {name} has no config.toml key in CORE_LIMITS, so nothing checks it")
+    for name, (table, key) in CORE_LIMITS.items():
+        if name not in numbers:
+            errors.append(f"the build declares no {name}, so [{table}] {key} is not checked")
+        elif numbers[name] not in references:
+            notes.append(f"the core's code holds no copy of {name}: only the constructor reads it")
+        else:
+            wanted, actual = config_number(config_text, table, key), words(numbers[name])
+            if actual != {wanted}:
+                errors.append(f"the core's {name} is {', '.join(str(word) for word in sorted(actual))}, config.toml "
+                              f"gives [{table}] {key} = {wanted}")
+    # The one immutable declared outside MetaVifi.sol is the upgrade guard's copy of the logic contract's address.
+    for identifier in references:
+        if identifier not in declared and words(identifier) != {int(where, 16)}:
+            errors.append(f"the core at {where} holds an immutable that MetaVifi.sol does not declare")
+
+
 def check_initialized(cast, config_text, core, errors):
     """initialize ran once, with the ramp of config.toml. A proxy built without it lets anyone call it."""
     version = int(cast.storage(core, INITIALIZABLE_SLOT), 16) % 2**64
@@ -786,6 +861,7 @@ def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, confi
     section(errors, "pinned addresses", check_pins, cast, root, chain, names, errors, notes)
     section(errors, "immutables", check_immutables, cast, root, names, errors)
     config_text = (root / config_path).read_text(encoding="utf-8")
+    section(errors, "limits", check_core_limits, cast, root, config_text, names[IMPLEMENTATION], errors, notes)
     section(errors, "roles", check_roles, cast, record, names["VifiGovernance"], config_text, chain, errors)
     section(errors, "upgrade", check_upgrade, cast, config_text, chain, names, errors, notes)
     section(errors, "timelock roles", check_timelock_roles, cast, record, config_text, chain, names, errors)
