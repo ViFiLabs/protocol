@@ -48,12 +48,12 @@ Two rules:
 
 For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead.
 
-1. Build the new logic contract from a release tag, with the constructor arguments you intend. Its last argument is the upgrader: pass the same timelock unless the upgrade is meant to move it.
+1. Build from a release tag (`make compile`). Choose the constructor arguments. The last one is the upgrader: pass the same timelock unless the upgrade is meant to move it.
 2. Check the storage layout against the live release, from the new tag. It fails on a moved, retyped, resized or removed variable or struct member, and on a moved `AycStorage` or `OtcStorage` location:
    `git show <live tag>:tooling/storage_layout.json > /tmp/live_layout.json`
    `python3 tooling/check_storage_layout.py --against /tmp/live_layout.json`
    A live release with no `tooling/storage_layout.json` needs the file first: record it from that tag.
-3. Deploy the logic contract. It cannot be initialized on its own.
+3. Deploy the changed libraries and the logic contract: [Deploy and prove the code](#deploy-and-prove-the-code).
 4. Say what old records read under the new logic: [New state](#new-state) and [Running clocks](#running-clocks).
 5. Map every new or changed gated function: [Gated functions](#gated-functions).
 6. Check the deployed logic contract: [Check before you queue](#check-before-you-queue).
@@ -91,7 +91,18 @@ The core stores when a clock started and reads its length from the logic. Before
 
 1. Compare `bindMetaVifi` in `src/VifiGovernance.sol` at the new tag with the live release. List each added and each changed selector with its role.
 2. Before the execute, the Admin Safe sends `setTargetFunctionRole(<Core>, [<selector>], <role>)` for each one. The upgrade timelock cannot send it: it holds no role in `VifiGovernance`.
-3. After the execute, compare the live table with the compiled one. `tooling/verify_deployment.py` does this for the core, the keeper and the vault.
+3. After the execute, run `tooling/verify_deployment.py` from the new tag. It prints a `role table` error for each selector of the core, the keeper or the vault whose live role differs from the compiled one. It refuses an upgraded core for other reasons too.
+
+## Deploy and prove the code
+
+The core reaches eight libraries by `DELEGATECALL`. A library runs with the core's storage and USDC, and its address is fixed in the logic code.
+
+1. Deploy each library whose code changed, and each library that links a changed one. Use this order: `AycLib`, `OtcLib`, `GuarantorLib`, `WaterfallLib`, `AirlockLib`, `VARQLib`, `TerminationLib`, `MintLib`. Keep the live address of a library that did not change.
+2. Deploy the logic contract, linked to those addresses with one `--libraries <path>:<name>:<address>` flag each. Its arguments, in order: `usdc`, `poolManager`, `rrMax`, `governance`, `pauseMax`, `defendWindow`, `defendCapBps`, the termination bounds `(thetaMinFloor, thetaMinCeiling, graceWindow, graceWindowFloor, graceWindowCeiling, pendingLossWindow)`, `upgrader`. It cannot be initialized on its own.
+3. Sign with a keystore account (`--account`) or a hardware wallet. Never pass a private key.
+4. Record the eight library addresses and the logic address.
+5. Compare the code with the tag (the check in the next section).
+6. Rehearse the exact Safe batch on a fork of the live chain at the latest block. Then read the core's state on the fork.
 
 ## Check before you queue
 
@@ -114,21 +125,32 @@ It fails when:
 - upgrades are locked;
 - the live role table lacks a row of `VifiGovernance.sol`. It prints the `setTargetFunctionRole` call.
 
+Before the queue, a missing role row may stay open, because the Admin Safe can send it up to the execute. Fix every other failure first.
+
 Pass `--upgrader <address>` only when the upgrade is meant to move the upgrader. The check then reads that timelock's delay. Check its proposers, executors and cancellers by hand.
 
 ## Queue, watch, execute
 
 Before you queue, and after every execute, cancel every pending operation that you no longer mean to run.
 
-1. Owner Safe: `schedule(<Core>, 0, <upgradeToAndCall(<logic>, 0x)>, 0x0, <salt>, <delay>)` on the timelock.
+1. Owner Safe: `schedule(<Core>, 0, <upgradeToAndCall(<logic>, <data>)>, 0x0, <salt>, <delay>)` on the timelock. `<data>` is `0x`, or the call that fills [new state](#new-state).
 2. Publish the operation id and the logic address. Watch the timelock's `CallScheduled` event. Treat one that nobody announced as an incident, and cancel it.
-3. Anyone: check that the code at `<logic>` is the build of the tag.
-4. After the delay, Guardian Safe: `execute(<Core>, 0, <the same calldata>, 0x0, <salt>)`.
-5. Confirm: the proxy's implementation slot holds `<logic>`. Then read `upgrader()`, `governance()`, `usdc()`, `poolManager()` and `upgradesLocked()` on the proxy. An upgrade can change each of them.
+3. Anyone: run the [check](#check-before-you-queue) on `<logic>` from the tag.
+4. Before the execute, do [Before you execute](#before-you-execute).
+5. After the delay, Guardian Safe: `execute(<Core>, 0, <the same calldata>, 0x0, <salt>)`.
+6. Confirm: the proxy's implementation slot holds `<logic>`. Then read `upgrader()`, `governance()`, `usdc()`, `poolManager()` and `upgradesLocked()` on the proxy. An upgrade can change each of them.
 
 The call reverts with `Core__UpgradeDuringLock` if it runs inside a v4 lock. Send it as its own transaction. The calldata of an upgrade cannot call a `nonReentrant` function of the new logic: it reverts with `ReentrancyGuardReentrantCall`.
 
 The deployment checks compare the core with the genesis record. After an upgrade, every `make` recipe with a `check-*` prerequisite refuses, the propose recipes included, until the tool reads the upgrade's record.
+
+## Before you execute
+
+1. Run the [check](#check-before-you-queue) again. It must pass, so the Admin Safe has sent every mapping.
+2. Read the [running clocks](#running-clocks) again.
+3. List the scheduled Curator operations on the core (`OperationScheduled` on `VifiGovernance`). `AccessManager` hashes the caller, the target and the data, not a code version. So an operation that was reviewed against the old code runs on the new code, until `[governance.windows].admission_execution` after its delay. Cancel it, or check it again.
+4. Say if the upgrade moves `nav()`, theta or a fee. The executor is the Guardian Safe. Any account that holds a fully signed Safe transaction can send it, and so picks the block and can trade around the upgrade in the same transaction. If the upgrade moves a price or a share value, pause first and send the transaction privately.
+5. Renew the pause. One pause does not cover the wait: the longest pause and the mainnet delay are both 7 days, and a pause is over at its deadline.
 
 ## Security fix: keep the code private until it runs
 
@@ -136,8 +158,8 @@ Use this when the new code would show a live bug. This repo is public, so a comm
 
 1. Write, review and test the fix in a private repository. Compare the storage layout.
 2. Compute the `CREATE2` address of each changed library. Link the new logic against them.
-3. Compute the `CREATE2` address of the new logic with a random salt.
-4. Rehearse the execute batch on a fork. Do not add it to the Safe transaction service, which is public.
+3. Compute the `CREATE2` address of the new logic with a random salt. `CREATE2` fixes the code at that address. Do not queue a plain `CREATE` address before its code is deployed: it fixes only the deployer and its nonce, so the code could be chosen after the queue.
+4. Rehearse the execute batch on a fork, and run the [check](#check-before-you-queue) there. Do not add the batch to the Safe transaction service, which is public.
 5. If the bug can drain funds, the Guardian Safe pauses first.
 6. Owner Safe: queue `upgradeToAndCall(<logic>, 0x)`. The address has no code yet.
 7. Publish the operation id, the logic address, the deployer, the salt and the initcode hash. They fix the code now without showing it.
