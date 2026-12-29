@@ -280,7 +280,9 @@ library Errors {
     error Upgrade__NotAuthorized(address caller, bytes4 selector);
     /// @notice An upgrade of a contract around the core was called inside an open v4 lock
     error Upgrade__DuringLock();
-    /// @notice The new logic is made for another kind of contract
+    /// @notice The new address answers with the identity of another address, as a proxy of logic does
+    error Upgrade__DelegatedLogic(address logic);
+    /// @notice The new logic is made for another kind of contract, or a logic contract is built with no kind
     error Upgrade__WrongKind(DataTypes.UpgradeKind kind);
     /// @notice The new logic was built with another core
     error Upgrade__WrongCore(address core);

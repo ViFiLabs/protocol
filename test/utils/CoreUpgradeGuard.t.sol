@@ -9,63 +9,9 @@ import {ForkFixture} from "test/ForkFixture.sol";
 import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {IUpgradeId} from "src/interfaces/IUpgradeId.sol";
-import {CoreUpgradeGuard} from "src/utils/CoreUpgradeGuard.sol";
+import {GuardedLogic, MovableCore, NoUpgraderCore, UnknownKindLogic} from "test/utils/UpgradeMocks.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-
-/// @dev Test-only logic behind a proxy that runs the guard as an upgradeable contract around the core does
-contract GuardedLogic is UUPSUpgradeable, CoreUpgradeGuard, IUpgradeId {
-    DataTypes.UpgradeKind internal immutable i_kind;
-
-    constructor(address core, DataTypes.UpgradeKind kind) CoreUpgradeGuard(core) {
-        i_kind = kind;
-    }
-
-    /// @dev The proxy refuses empty call data, and there is no state to write
-    function initialize() external {}
-
-    /// @dev The identity check alone, as a contract runs it on the first logic it takes
-    function checkUpgradeId(address next, DataTypes.UpgradeKind kind) external view {
-        _checkUpgradeId(next, kind);
-    }
-
-    function upgradeId() external view returns (DataTypes.UpgradeKind, address) {
-        return (i_kind, i_core);
-    }
-
-    function _authorizeUpgrade(address next) internal view override {
-        _checkUpgrade(next, i_kind);
-    }
-}
-
-/// @dev Test-only core whose upgrader can be moved
-contract MovableCore {
-    address public upgrader;
-    IPoolManager public immutable poolManager;
-
-    constructor(address upgrader_, IPoolManager poolManager_) {
-        upgrader = upgrader_;
-        poolManager = poolManager_;
-    }
-
-    function move(address next) external {
-        upgrader = next;
-    }
-}
-
-/// @dev Adversarial logic: it answers upgradeId with an ordinal no kind has
-contract UnknownKindLogic {
-    address internal immutable i_core;
-
-    constructor(address core) {
-        i_core = core;
-    }
-
-    function upgradeId() external view returns (uint256, address) {
-        return (uint256(type(DataTypes.UpgradeKind).max) + 1, i_core);
-    }
-}
 
 /// @notice The upgrade guard over a live core and the Base PoolManager. This test contract is the core's upgrader
 contract CoreUpgradeGuardTest is ForkFixture, IUnlockCallback {
@@ -116,7 +62,8 @@ contract CoreUpgradeGuardTest is ForkFixture, IUnlockCallback {
 
     function test_checkUpgrade_revertsForLogicOfEveryOtherKind() public {
         uint256 last = uint256(type(DataTypes.UpgradeKind).max);
-        for (uint256 i = 0; i <= last; i++) {
+        // Unset is left out: no logic can be built with it.
+        for (uint256 i = 1; i <= last; i++) {
             DataTypes.UpgradeKind other = DataTypes.UpgradeKind(i);
             if (other == KIND) continue;
             address next = address(new GuardedLogic(address(meta), other));
@@ -148,6 +95,14 @@ contract CoreUpgradeGuardTest is ForkFixture, IUnlockCallback {
         proxy.upgradeToAndCall(next, "");
     }
 
+    /// @dev A proxy of the right logic answers upgradeId with that logic's kind and core
+    function test_checkUpgrade_revertsForAProxyOfMatchingLogic() public {
+        address logic = address(new GuardedLogic(address(meta), KIND));
+        address next = address(new ERC1967Proxy(logic, abi.encodeCall(GuardedLogic.initialize, ())));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Upgrade__DelegatedLogic.selector, logic));
+        proxy.upgradeToAndCall(next, "");
+    }
+
     function test_checkUpgrade_readsTheUpgraderAtEachCall() public {
         MovableCore core = new MovableCore(address(this), IPoolManager(Addresses.POOL_MANAGER));
         GuardedLogic moved = _proxyFor(address(core));
@@ -170,28 +125,42 @@ contract CoreUpgradeGuardTest is ForkFixture, IUnlockCallback {
     /*                    The identity check alone                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_checkUpgradeId_passesForAnyCaller() public {
+    function test_checkLogicId_passesForAnyCaller() public {
         address next = address(new GuardedLogic(address(meta), KIND));
         vm.prank(stranger);
-        proxy.checkUpgradeId(next, KIND);
+        proxy.checkLogicId(next, KIND);
     }
 
-    function test_checkUpgradeId_revertsForLogicOfAnotherKind() public {
+    function test_checkLogicId_revertsForLogicOfAnotherKind() public {
         address next = address(new GuardedLogic(address(meta), KIND));
         vm.expectRevert(abi.encodeWithSelector(Errors.Upgrade__WrongKind.selector, KIND));
-        proxy.checkUpgradeId(next, DataTypes.UpgradeKind.Factory);
+        proxy.checkLogicId(next, DataTypes.UpgradeKind.Factory);
     }
 
-    function test_checkUpgradeId_revertsForLogicOfAnotherCore() public {
+    function test_checkLogicId_revertsForLogicOfAnotherCore() public {
         MovableCore other = new MovableCore(address(this), IPoolManager(Addresses.POOL_MANAGER));
         address next = address(new GuardedLogic(address(other), KIND));
         vm.expectRevert(abi.encodeWithSelector(Errors.Upgrade__WrongCore.selector, address(other)));
-        proxy.checkUpgradeId(next, KIND);
+        proxy.checkLogicId(next, KIND);
+    }
+
+    /// @dev The identity check is all that stands in front of a beacon, which has no proxiableUUID to read
+    function test_checkLogicId_revertsForAProxyOfMatchingLogic() public {
+        address logic = address(new GuardedLogic(address(meta), KIND));
+        address next = address(new ERC1967Proxy(logic, abi.encodeCall(GuardedLogic.initialize, ())));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Upgrade__DelegatedLogic.selector, logic));
+        proxy.checkLogicId(next, KIND);
     }
 
     function test_constructor_revertsForACoreWithNoPoolManager() public {
         vm.expectRevert(bytes(""));
         new GuardedLogic(stranger, KIND);
+    }
+
+    function test_constructor_revertsForACoreWithNoUpgrader() public {
+        NoUpgraderCore core = new NoUpgraderCore(IPoolManager(Addresses.POOL_MANAGER));
+        vm.expectRevert(bytes(""));
+        new GuardedLogic(address(core), KIND);
     }
 
     function _proxyFor(address core) internal returns (GuardedLogic) {
