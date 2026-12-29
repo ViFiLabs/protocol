@@ -4,6 +4,7 @@ import "MetaVifi_depth_slice_rate_and_headroom.spec";
 
 // MV-HL-179c: a depth removal never lowers the headroom, and raises it by one unit at most.
 rule hlMvRemoveDepthLeavesTheHeadroomAsItWasOrOneUnitHigher(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepthEscrow.poolManagerOf(e));
     address ft = _AirlockDepthEscrow.fiatTokenOf(id);
     address rt = _AirlockDepthEscrow.redemptionTokenOf(id);
     require(ft != rt,

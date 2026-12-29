@@ -14,6 +14,7 @@ import "../setup/depth/MetaVifi_depth_slice_definitions.spec";
 
 // MV-HL-157: a depth removal never asks the pool for RT a whole exit would buy.
 rule hlMvRemoveDepthAsksAtMostThePoolReserveAWholeExitDoesNotNeed(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepth.poolManagerOf(e));
     uint256 poolRedemption;
     uint256 poolFiat;
     poolRedemption, poolFiat = _AirlockDepth.poolReserves(id);
@@ -28,6 +29,7 @@ rule hlMvRemoveDepthAsksAtMostThePoolReserveAWholeExitDoesNotNeed(env e, bytes32
 
 // MV-HL-170: a depth removal leaves the FT outside the pool and parked book as it was.
 rule hlMvRemoveDepthKeepsTheCirculatingFiat(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepth.poolManagerOf(e));
     address ft = _AirlockDepth.fiatTokenOf(id);
     address rt = _AirlockDepth.redemptionTokenOf(id);
     address pm = _AirlockDepth.poolManagerOf(e);
@@ -51,6 +53,7 @@ rule hlMvRemoveDepthKeepsTheCirculatingFiat(env e, bytes32 id, uint256 rOut) {
 
 // MV-HL-190: a depth removal the parked books cover leaves the core's pool position as it was.
 rule hlMvRemoveDepthTheParkedBooksCoverLeavesThePool(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepth.poolManagerOf(e));
     mathint poolPart = mvDepthPoolPart(id, rOut);
     uint256 positionBefore = _AirlockDepth.positionRedemptionOf(id);
 
@@ -65,6 +68,7 @@ rule hlMvRemoveDepthTheParkedBooksCoverLeavesThePool(env e, bytes32 id, uint256 
 // MV-RC-15: a depth removal can pull RT from the pool past what the parked books cover.
 // NOTE: The witness is found at one point, every pool at price one, block fields at zero, values no deployment holds.
 rule rcMvRemoveDepthCanPullFromThePool(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepth.poolManagerOf(e));
     uint256 poolRedemption;
     uint256 poolFiat;
     poolRedemption, poolFiat = _AirlockDepth.poolReserves(id);
@@ -84,6 +88,7 @@ rule rcMvRemoveDepthCanPullFromThePool(env e, bytes32 id, uint256 rOut) {
 
 // MV-RV-04: a depth removal refuses to pull more from the pool than the residual depth.
 rule rvMvRemoveDepthRefusesAPullAboveTheResidualDepth(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepth.poolManagerOf(e));
     uint256 residual = _AirlockDepth.residualDepth(id);
     mathint poolPart = mvDepthPoolPart(id, rOut);
     bool aboveResidual = poolPart > to_mathint(residual);
