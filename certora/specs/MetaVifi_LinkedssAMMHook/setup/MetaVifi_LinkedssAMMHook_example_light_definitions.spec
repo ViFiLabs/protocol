@@ -122,6 +122,18 @@ function msLightSwap(address pm, address caller, PoolIdLibrary.PoolKey key, Hook
     ghostPoolManagerSqrtPriceX96[pm][pid] = priceAfter;
     ghostPoolManagerTick[pm][pid] = tickAfter;
     ghostPoolManagerLiquidity128[pm][pid] = MS_LIGHT_LIQUIDITY();
+    // the hook's ledger moves by both legs, RT as currency0; the figure must be its constant product quote
+    address hookAt = key.hooks;
+    mathint rtReserve = ghostVpammReserve0128[hookAt][pid];
+    mathint ftReserve = ghostVpammReserve1128[hookAt][pid];
+    require(sellsRt
+            ? ftDelta * (rtReserve - rtDelta) <= ftReserve * (0 - rtDelta)
+                && (ftDelta + 1) * (rtReserve - rtDelta) > ftReserve * (0 - rtDelta)
+            : (0 - ftDelta) * (rtReserve - rtDelta) >= ftReserve * rtDelta
+                && (0 - ftDelta - 1) * (rtReserve - rtDelta) < ftReserve * rtDelta,
+        "SAFE: a run whose swap figure is not the hook's quote is no example");
+    ghostVpammReserve0128[hookAt][pid] = rtReserve - rtDelta;
+    ghostVpammReserve1128[hookAt][pid] = ftReserve - ftDelta;
     accountDeltaPoolManagerCVL(pm, caller, key.currency0, rtDelta);
     accountDeltaPoolManagerCVL(pm, caller, key.currency1, ftDelta);
     BalanceDeltaLibrary.BalanceDelta delta;
