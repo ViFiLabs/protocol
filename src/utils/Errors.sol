@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
+
 library Errors {
     error Vault__InvalidController(address controller);
     error Vault__ReceiverIsVault(address receiver);
@@ -273,6 +275,15 @@ library Errors {
     error Lens__ZeroMetaVifi();
 
     error Token__NotMetaVifi();
+
+    /// @notice An upgrade of a contract around the core was called by an account other than the core's upgrader
+    error Upgrade__NotAuthorized(address caller, bytes4 selector);
+    /// @notice An upgrade of a contract around the core was called inside an open v4 lock
+    error Upgrade__DuringLock();
+    /// @notice The new logic is made for another kind of contract
+    error Upgrade__WrongKind(DataTypes.UpgradeKind kind);
+    /// @notice The new logic was built with another core
+    error Upgrade__WrongCore(address core);
 
     /// @notice varqCallback was called by an address other than the core
     error VARQ__NotMetaVifi();

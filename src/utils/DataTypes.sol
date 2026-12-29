@@ -279,4 +279,22 @@ library DataTypes {
         uint128 reserve0;
         uint128 reserve1;
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       Upgrade types                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Which contract around the core a logic contract is for
+    /// @dev Append-only: an ordinal is never reused or moved. Unset is the zero value and names no contract
+    enum UpgradeKind {
+        Unset,
+        ssAMMHook,
+        VARQHook,
+        vpAMMHook,
+        Keeper,
+        Factory,
+        OracleGate,
+        OracleZk,
+        Lens
+    }
 }
