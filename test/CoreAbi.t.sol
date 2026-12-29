@@ -7,8 +7,8 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
-/// @notice The core's selectors and return sizes that contracts with no upgrade path have built in: the three hooks,
-/// the factory, the keeper, the vault and the venue adapters
+/// @notice The core's selectors and return sizes that other contracts have built in: the three hooks, the factory,
+/// the keeper, the vault and the venue adapters. An upgrade of the core does not change them with it
 /// @dev Every selector and size is a literal, taken from `cast sig` of the signature beside it. A selector read off
 /// MetaVifi would follow a changed signature and prove nothing. Each call goes to a live core through its proxy: a
 /// gated function must answer with its own refusal, which a missing selector cannot (the core has no fallback, so an

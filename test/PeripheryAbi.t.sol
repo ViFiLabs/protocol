@@ -114,10 +114,13 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
     }
 
     /// @dev The sizes the core's libraries and the keeper decode from calls that move state, read as the caller. The
-    /// payouts run with no lock open, so the hook holds each leg in escrow. claimEscrow and sweep move claims, so
-    /// they then run inside a lock
+    /// payouts run with no lock open, so the hook holds each leg in escrow. addLiquidity, claimEscrow and sweep need
+    /// an open lock
     function test_peripheryAbi_ssAMMHookKeepsItsReturnSizes() public {
         address hook = _ssamm();
+        BaseCustomAccounting.AddLiquidityParams memory add = _fundedDeposit(hook);
+        // addLiquidity((uint256,uint256,uint256,uint256,uint256,int24,int24,bytes32))
+        _calledInLock(hook, address(meta), 0x5cfd018a, abi.encode(add), WORD);
         _called(hook, address(meta), 0xc2c18a57, abi.encode(issuer), WORD); // settleRent(address)
         _called(hook, address(meta), 0x01780cc6, abi.encode(issuer, 1), WORD); // requestRemoveLiquidity(address,uint256)
 
@@ -129,15 +132,16 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         _called(hook, address(meta), 0xe43aa502, abi.encode(remove), WORD);
         _called(hook, address(meta), 0x492e4fd8, abi.encode(issuer), 2 * WORD); // claimBook(address)
 
-        IPoolManager(Addresses.POOL_MANAGER).unlock(abi.encode(hook));
+        _calledInLock(hook, address(keeper), 0xf9b0631e, abi.encode(issuer), 2 * WORD); // claimEscrow(address)
+        // sweep(address,address)
+        _calledInLock(hook, address(meta), 0xb8dc491b, abi.encode(address(meta), issuer), 2 * WORD);
     }
 
-    /// @dev claimEscrow as the keeper calls it and sweep as the core does, both inside a lock
+    /// @dev Makes the call _calledInLock asks for, with the PoolManager unlocked
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
-        address hook = abi.decode(data, (address));
-        _called(hook, address(keeper), 0xf9b0631e, abi.encode(issuer), 2 * WORD); // claimEscrow(address)
-        _called(hook, address(meta), 0xb8dc491b, abi.encode(address(meta), issuer), 2 * WORD); // sweep(address,address)
-        return "";
+        (address target, address caller, bytes4 selector, bytes memory args, uint256 length) =
+            abi.decode(data, (address, address, bytes4, bytes, uint256));
+        return _called(target, caller, selector, args, length);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -239,12 +243,25 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         _refused(factory, 0xec7c4655, abi.encode(params), abi.encodeWithSelector(Errors.Factory__NotKeeper.selector));
     }
 
+    /// @dev The keeper decodes the new currency's id
+    function test_peripheryAbi_factoryAnswersCreateCurrencyInOneWord() public {
+        ViFiFactory.CurrencyParams memory next = params;
+        next.currencyName = "ARS";
+        next.rateSource = _gateFor("ARS");
+        next.ssammHook = address(_deployHookFor(1_000));
+        next.varqHook = address(_deployVARQHookFor());
+        // createCurrency((string,address,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,
+        // uint256,address,address,uint24,int24))
+        bytes memory data = _calledInLock(address(factory_), address(keeper), 0xec7c4655, abi.encode(next), WORD);
+        assertEq(data, abi.encode(keccak256("ARS")), "createCurrency");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   The oracle gate and verifier              */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev rate, isStale and isPending are read by the core, rate by the keeper, isBound by the factory, and
-    /// lastAcceptedPublishedAt and poke by the zk verifier
+    /// @dev rate, isStale and isPending are read by the core, rate by the keeper, rate, isStale and isBound by the
+    /// factory, and lastAcceptedPublishedAt and poke by the zk verifier
     function test_peripheryAbi_oracleGateKeepsItsSelectors() public {
         address gate = address(oracleGate);
         _read(gate, 0xee207024, abi.encode(id), WORD); // rate(bytes32)
@@ -272,6 +289,21 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
             abi.encode(id, request),
             abi.encodeWithSelector(Errors.OracleZk__OnlyGate.selector, stranger)
         );
+    }
+
+    /// @dev A deposit for the Issuer, with the core holding both legs and approving the hook as it does
+    function _fundedDeposit(address hook) internal returns (BaseCustomAccounting.AddLiquidityParams memory add) {
+        DataTypes.Currency memory c = meta.currency(id);
+        deal(address(c.ft), address(meta), 1e18);
+        deal(c.rwaFiat, address(meta), 1e18);
+        vm.startPrank(address(meta));
+        IERC20(address(c.ft)).approve(hook, 1e18);
+        IERC20(c.rwaFiat).approve(hook, 1e18);
+        vm.stopPrank();
+        add.amount0Desired = 1e18;
+        add.amount1Desired = 1e18;
+        add.deadline = block.timestamp;
+        add.userInputSalt = bytes32(uint256(uint160(issuer)));
     }
 
     /// @dev The ssAMM hook of the admitted currency
@@ -325,6 +357,14 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         (ok, data) = target.call(abi.encodePacked(selector, args));
         assertTrue(ok, vm.toString(abi.encodePacked(selector)));
         assertEq(data.length, length, vm.toString(abi.encodePacked(selector)));
+    }
+
+    /// @dev _called, made inside a v4 lock as the keeper's operations are
+    function _calledInLock(address target, address caller, bytes4 selector, bytes memory args, uint256 length)
+        internal
+        returns (bytes memory)
+    {
+        return IPoolManager(Addresses.POOL_MANAGER).unlock(abi.encode(target, caller, selector, args, length));
     }
 
     /// @dev A stranger's call answers with exactly this revert
