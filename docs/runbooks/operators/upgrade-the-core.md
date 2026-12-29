@@ -56,6 +56,7 @@ For a fix whose code would show a live bug, follow [Security fix](#security-fix-
 3. Deploy the logic contract. It cannot be initialized on its own.
 4. Say what old records read under the new logic: [New state](#new-state) and [Running clocks](#running-clocks).
 5. Map every new or changed gated function: [Gated functions](#gated-functions).
+6. Check the deployed logic contract: [Check before you queue](#check-before-you-queue).
 
 ## New state
 
@@ -91,6 +92,29 @@ The core stores when a clock started and reads its length from the logic. Before
 1. Compare `bindMetaVifi` in `src/VifiGovernance.sol` at the new tag with the live release. List each added and each changed selector with its role.
 2. Before the execute, the Admin Safe sends `setTargetFunctionRole(<Core>, [<selector>], <role>)` for each one. The upgrade timelock cannot send it: it holds no role in `VifiGovernance`.
 3. After the execute, compare the live table with the compiled one. `tooling/verify_deployment.py` does this for the core, the keeper and the vault.
+
+## Check before you queue
+
+The proxy accepts any logic contract that answers `proxiableUUID`. It does not read the new upgrader. A logic contract built with `VifiGovernance` as the upgrader removes the delay. One built with another contract, for example USDC, ends upgrades for good.
+
+Run this from the release tag, after `make compile`. Run it again before the execute. On Base mainnet pass `--rpc` twice, with two providers.
+
+```
+python3 tooling/check_upgrade_logic.py --chain <chainId> --rpc <url> --core <Core> --logic <logic> \
+  --library AycLib=<address> --library AirlockLib=<address> --library WaterfallLib=<address> \
+  --library TerminationLib=<address> --library OtcLib=<address> --library GuarantorLib=<address> \
+  --library VARQLib=<address> --library MintLib=<address>
+```
+
+It fails when:
+
+- the logic contract or a library is not the build of this checkout;
+- `upgrader()`, `governance()`, `usdc()` or `poolManager()` differ from the proxy's;
+- a numeric limit in the logic code differs from `config.toml`;
+- upgrades are locked;
+- the live role table lacks a row of `VifiGovernance.sol`. It prints the `setTargetFunctionRole` call.
+
+Pass `--upgrader <address>` only when the upgrade is meant to move the upgrader. The check then reads that timelock's delay. Check its proposers, executors and cancellers by hand.
 
 ## Queue, watch, execute
 

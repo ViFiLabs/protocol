@@ -21,6 +21,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// contract is the upgrader, except in the timelock tests
 contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
     uint256 internal constant SHORTER_PAUSE_MAX = 6 days;
+    uint256 internal constant SHORTEST_PAUSE_MAX = 5 days;
     uint256 internal constant FLOAT = 1_000e6;
     uint256 internal constant DELAY = 7 days;
 
@@ -214,6 +215,42 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
         assertTrue(core.upgradesLocked(), "the two Safes together lock it");
     }
 
+    /// @dev The second upgrade runs through the logic contract the first one installed, so it proves that logic can
+    /// still be replaced by the timelock
+    function test_timelock_runsASecondUpgradeThroughTheLogicTheFirstOneInstalled() public {
+        (TimelockController timelock, MetaVifi core) = _timelockedCore();
+        _fund(core);
+        address second = address(_implementation(SHORTER_PAUSE_MAX, address(timelock)));
+        _upgradeThroughTimelock(timelock, core, second);
+        address third = address(_implementation(SHORTEST_PAUSE_MAX, address(timelock)));
+        _upgradeThroughTimelock(timelock, core, third);
+
+        assertEq(CoreProxy.implementationOf(address(core)), third, "the second hop ran");
+        assertEq(core.upgrader(), address(timelock), "the timelock can still upgrade");
+        assertEq(core.aU(), FLOAT, "the float survives both");
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__PauseDurationExceedsMax.selector, SHORTER_PAUSE_MAX, SHORTEST_PAUSE_MAX)
+        );
+        core.pause(true, bytes32(0), SHORTER_PAUSE_MAX);
+    }
+
+    /// @dev The proxy does not read the new logic's upgrader, so the operator checks it before the queue
+    function test_timelock_aLogicBuiltWithAnotherUpgraderEndsItsUpgrades() public {
+        (TimelockController timelock, MetaVifi core) = _timelockedCore();
+        address second = address(_implementation(SHORTER_PAUSE_MAX, Addresses.USDC));
+        _upgradeThroughTimelock(timelock, core, second);
+        assertEq(core.upgrader(), Addresses.USDC, "accepted");
+
+        address third = address(_implementation(SHORTEST_PAUSE_MAX, address(timelock)));
+        vm.prank(address(timelock));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.Core__NotAuthorized.selector, address(timelock), UUPSUpgradeable.upgradeToAndCall.selector
+            )
+        );
+        core.upgradeToAndCall(third, "");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                            Helpers                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -241,6 +278,15 @@ contract CoreUpgradeTest is ForkFixture, IUnlockCallback {
             _terminationParams(),
             upgrader_
         );
+    }
+
+    function _upgradeThroughTimelock(TimelockController timelock, MetaVifi core, address next) internal {
+        bytes memory data = abi.encodeCall(core.upgradeToAndCall, (next, ""));
+        vm.prank(ownerSafe);
+        timelock.schedule(address(core), 0, data, bytes32(0), bytes32(0), DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
+        vm.prank(guardianSafe);
+        timelock.execute(address(core), 0, data, bytes32(0), bytes32(0));
     }
 
     /// @dev A core whose upgrader is the timelock the deploy builds, with this contract as the deploy key
