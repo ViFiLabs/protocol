@@ -254,7 +254,7 @@ own code. The index lists the joint scenes under
 No verification run edits a file under `src/`. A thin contract inherits from the audited one and exposes what a rule
 has to read: internal state with no getter, or an internal derivation. Each harness function forwards to the real
 internal code over real storage, so the harness adds no arithmetic and no storage of its own
-([`MetaVifiHarness.sol`](../certora/harnesses/MetaVifiHarness.sol#L37-L43)).
+([`MetaVifiHarness.sol`](../certora/harnesses/MetaVifiHarness.sol#L39-L45)).
 
 ```solidity
     // The vpAMM position's fiat leg at the live price, as CoreLib.reserves reads it; zero for an unregistered id,
@@ -297,7 +297,7 @@ An external function can be left out of a scene for several reasons.
 
 - It does not change state. Parametric rules and invariants are about how state changes, so read-only functions are
   dropped everywhere
-  ([`EXCLUDED_FUNCTION_MV`](../certora/specs/MetaVifi/setup/MetaVifi_base.spec#L25-L27)).
+  ([`EXCLUDED_FUNCTION_MV`](../certora/specs/MetaVifi/setup/MetaVifi_base.spec#L26-L28)).
 
 ```solidity
 definition EXCLUDED_FUNCTION_MV(method f) returns bool =
@@ -468,8 +468,8 @@ function setupEnv(env e) {
 
 In the core, a currency is a row keyed by its id. Almost no property reasons about two currencies at once, yet every
 extra key costs the prover a great deal of work. So the setup pins two unknown but fixed ids
-([`MetaVifi_base.spec`](../certora/specs/MetaVifi/setup/MetaVifi_base.spec#L42-L53)), and two yield venues the same
-way ([`MetaVifi_base.spec`](../certora/specs/MetaVifi/setup/MetaVifi_base.spec#L55-L67)). Neither id is zero: an id
+([`MetaVifi_base.spec`](../certora/specs/MetaVifi/setup/MetaVifi_base.spec#L43-L54)), and two yield venues the same
+way ([`MetaVifi_base.spec`](../certora/specs/MetaVifi/setup/MetaVifi_base.spec#L56-L68)). Neither id is zero: an id
 is the hash of a currency name, and id zero holds the global pause. By default the two ids are required to be equal,
 so the core holds one currency
 ([`setupMetaVifiCurrencyIdFold`](../certora/specs/MetaVifi/setup/currency/MetaVifi_currency_single.spec#L923-L932)). The
@@ -498,7 +498,7 @@ are bounded in the token model ([`MAX_ERC20_USERS`](../certora/specs/shared/toke
 write of a vault share balance must name one of them
 ([`VifiUSDC_storage.spec`](../certora/specs/vault/VifiUSDC/setup/core/VifiUSDC_storage.spec#L21-L26)). The core bounds its
 currencies and its venues the same way
-([`MAX_CURRENCY_IDS`](../certora/specs/MetaVifi/setup/MetaVifi_base.spec#L31-L37)). A bug that shows only with one
+([`MAX_CURRENCY_IDS`](../certora/specs/MetaVifi/setup/MetaVifi_base.spec#L32-L38)). A bug that shows only with one
 more holder, currency or venue is not caught. Where a scene has bounds, its card on the index lists them.
 
 ```solidity
