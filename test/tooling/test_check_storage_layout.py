@@ -15,6 +15,8 @@ import check_storage_layout as layout
 from check_event_surface import strip_comments
 
 DECLARATION = re.compile(r"(abstract\s+)?\bcontract\s+(\w+)\s+is\s+([^{]*)\{")
+# The tests here read base names, so none of these may be imported under another name.
+ALIASED_BASE = re.compile(r"\b(UUPSUpgradeable|Initializable|LogicId|UUPSLogic)\s+as\s+\w+")
 # The contracts that may define upgradeToAndCall: the core, and the zk verifier, which guards it against reentry.
 UPGRADE_ENTRY_OWNERS = {"MetaVifi", "OracleZk"}
 
@@ -25,6 +27,8 @@ def upgrade_faults(files):
     faults = []
     for path, text in files.items():
         code = strip_comments(text)
+        for alias in ALIASED_BASE.findall(code):
+            faults.append(f"{path}: imports {alias} under another name")
         if "ERC1967Utils" in code:
             faults.append(f"{path}: names ERC1967Utils, which sets an implementation with no check")
         for function in ("_disableInitializers", "_checkProxy"):
@@ -204,6 +208,9 @@ class UpgradeBaseTest(unittest.TestCase):
         for function in ("_disableInitializers", "_checkProxy"):
             self.assertEqual(upgrade_faults({"A.sol": f"function {function}() internal override {{}}"}),
                              [f"A.sol: replaces {function}"])
+        for name in ("UUPSUpgradeable", "Initializable", "LogicId", "UUPSLogic"):
+            self.assertEqual(upgrade_faults({"A.sol": f'import {{{name} as Base}} from "x.sol";'}),
+                             [f"A.sol: imports {name} under another name"])
 
 
 class ProxiedContractsTest(unittest.TestCase):
