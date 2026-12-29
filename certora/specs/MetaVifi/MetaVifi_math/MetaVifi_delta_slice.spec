@@ -11,8 +11,8 @@ import "../../shared/models/PoolManager_cvl.spec";
 import "../../shared/models/PoolManager_removal_tie_none.spec";
 import "../setup/math/MetaVifi_delta_slice_definitions.spec";
 
-// MV-HL-161: opening the vpAMM position leaves both of the protocol's open PoolManager balances unchanged.
-// UNSAFE: a harness copy of AirlockLib's private _mintvpAMM stands in for the library's
+// MV-HL-161: opening the vpAMM pool leaves both of the protocol's open PoolManager balances unchanged.
+// UNSAFE: a harness copy of AirlockLib's private genesis deposit stands in for the library's
 rule hlMvOpeningTheVpammPositionSettlesBothLegs(env e, bytes32 id, uint256 ftLeg, uint256 rtLeg) {
     requireAirlockDeltaPoolManagerApart();
     address pm = _AirlockDelta.poolManagerAddress();
