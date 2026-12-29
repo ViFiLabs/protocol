@@ -9,7 +9,13 @@ import {ForkFixture} from "test/ForkFixture.sol";
 import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {GuardedLogic, MovableCore, NoUpgraderCore, UnknownKindLogic} from "test/utils/UpgradeMocks.sol";
+import {
+    GuardedLogic,
+    MovableCore,
+    NoPoolManagerCore,
+    NoUpgraderCore,
+    UnknownKindLogic
+} from "test/utils/UpgradeMocks.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -153,6 +159,12 @@ contract CoreUpgradeGuardTest is ForkFixture, IUnlockCallback {
     }
 
     function test_constructor_revertsForACoreWithNoPoolManager() public {
+        address core = address(new NoPoolManagerCore(address(this)));
+        vm.expectRevert(bytes(""));
+        new GuardedLogic(core, KIND);
+    }
+
+    function test_constructor_revertsForAnAccountWithNoCode() public {
         vm.expectRevert(bytes(""));
         new GuardedLogic(stranger, KIND);
     }

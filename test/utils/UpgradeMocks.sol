@@ -50,6 +50,15 @@ contract NoUpgraderCore {
     }
 }
 
+/// @dev Adversarial core: it names an upgrader and no PoolManager
+contract NoPoolManagerCore {
+    address public upgrader;
+
+    constructor(address upgrader_) {
+        upgrader = upgrader_;
+    }
+}
+
 /// @dev Adversarial logic: it answers upgradeId with an ordinal no kind has
 contract UnknownKindLogic {
     address internal immutable i_core;
