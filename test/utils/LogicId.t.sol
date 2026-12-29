@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {MovableCore, PlainLogic} from "test/utils/UpgradeMocks.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -31,6 +32,22 @@ contract LogicIdTest is Test {
         PlainLogic logic = new PlainLogic(core, DataTypes.UpgradeKind.VARQHook);
         (,, address self) = PlainLogic(Clones.clone(address(logic))).upgradeId();
         assertEq(self, address(logic), "logic");
+    }
+
+    /// @dev The base closes the initializer, so logic that a beacon holds has nothing to remember
+    function test_constructor_closesTheInitializerOfTheLogic() public {
+        PlainLogic logic = new PlainLogic(core, DataTypes.UpgradeKind.VARQHook);
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        logic.initialize();
+    }
+
+    /// @dev A proxy's own storage stays open
+    function test_initialize_runsOnceThroughAProxy() public {
+        PlainLogic logic = new PlainLogic(core, DataTypes.UpgradeKind.VARQHook);
+        PlainLogic proxy = PlainLogic(Clones.clone(address(logic)));
+        proxy.initialize();
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        proxy.initialize();
     }
 
     function test_constructor_revertsWithNoKind() public {

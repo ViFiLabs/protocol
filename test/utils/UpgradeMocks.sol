@@ -22,6 +22,8 @@ contract GuardedLogic is UUPSLogic {
 /// @dev Test-only logic that a beacon would hold: it has an identity and no upgrade entry
 contract PlainLogic is LogicId {
     constructor(address core, DataTypes.UpgradeKind kind) LogicId(core, kind) {}
+
+    function initialize() external initializer {}
 }
 
 /// @dev Test-only core whose upgrader can be moved
