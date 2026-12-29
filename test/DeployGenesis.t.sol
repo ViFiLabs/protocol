@@ -34,7 +34,7 @@ contract DeployGenesisTest is Test {
     address internal curator = makeAddr("curator");
     address internal allocator = makeAddr("allocator");
     address internal guardian = makeAddr("guardian");
-    /// @dev The Admin and the Owner must hold code; two stand-in contracts deployed in `setUp`.
+    /// @dev Two stand-in contracts deployed in `setUp`. `Deploy.genesis` does not run `checkGovernanceCode`.
     address internal admin;
     address internal owner;
 
@@ -117,7 +117,6 @@ contract DeployGenesisTest is Test {
     function test_genesis_putsTheUpgradeTimelockBehindTheOwnerAndGuardian() public view {
         TimelockController t = g.upgradeTimelock;
         assertEq(g.metaVifi.upgrader(), address(t), "the core's upgrader");
-        assertFalse(g.metaVifi.upgradesLocked(), "upgrades open at genesis");
         assertEq(t.getMinDelay(), 3600, "the Base Sepolia delay");
         assertTrue(t.hasRole(t.PROPOSER_ROLE(), owner), "the Owner proposes");
         assertTrue(t.hasRole(t.CANCELLER_ROLE(), owner), "the Owner cancels");

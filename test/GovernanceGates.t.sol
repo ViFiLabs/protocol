@@ -939,10 +939,9 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.sweepssAMM.selector || selector == MetaVifi.accrueManagerFee.selector
             || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector
             || selector == MetaVifi.syncTheta.selector || selector == WRITE_DOWN
-            // The upgrade doors check the immutable upgrader themselves, and initialize is spent inside the
+            // The upgrade door checks the immutable upgrader itself, and initialize is spent inside the
             // proxy's construction. None is in the role table: test/CoreUpgrade.t.sol proves each gate.
-            || selector == MetaVifi.initialize.selector || selector == MetaVifi.lockUpgrades.selector
-            || selector == MetaVifi.upgradeToAndCall.selector;
+            || selector == MetaVifi.initialize.selector || selector == MetaVifi.upgradeToAndCall.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

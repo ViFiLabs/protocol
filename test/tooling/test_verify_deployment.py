@@ -50,15 +50,57 @@ ADDRESSES_SOL = (
     f"    address internal constant RECLAIM_VERIFIER_BASE_SEPOLIA = {RECLAIM};\n"
     "}\n"
 )
-# Address-valued immutable slots per build. Every other build has one slot, which holds its own address.
-IMMUTABLE_SLOTS = {"MetaVifi": 5, "OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7}
+# The core's numbers as CONFIG gives them, in the order their slots follow the five address slots. The two grace
+# window bounds are read by the constructor only, so the core's code has no slot for them.
+LIMITS = {"i_rrMax": 1_500_000_000_000_000_000, "i_pauseMax": 604_800, "i_defendWindow": 86_400,
+          "i_defendCapBps": 2_500, "i_thetaMinFloor": 10_000_000_000_000_000,
+          "i_thetaMinCeiling": 500_000_000_000_000_000, "i_graceWindow": 604_800, "i_pendingLossWindow": 604_800}
+CONSTRUCTOR_ONLY = ("i_graceWindowFloor", "i_graceWindowCeiling")
+# Immutable slots per build. Every other build has one slot, which holds its own address.
+IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7}
 CURRENCY = "0x" + "c1" * 32
 CONFIG = (
     f"[governance.{CHAIN}]\n"
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
     + f'[upgrade.{CHAIN}]\ndelay = "3600"\n'
     + '[ayc.ramp]\ninitial_bps = 500\nstep_bps    = 500\nceiling_bps = 4_000\nwindow      = 604_800\n'
+    + '[core]\nrr_max = "1500000000000000000"\n'
+    + '[governance.windows]\npause_max           = 604800\ndefend_window = 86400\npending_loss_window = 604800\n'
+    + '[governance.caps]\ndefend_cap_bps = 2_500\n'
+    + '[termination]\ntheta_min_floor = "10000000000000000"\ntheta_min_ceiling = "500000000000000000"\n'
+    + 'grace_window = 604800\ngrace_window_floor = 86400\ngrace_window_ceiling = 2592000\n'
 )
+
+
+# A cut of the role table VifiGovernance.sol compiles, written into the fake checkout: binder -> function -> role.
+ROLE_TABLE = {
+    "bindMetaVifi": {"setVault": "ADMIN_ROLE", "collectManagerFee": "OWNER_ROLE", "listAdapter": "CURATOR_ROLE",
+                     "pushToHub": "ALLOCATOR_ROLE", "deployIdle": "ALLOCATOR_ROLE", "pause": "GUARDIAN_ROLE"},
+    "bindKeeper": {"createCurrency": "CURATOR_ROLE", "addDepth": "ALLOCATOR_ROLE"},
+    "bindVault": {"setFees": "OWNER_ROLE", "setEpochTiming": "CURATOR_ROLE"},
+}
+# Selector -> (build, function, role constant) for each row of that table.
+SELECTORS = {0x2000 + i: row for i, row in enumerate(
+    (vd.BINDERS[binder], function, role) for binder, table in ROLE_TABLE.items() for function, role in table.items())}
+TARGETS = {"MetaVifi": CORE, "VifiKeeper": NAMES["VifiKeeper"], "VifiUSDC": NAMES["VifiUSDC"]}
+
+
+def write_governance_source(root):
+    lines = ["contract VifiGovernance {"]
+    for binder, table in ROLE_TABLE.items():
+        lines.append(f"    function {binder}(address target) external onlyAuthorized {{")
+        for role in dict.fromkeys(table.values()):
+            functions = [function for function, held in table.items() if held == role]
+            array = role.split("_")[0].lower() + "Selectors"
+            lines.append(f"        bytes4[] memory {array} = new bytes4[]({len(functions)});")
+            lines += [f"        {array}[{i}] = {vd.BINDERS[binder]}.{function}.selector;"
+                      for i, function in enumerate(functions)]
+            lines.append(f"        _bind(target, {array}, {role});")
+        lines.append("    }")
+    lines.append("    function _bind(address target, bytes4[] memory selectors, uint64 role) internal {}")
+    lines.append("}")
+    (root / "src").mkdir(exist_ok=True)
+    (root / vd.GOVERNANCE_SOURCE).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def git(cwd, *args):
@@ -79,7 +121,7 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
     """What each immutable slot of a correctly deployed contract holds."""
     governance = NAMES["VifiGovernance"]
     values = {
-        "MetaVifi": [governance, usdc, pm, TIMELOCK, where],
+        "MetaVifi": [governance, usdc, pm, TIMELOCK, where, *LIMITS.values()],
         "OracleGate": [governance, NAMES["OracleZk"]],
         "OracleZk": [NAMES["OracleGate"]],
         "VifiKeeper": [pm, CORE, NAMES["ViFiFactory"], permit2, usdc, governance],
@@ -88,6 +130,18 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
         "VifiUSDC": [usdc, usdc, CORE, governance, where, 6, (1 << 200) | 5],
     }.get(name, [where])
     return [int(value, 16) if isinstance(value, str) else value for value in values]
+
+
+def core_ast():
+    """The immutable declarations of the core. Slot i of the fake build is AST id i + 1, and the fifth slot is the
+    upgrade guard's address, which another source file declares."""
+    declared = [(1, "i_governance", "address"), (2, "usdc", "contract IERC20"), (3, "poolManager", "contract IPoolManager"),
+                (4, "i_upgrader", "address")]
+    declared += [(6 + i, name, "uint256") for i, name in enumerate(LIMITS)]
+    declared += [(90 + i, name, "uint256") for i, name in enumerate(CONSTRUCTOR_ONLY)]
+    return {"nodeType": "SourceUnit", "nodes": [{"nodeType": "ContractDefinition", "nodes": [
+        {"nodeType": "VariableDeclaration", "mutability": "immutable", "id": ident, "name": name,
+         "typeDescriptions": {"typeString": kind}} for ident, name, kind in declared]}]}
 
 
 def artifact(name):
@@ -106,7 +160,11 @@ def artifact(name):
         doors = vd.CURATED_GATE_DOORS + vd.GUARDIAN_GATE_DOORS
         out["methodIdentifiers"] = {f"{door}(bytes32)": format(0x1000 + i, "08x") for i, door in enumerate(doors)}
         out["methodIdentifiers"]["zk()"] = "deadbeef"
+    if name in TARGETS:
+        out["methodIdentifiers"] = {f"{function}(uint256)": format(selector, "08x")
+                                    for selector, (build, function, _) in SELECTORS.items() if build == name}
     if name == "MetaVifi":
+        out["ast"] = core_ast()
         out["storageLayout"] = {"storage": [{"label": "x", "slot": "0", "offset": 0},
                                             {"label": "vault", "slot": str(VAULT_SLOT), "offset": VAULT_OFFSET}]}
     return out
@@ -151,7 +209,6 @@ class FakeCast:
         self.implementation = LOGIC
         self.initialized = 1
         self.ramp = [500, 500, 4_000, 604_800]
-        self.locked = False
         self.min_delay = 3600
         anyone_but = [("PROPOSER_ROLE", "owner"), ("EXECUTOR_ROLE", "guardian"), ("CANCELLER_ROLE", "owner"),
                       ("CANCELLER_ROLE", "guardian")]
@@ -165,6 +222,8 @@ class FakeCast:
         self.chain = CHAIN
         # None maps every gate door to the role it should hold; a number maps every door to that role.
         self.selector_role = None
+        # (target, function) pairs that the live role table has no row for.
+        self.unmapped = set()
         # The Curator role's execution delay as the governance reports it. The config holds none.
         self.curator_delay = 0
         # A scheduled change of that delay: the value it moves to and the unix time it takes effect (0: none).
@@ -246,6 +305,10 @@ class FakeCast:
         if signature == "getTargetFunctionRole(address,bytes4)(uint64)":
             if self.selector_role is not None:
                 return [str(self.selector_role)]
+            if int(args[1], 16) in SELECTORS:
+                build, function, role = SELECTORS[int(args[1], 16)]
+                assert args[0].lower() == TARGETS[build]
+                return ["0" if (TARGETS[build], function) in self.unmapped else str(ROLE_IDS[role])]
             doors = vd.CURATED_GATE_DOORS + vd.GUARDIAN_GATE_DOORS
             door = doors[int(args[1], 16) - 0x1000]
             if door in vd.GUARDIAN_GATE_DOORS:
@@ -257,8 +320,6 @@ class FakeCast:
             if signature == "hasRole(bytes32,address)(bool)":
                 return ["true" if (args[0], args[1].lower()) in self.timelock_members else "false"]
             return [TIMELOCK_IDS[signature.split("(")[0]]]
-        if signature == "upgradesLocked()(bool)":
-            return ["true" if self.locked else "false"]
         holder = {CORE: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
                   NAMES["OracleGate"]: "gate", NAMES["VifiUSDC"]: "vault", NAMES["OracleZk"]: "zk",
                   NAMES["vpAMMHook"]: "hook"}[to]
@@ -324,6 +385,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         (self.root / "src").mkdir()
         (self.root / "src" / "A.sol").write_text("contract A {}", encoding="utf-8")
         (self.root / "config.toml").write_text(CONFIG, encoding="utf-8")
+        write_governance_source(self.root)
         (self.root / "script" / "helpers").mkdir(parents=True)
         (self.root / "script" / "helpers" / "Addresses.sol").write_text(ADDRESSES_SOL, encoding="utf-8")
         git(self.root, "add", ".")
@@ -383,6 +445,21 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast.ramp = [500, 500, 10_000, 604_800]
         self.assertRefused(self.run_verify()[0], "ramp's ceiling_bps is 10000")
 
+    def test_a_function_the_live_role_table_does_not_map_is_refused(self):
+        for build, function in (("MetaVifi", "listAdapter"), ("VifiKeeper", "addDepth"), ("VifiUSDC", "setFees")):
+            with self.subTest(function):
+                self.cast.unmapped = {(TARGETS[build], function)}
+                errors = self.run_verify()[0]
+                self.assertRefused(errors, f"governance maps {build}.{function}")
+                self.assertRefused(errors, "setTargetFunctionRole")
+
+    def test_a_table_row_the_build_has_no_function_for_is_refused(self):
+        path = self.root / "out" / "VifiKeeper.sol" / "VifiKeeper.json"
+        built = json.loads(path.read_text(encoding="utf-8"))
+        built["methodIdentifiers"] = {}
+        path.write_text(json.dumps(built), encoding="utf-8")
+        self.assertRefused(self.run_verify()[0], "the VifiKeeper build has no single createCurrency")
+
     def test_the_core_input_is_the_proxy_and_not_the_logic_contract(self):
         self.assertRefused(self.run_verify(supplied={"core": LOGIC})[0], "CORE")
 
@@ -417,11 +494,6 @@ class DeploymentVerifierTest(unittest.TestCase):
         vd.check_upgrade(self.cast, config, vd.MAINNET_CHAIN_ID,
                          {"MetaVifi": CORE, "TimelockController": TIMELOCK, vd.IMPLEMENTATION: LOGIC}, errors, [])
         self.assertRefused(errors, "mainnet minimum")
-
-    def test_locked_upgrades_are_noted_and_not_an_error(self):
-        self.cast.locked = True
-        self.assertEqual(self.run_verify()[0], [])
-        self.assertNoted("upgrades are locked")
 
     def test_a_missing_timelock_role_is_refused(self):
         self.cast.timelock_members.discard((TIMELOCK_IDS["EXECUTOR_ROLE"], HOLDERS["guardian"]))
@@ -902,6 +974,51 @@ class DeploymentVerifierTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shorter than its immutable slots"):
             vd.immutable_addresses("0x00", artifact_, addr(1))
 
+    # The core's numeric limits --------------------------------------------------------------------------------
+
+    def limit_slot(self, name):
+        return 5 + list(LIMITS).index(name)
+
+    def set_limit(self, name, value):
+        self.set_word("MetaVifi", self.limit_slot(name), hex(value))
+
+    def test_each_numeric_limit_of_the_logic_contract_must_be_the_configured_one(self):
+        honest = self.cast.codes[LOGIC]
+        for name, value in LIMITS.items():
+            with self.subTest(name):
+                self.cast.codes[LOGIC] = honest
+                self.set_limit(name, value + 1)
+                errors, _ = self.run_verify()
+                self.assertEqual(len(errors), 1, errors)
+                self.assertRefused(errors, f"the core's {name} is {value + 1}, config.toml gives")
+
+    def test_a_limit_the_core_does_not_read_after_construction_is_noted(self):
+        self.assertEqual(self.run_verify()[0], [])
+        for name in CONSTRUCTOR_ONLY:
+            self.assertNoted(f"holds no copy of {name}")
+
+    def test_a_build_without_an_ast_is_an_error_not_a_pass(self):
+        built = artifact("MetaVifi")
+        del built["ast"]
+        (self.root / "out" / "MetaVifi.sol" / "MetaVifi.json").write_text(json.dumps(built), encoding="utf-8")
+        self.assertRefused(self.run_verify()[0], "no AST")
+
+    def test_a_new_numeric_immutable_with_no_config_key_is_refused(self):
+        built = artifact("MetaVifi")
+        nodes = built["ast"]["nodes"][0]["nodes"]
+        nodes.append({"nodeType": "VariableDeclaration", "mutability": "immutable", "id": 99, "name": "i_newLimit",
+                      "typeDescriptions": {"typeString": "uint256"}})
+        (self.root / "out" / "MetaVifi.sol" / "MetaVifi.json").write_text(json.dumps(built), encoding="utf-8")
+        self.assertRefused(self.run_verify()[0], "i_newLimit has no config.toml key")
+
+    def test_an_immutable_the_core_source_does_not_declare_must_hold_the_logic_address(self):
+        self.set_word("MetaVifi", 4, hex(7))
+        self.assertRefused(self.run_verify()[0], "holds an immutable that MetaVifi.sol does not declare")
+
+    def test_a_config_without_a_limit_key_is_an_error_not_a_pass(self):
+        (self.root / "config.toml").write_text(CONFIG.replace("rr_max", "rr_maximum"), encoding="utf-8")
+        self.assertRefused(self.run_verify()[0], "limits: config.toml has no [core] rr_max")
+
     # Reclaim verifier -------------------------------------------------------------------------------------------
 
     def bind(self, verifier=RECLAIM, currency=CURRENCY):
@@ -1042,6 +1159,56 @@ class PinTableTest(unittest.TestCase):
         signature = "ProofRequestBound(bytes32,address,string,bytes32,uint8,uint64)"
         result = subprocess.run([cast, "sig-event", signature], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), vd.PROOF_REQUEST_BOUND)
+
+
+class RoleTableTest(unittest.TestCase):
+    def test_the_table_of_the_real_source_is_read_whole(self):
+        rows = vd.role_table(ROOT)
+        counts = {binder: sum(1 for row in rows if row[0] == binder) for binder in vd.BINDERS}
+        self.assertEqual(counts, {"bindMetaVifi": 19, "bindKeeper": 4, "bindVault": 2})
+        self.assertIn(("bindMetaVifi", "listAdapter", "CURATOR_ROLE"), rows)
+        self.assertIn(("bindMetaVifi", "deployIdle", "ALLOCATOR_ROLE"), rows)
+        self.assertEqual(len(rows), len({(binder, function) for binder, function, _ in rows}))
+        self.assertLessEqual({role for _, _, role in rows}, set(ROLE_IDS))
+
+    def read(self, old, new):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_governance_source(Path(tmp))
+            path = Path(tmp) / vd.GOVERNANCE_SOURCE
+            source = path.read_text(encoding="utf-8")
+            self.assertIn(old, source)
+            path.write_text(source.replace(old, new, 1), encoding="utf-8")
+            return vd.role_table(Path(tmp))
+
+    def test_a_source_the_tool_cannot_read_whole_is_refused(self):
+        cases = {
+            "cannot read every entry": ("curatorSelectors[0] = MetaVifi.listAdapter.selector;",
+                                        "curatorSelectors[0] = bytes4(0x01020304);"),
+            "does not bind each selector array once": ("_bind(target, curatorSelectors, CURATOR_ROLE);", ""),
+            "binds selectors outside": ("    function _bind(", "    function bindMore(address target) external {\n"
+                                        "        _bind(target, more, OWNER_ROLE);\n    }\n    function _bind("),
+            "has no bindVault": ("function bindVault", "function bindOther"),
+        }
+        for message, (old, new) in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                self.read(old, new)
+
+
+class CoreLimitTableTest(unittest.TestCase):
+    """The table of limits must cover the real core and name the keys the deploy helper reads."""
+
+    def test_the_table_names_every_numeric_immutable_of_the_core(self):
+        core = (ROOT / "src" / "MetaVifi.sol").read_text(encoding="utf-8")
+        declared = set(re.findall(r"^\s*uint256 (?:public |internal )?immutable (\w+);", core, re.M))
+        self.assertEqual(declared, set(vd.CORE_LIMITS))
+
+    def test_each_key_is_the_one_the_deploy_helper_reads_and_config_toml_holds(self):
+        deploy = (ROOT / "script" / "helpers" / "Deploy.sol").read_text(encoding="utf-8")
+        config = (ROOT / "config.toml").read_text(encoding="utf-8")
+        for name, (table, key) in vd.CORE_LIMITS.items():
+            with self.subTest(name):
+                self.assertIn(f'".{table}.{key}"', deploy)
+                self.assertGreater(vd.config_number(config, table, key), 0)
 
 
 class CastReadTest(unittest.TestCase):

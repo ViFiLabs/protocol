@@ -18,6 +18,7 @@ For proposers and for whoever runs monitoring. The core keeps these values in st
 | `silentSince(venue)`: when the venue's current silence was first found, unix seconds | `cast index address <venue> 24` | `cast to-dec <word>` |
 | `depthNextAt`: the earliest time the next depth move can run, unix seconds | `cast to-uint256 38` | `cast to-dec <word>` |
 | `defendSpentOf(id)`: the Allocator's spend in the current defend window, USDC 6 dp | `cast index bytes32 <id> 12` | `cast to-dec <word>` |
+| `defendWindowStartOf(id)`: when the current defend window started, unix seconds | `cast index bytes32 <id> 13` | `cast to-dec <word>` |
 | `genesisDOf(id)`: the ssAMM pool's `D` at genesis, WAD | `cast index bytes32 <id> 39` | `cast to-dec <word>` |
 | `otc(id)`, first word: the forward price `pFwd` (fiat per USD, WAD) and the floor `floorZF` (WAD) | `cast index bytes32 <id> 14` | `pFwd` is the last 32 hex characters, `floorZF` the 32 before them |
 | `otc(id)`, second word: `floorZR` and the reverse price `pRev` | The slot above plus 1: `python3 -c 'print(hex(int("<slot>", 16) + 1))'` | `floorZR` is the last 32 hex characters, `pRev` the 32 before them |

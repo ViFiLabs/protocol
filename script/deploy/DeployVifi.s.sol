@@ -24,8 +24,8 @@ import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.s
 ///
 /// ANY KEY MAY SIGN. `VifiGovernance` is constructed with the signing key in all five roles, so it
 /// passes every binder, and `sweepRoles` hands each role to its configured holder and stands the
-/// key down in the same broadcast. The only signer-related guard is on the holders: the Admin and
-/// the Owner must hold code (`Deploy.checkGovernanceCode`).
+/// key down in the same broadcast. The only signer-related guard is on the holders: the Admin,
+/// the Owner and the Guardian must hold code (`Deploy.checkGovernanceCode`).
 ///
 /// Chain binding lives at the invocation layer: the Makefile recipe pins `--chain-id`, which
 /// forge checks against the RPC before running. The rented addresses are this chain's
