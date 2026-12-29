@@ -63,7 +63,8 @@ function msRentDollarBooks() {
         "SCOPE: the core's idle USDC is the entry fees, the escrow and the rent left, so no loss waits");
 }
 
-// The tokens the close leaves: the vpAMM pulled, the parked tokens burned, the rest still out.
+// The tokens after the close: the vpAMM pulled, the parked tokens burned, the rest still out. The raw units in the
+// pool are v4's residue: a close leaves an empty ledger, so this is not a state the code produces.
 function msRentTokens() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -73,15 +74,15 @@ function msRentTokens() {
         "SCOPE: the rate the close locks, 1,329 and the vpAMM's price after the purchase, and nothing parked");
     require(ghostMvOneCurrencyXR256 == 2 && ghostERC20TotalSupply256[rt] == 2 && ghostERC20Balances128[rt][pm] == 2
         && ghostERC20Balances128[rt][_MetaVifi] == 0,
-        "SCOPE: the two raw redemption tokens the close's rounded pull leaves in the pool");
+        "SCOPE: two raw redemption tokens in the pool, v4's residue; a close leaves none");
     require(ghostERC20TotalSupply256[ft] == MS_SEED_FT() + MS_RENT_BUYER_FT() + 22
         && ghostERC20Balances128[ft][pm] == MS_SECOND_RESERVE_FT() + 22 && ghostERC20Balances128[ft][_MetaVifi] == 0
         && ghostERC20Balances128[ft][ghostMsSecondGuarantor]
             == MS_BOUGHT_FIAT() - MS_SECOND_FT() + MS_RENT_BUYER_FT(),
-        "SCOPE: the fiat tokens are the stable pool's, the second Guarantor's and the 22 raw units the pull leaves");
+        "SCOPE: fiat tokens of the stable pool, the second Guarantor and v4's 22 raw units of dust");
 }
 
-// The vpAMM the close leaves: the price the purchase left, four raw units of the core's liquidity in it.
+// v4's vpAMM after the close: the price the purchase left, four raw units of liquidity. The pin below keeps that dust.
 function msRentVpamm() {
     address pm = _MetaVifi.poolManager();
     bytes32 pid = msExamplePoolId();
@@ -93,6 +94,8 @@ function msRentVpamm() {
     require(ghostPoolManagerCurrencyDelta[pm][_MetaVifi][ghostMvOneCurrencyFt] == 0
         && ghostPoolManagerCurrencyDelta[pm][_MetaVifi][ghostMvOneCurrencyRt] == 0,
         "SCOPE: the core owes the PoolManager nothing and is owed nothing, as every earlier call leaves it");
+    vpammPinDrainedLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 2, 22,
+        79939999999999999978180, 2078121090818113585185781);
 }
 
 // The stable pool after the seed, a purchase with 4,000,000 cNGN and the second Guarantor's deposit.

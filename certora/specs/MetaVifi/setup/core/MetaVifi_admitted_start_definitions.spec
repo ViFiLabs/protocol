@@ -80,10 +80,10 @@ function requireMvStartBooks(env e) {
     requireInvariant reservationWithinFloat(e);
 }
 
-// v4's hook address flags: the low 14 bits, and the four the factory's vpammHook carries (beforeInitialize,
-// beforeAddLiquidity, beforeSwap, beforeDonate).
+// v4's hook address flags: the low 14 bits, and the five the factory's vpammHook carries (beforeInitialize,
+// beforeAddLiquidity, beforeSwap, beforeDonate, beforeSwapReturnDelta).
 definition MV_START_HOOK_MASK_CVL() returns mathint = 2^14;
-definition MV_START_VPAMM_HOOK_FLAGS_CVL() returns mathint = 2^13 + 2^11 + 2^7 + 2^5;
+definition MV_START_VPAMM_HOOK_FLAGS_CVL() returns mathint = 2^13 + 2^11 + 2^7 + 2^5 + 2^3;
 
 // The one currency's vpAMM key as registration writes it and nothing rewrites: the fiat and redemption tokens
 // sorted, the fiat token's side, a spacing v4 initializes, no pool fee, and the hook the factory names.

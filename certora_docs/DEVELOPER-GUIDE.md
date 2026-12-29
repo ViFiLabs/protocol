@@ -343,7 +343,7 @@ for each scene and category, the functions its parametric rules leave out.
 Every extra contract compiled into a run makes each rule slower, so a neighbour is answered by a few lines of CVL
 instead. No scene compiles the Uniswap v4 PoolManager: every caller meets it through CVL answers. An answer that drops
 something carries a tag saying what it drops, here the PoolManager's refusal of a call made outside an open lock
-([`PoolManager_cvl.spec`](../certora/specs/shared/models/PoolManager_cvl.spec#L8-L19)).
+([`PoolManager_cvl.spec`](../certora/specs/shared/models/PoolManager_cvl.spec#L9-L20)).
 
 ```solidity
 methods {

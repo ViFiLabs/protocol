@@ -5,14 +5,13 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
-import {Position} from "v4-core/src/libraries/Position.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MintLib} from "src/lib/MintLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 
 // MintLib.expansion and VARQLib.contraction on a scene of their own, over one free currency's storage, so a round trip
-// runs their real bodies against the vpAMM curve model; each function forwards its arguments unchanged.
+// runs their real bodies against the vpAMM ledger model; each function forwards its arguments unchanged.
 contract VARQCurveSliceHarness {
     using PoolIdLibrary for PoolKey;
 
@@ -87,7 +86,7 @@ contract VARQCurveSliceHarness {
         return otcOf[id].pRev;
     }
 
-    // The vpAMM key's fields, its pool id and the core's full-range position key, as CoreLib.priceFrame reads them.
+    // The vpAMM key's fields and its pool id.
     function vpammCurrency0Of(bytes32 id) external view returns (address) {
         return Currency.unwrap(currencies[id].vpammKey.currency0);
     }
@@ -110,10 +109,5 @@ contract VARQCurveSliceHarness {
 
     function vpammPoolIdOf(bytes32 id) external view returns (bytes32) {
         return PoolId.unwrap(currencies[id].vpammKey.toId());
-    }
-
-    function vpammPositionKeyOf(bytes32 id) external view returns (bytes32) {
-        (, int24 lower, int24 upper,,,) = CoreLib.priceFrame(poolManager, currencies[id].vpammKey);
-        return Position.calculatePositionKey(address(this), lower, upper, bytes32(0));
     }
 }

@@ -3,6 +3,7 @@
 // The currency's vpAMM key: its FT and RT, sorted, in the order ftIsCurrency0 names, the tick spacing whose full range
 // ends at the two ticks the rules price, and a hook that takes no part of a removal's legs.
 function mvRequireTheCurrencysOwnVpammKey(bytes32 id) {
+    setupPoolManager(_AirlockDepth.poolManagerOf());
     address ft = _AirlockDepth.fiatTokenOf(id);
     address rt = _AirlockDepth.redemptionTokenOf(id);
     address currency0 = _AirlockDepth.vpammCurrency0Of(id);

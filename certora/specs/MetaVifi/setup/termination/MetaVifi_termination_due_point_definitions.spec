@@ -7,6 +7,7 @@ definition MV_DUE_EXIT_AT() returns mathint = 1795564800;
 
 // The books of a registration paid from two vault deposits of 50,000 USDC, then one purchase of 1,000 USDC after the
 // rate rose 5%: the figures MetaVifi_round_trip_rate_rise_steps_definitions.spec states for that purchase.
+// Those figures keep v4's rounding from the registration, so this is not a state the code produces.
 function mvDuePointBooks(env e) {
     require(ghostMvCurrencyIdsLength == 1 && !ghostMvOneCurrencyTerminated,
         "SCOPE: the start has one registered currency, not closed yet");
@@ -15,7 +16,7 @@ function mvDuePointBooks(env e) {
         "SCOPE: the escrow after the purchase, its fee of 2 USDC booked for the vault, no hub and no rent");
     require(ghostMvOneCurrencyXR256 == 50950476190476190453420
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the pooled redemption tokens after the purchase, and the parked books the registration left");
+        "SCOPE: pooled redemption after the purchase, and parked books with v4's registration rounding");
     require(ghostMvAU256 == 9750000000 && ghostMvTU256 == 250000000 && ghostMvAResU256 == 0,
         "SCOPE: the float and the manager's fees of the two deposits, nothing reserved");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 111000000000,
@@ -47,6 +48,7 @@ function mvDuePointPools(env e) {
     address pm = _MetaVifi.poolManager();
     address ssHook = ghostMvOneCurrencySsammKeyHooks;
     mvRealVpammAt(633795035977594261458670733633, 41589, 407584347098855110096319);
+    mvRealVpammLedger(50950476190476190453420, 3260519084825600957105937);
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
         "SAFE: the two full-range prices at TickMath's own values, which the scene leaves to a monotone ghost");

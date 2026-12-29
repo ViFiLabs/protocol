@@ -1,4 +1,5 @@
 // NGN a week after its last holder sold back and the keeper took all the depth: 8 units of liquidity are left.
+// The units and the raw legs left are v4's residue, not figures shown to follow from the code's removal.
 
 import "../core/MetaVifi_deployment_bounds.spec";
 import "../core/MetaVifi_real_registration_definitions.spec";
@@ -124,6 +125,8 @@ function mvLeftoverPools() {
     mvRealRecordedDepth(eG);
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000, "SCOPE: the theta floor of 0.1, as the config sets");
+    vpammPinDrainedLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 2, 83,
+        40115966321999999978180, 4141119240816975576678872);
 }
 
 // The keys and hooks the factory writes, and the clocks: a breach open since the seed left, one week old, not enforced.

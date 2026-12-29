@@ -15,9 +15,9 @@ methods {
     function AirlockLib._checkKeys(bytes32, DataTypes.Currency memory, address) internal => NONDET;
 
     // AirlockLib, pool mutators; the pull runs as written.
-    // UNSAFE: writes no vpAMM position or depth book, no refusal
-    function AirlockLib._mintvpAMM(address, PoolIdLibrary.PoolKey memory, bool, uint256, uint256) internal
-        returns (uint128, uint256, uint256) => NONDET;
+    // UNSAFE: moves no leg to the hook, writes no vpAMM ledger or depth book, no refusal
+    function AirlockLib._depositvpAMM(address, PoolIdLibrary.PoolKey memory, uint256, uint256) internal
+        => NONDET;
     function AirlockLib.pushvpAMM(address, DataTypes.Currency storage, uint256, uint256) external
         returns (uint256, uint256) => NONDET;
     function AirlockLib.removeDepth(mapping(bytes32 => DataTypes.Currency) storage, address, bytes32, uint256)

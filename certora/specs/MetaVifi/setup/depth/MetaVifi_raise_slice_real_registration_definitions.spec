@@ -9,9 +9,9 @@ methods {
 }
 
 // The deployment's one rate source and one vpAMM hook, which the factory writes into every currency. The low fourteen
-// bits of a hook's address are the permissions the factory demands of it: 0x28a0 vpAMM, 0x2a88 ssAMM, 0x2888 VARQ.
+// bits of a hook's address are the permissions the factory demands of it: 0x28a8 vpAMM, 0x2a88 ssAMM, 0x2888 VARQ.
 definition MV_REAL_RATE_SOURCE() returns address = 0xd0000001;
-definition MV_REAL_VPAMM_HOOK() returns address = 0xd00028a0;
+definition MV_REAL_VPAMM_HOOK() returns address = 0xd00028a8;
 
 // One currency's registration at the client's config, its own hooks, Issuer and Issuer's token at given addresses.
 function mvRaisePinTheRegistration(env e, bytes32 id, address rwaFiat, address issuer, address ssHook,
@@ -63,7 +63,7 @@ function mvRaisePinTheBooksBetweenTheLosses(env e) {
     DataTypes.Currency ca = _MetaVifiRaise.currency(e, _MetaVifiRaise.currencyAt(0));
     DataTypes.Currency cb = _MetaVifiRaise.currency(e, _MetaVifiRaise.currencyAt(1));
     require(ca.zR == 0 && ca.zF == 0 && ca.xR <= 10,
-        "SCOPE: a close parks nothing and pools nothing but the raw units the pool's rounding keeps");
+        "SCOPE: a close parks nothing and pools nothing; the bound of 10 raw units is slack");
     require(cb.xR == 112592740681000000000001 && cb.zR == 0 && cb.zF == 363771051978986 && cb.lockedD == 0,
         "SCOPE: the live currency's token books as at the start, no locked rate");
     address venue = _MetaVifiRaise.adapters(e, 0);

@@ -4,7 +4,7 @@ Each numbered file breaks the contract above with one focused edit of a single l
 
 | # | What we test |
 |---|---|
-| [119](#vifikeeper-119) | the keeper's price band on a depth addition passes when either bound holds, not both.<br>Caught by: [`rvVkAddDepthRefusesAPoolPriceOutsideItsBand`](../../specs/VifiKeeper/VifiKeeper_issue_restatements.spec#L42) |
+| [119](#vifikeeper-119) | the keeper's price band on a depth addition passes when either bound holds, not both.<br>Caught by: [`rvVkAddDepthRefusesAPoolPriceOutsideItsBand`](../../specs/VifiKeeper/VifiKeeper_issue_restatements.spec#L36) |
 | [120](#vifikeeper-120) | the keeper asks Permit2 for a signature over a zero witness, so the Issuer's signature names no params.<br>Caught by: [`hlVkCreateCurrencyRegistersOnlyTheHooksTheIssuerSigned`](../../specs/VifiKeeper/VifiKeeper_issue_restatements_genesis.spec#L50) |
 | [137](#vifikeeper-137) | the keeper's stable pool calls ignore a pause of the whole protocol.<br>Caught by: [`rvVkEveryStablePoolEntryRefusesWhilePaused`](../../specs/VifiKeeper/VifiKeeper_reverts_paused.spec#L24) |
 | [138](#vifikeeper-138) | the keeper's stable pool calls ignore a pause of their currency.<br>Caught by: [`rvVkEveryStablePoolEntryRefusesWhilePaused`](../../specs/VifiKeeper/VifiKeeper_reverts_paused.spec#L24) |
@@ -14,7 +14,7 @@ Each numbered file breaks the contract above with one focused edit of a single l
 the keeper's price band on a depth addition passes when either bound holds, not both.
 
 - **Mutant:** [`119.sol`](119.sol)
-- **Caught by:** [`rvVkAddDepthRefusesAPoolPriceOutsideItsBand`](../../specs/VifiKeeper/VifiKeeper_issue_restatements.spec#L42)
+- **Caught by:** [`rvVkAddDepthRefusesAPoolPriceOutsideItsBand`](../../specs/VifiKeeper/VifiKeeper_issue_restatements.spec#L36)
 - **Reproduce (→ VIOLATED):** `./certora/mutations/run_mutation.sh VifiKeeper 119`
 - **Run on clean src:** `certoraRun certora/confs/VifiKeeper/issue_restatements.conf --rule rvVkAddDepthRefusesAPoolPriceOutsideItsBand`
 

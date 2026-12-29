@@ -8,9 +8,6 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -163,8 +160,8 @@ library VARQLibContractionCopy {
         uint256 available = exitF - fIn;
         uint256 required = Math.mulDiv(optR, rate, 1e18); // the fiat tokens the exercise burns
         uint256 exercised = optR;
-        // The pool rounds the buy-back up, in more than one step across a tick-bitmap word edge. When that
-        // leaves the exercise short, it covers what the fiat allows and the redemption tokens left over park.
+        // The pool rounds the buy-back up. When that leaves the exercise short, it covers what the fiat allows
+        // and the redemption tokens left over park.
         if (available < required) {
             exercised = exercisable(optR, available, required, rate);
             required = Math.mulDiv(exercised, rate, 1e18);
@@ -261,10 +258,7 @@ library VARQLibContractionCopy {
             SwapParams({zeroForOne: zeroForOne, amountSpecified: int256(rOut), sqrtPriceLimitX96: _limit(zeroForOne)}),
             ""
         );
-        (int128 fLeg, int128 rLeg) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
-        // forge-lint: disable-next-line(unsafe-typecast) , rLeg is the swap's specified (output) leg on an exact-out swap, which PoolManager returns positive (owed to the caller)
-        uint256 received = uint256(uint128(rLeg));
-        if (received != rOut) revert Errors.Core__IncompleteFill(received, rOut);
+        int128 fLeg = zeroForOne ? d.amount0() : d.amount1();
         // forge-lint: disable-next-line(unsafe-typecast) , fLeg is the swap's unspecified (input) leg on an exact-out swap, which PoolManager returns negative (owed by the caller); negating makes it positive
         fIn = uint256(uint128(-fLeg));
     }
@@ -283,11 +277,9 @@ library VARQLibContractionCopy {
         poolManager.settle();
     }
 
-    /// @dev The widest valid price limit in the swap's direction. It is not slippage control: the
-    /// contraction's bound on this leg is maxFIn, and a caller's is its own minimum on the output
-    /// @dev The extreme limit is deliberate. A tighter one would only guard against someone else moving
-    /// the price first, and only the core can move this pool: vpAMMHook refuses every other swapper,
-    /// liquidity change and donation. Core__IncompleteFill refuses a fill the pool cuts short
+    /// @dev The widest valid price limit in the swap's direction. The vpAMM hook prices the swap itself and
+    /// never reads the limit, so it is not slippage control: the contraction's bound on this leg is maxFIn,
+    /// and a caller's is its own minimum on the output
     function _limit(bool zeroForOne) private pure returns (uint160) {
         return zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
     }

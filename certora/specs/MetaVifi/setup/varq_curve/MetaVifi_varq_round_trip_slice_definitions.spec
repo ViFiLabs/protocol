@@ -32,6 +32,12 @@ persistent ghost mathint ghostMvTripPaid;
 // The fiat tokens the pool charged for the exit's buyback.
 persistent ghost mathint ghostMvTripCharged;
 
+// The sale's direction and pool, and the ledger it left.
+persistent ghost bool ghostMvTripZeroForOne;
+persistent ghost bytes32 ghostMvTripPool;
+persistent ghost mathint ghostMvTripReserve0;
+persistent ghost mathint ghostMvTripReserve1;
+
 // The quotient mulDiv returns for each product, divisor and rounding, so equal divisions have one answer.
 persistent ghost ghostMvTripQuotient(mathint, mathint, bool) returns uint256;
 
@@ -50,8 +56,8 @@ function setupMvVarqRoundTrip(bytes32 id) {
         ? _VarqCurve.vpammCurrency0Of(id) == ft && _VarqCurve.vpammCurrency1Of(id) == rt
         : _VarqCurve.vpammCurrency0Of(id) == rt && _VarqCurve.vpammCurrency1Of(id) == ft,
         "TRUSTED: registration keys the vpAMM pool on the two legs, in the order ftIsCurrency0 names");
-    require(!PM_HOOK_RETURNS_SWAP_DELTA(_VarqCurve.vpammHooksOf(id)),
-        "TRUSTED: the vpAMM hook returns no swap delta, so the pool's own step prices the swap");
+    require(to_mathint(_VarqCurve.vpammHooksOf(id)) % 16 == 8,
+        "TRUSTED: the vpAMM hook's flags return the before swap delta alone");
     require(ghostPoolManagerUnlocked[pm],
         "SCOPE: inside the core's open lock, which the core requires before either trade");
     require(ghostMvTripSold == 0 && ghostMvTripPaid == 0 && ghostMvTripCharged == 0,
@@ -65,38 +71,55 @@ function requireMvEqualRates(bytes32 id) {
     require(_VarqCurve.protocolRateOf(id) == rate, "SCOPE: the oracle rate equal to the protocol rate");
 }
 
-// The vpAMM swap with free legs, but for one fact of v4's curve: no liquidity moves between the two trades, so buying
-// back at least the redemption tokens sold charges at least the fiat tokens the sale paid. Price and tick free.
+// The vpAMM swap with a free unspecified leg, moving the hook's ledger by both legs. One fact of the constant product
+// binds the legs: with the ledger as the first trade left it, buying back at least the redemption tokens sold charges
+// at least the fiat tokens the sale paid. By arithmetic, with p <= y s / (x + s) paid for s sold into reserves (x, y),
+// a buy back of q >= s charges at least (y - p) q / (x + s - q) >= y q / (x + s) >= p.
 function mvTripSwapCVL(address pm, address caller, PoolIdLibrary.PoolKey key, Hooks.SwapParams params)
     returns BalanceDeltaLibrary.BalanceDelta {
+    address hookAt = key.hooks;
     bytes32 pid = ghostPoolManagerPoolId(key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks);
+    vpammRequireLedgerCVL(hookAt, pid);
+    mathint reserve0 = ghostVpammReserve0128[hookAt][pid];
+    mathint reserve1 = ghostVpammReserve1128[hookAt][pid];
+    mathint reserveIn = params.zeroForOne ? reserve0 : reserve1;
+    mathint reserveOut = params.zeroForOne ? reserve1 : reserve0;
     bool exactIn = params.amountSpecified < 0;
-    mathint specified;
-    mathint unspecified;
-    require(specified >= PM_MIN_INT128() && specified <= PM_MAX_INT128()
-        && unspecified >= PM_MIN_INT128() && unspecified <= PM_MAX_INT128(),
-        "ASSERT: SafeCastOverflow, both swap legs fit int128");
-    if (exactIn) {
-        require(specified >= params.amountSpecified && specified <= 0 && unspecified >= 0,
-            "TRUSTED: an exact input swap charges at most the input and pays a non negative output");
-        ghostMvTripSold = 0 - specified;
-        ghostMvTripPaid = unspecified;
-    } else {
-        require(specified <= params.amountSpecified && specified >= 0 && unspecified <= 0,
-            "TRUSTED: an exact output swap pays at most the output and charges a non positive input");
-        require(specified >= ghostMvTripSold => 0 - unspecified >= ghostMvTripPaid,
-            "TRUSTED: v4 charges at least what the sale paid to buy back at least the tokens sold");
-        ghostMvTripCharged = 0 - unspecified;
+    mathint specified = exactIn ? 0 - params.amountSpecified : to_mathint(params.amountSpecified);
+    if (reserveIn == 0 || (exactIn ? reserveOut == 0 : specified >= reserveOut)) {
+        revert("vpAMM__InsufficientReserves");
     }
-    mathint amount0 = params.zeroForOne == exactIn ? specified : unspecified;
-    mathint amount1 = params.zeroForOne == exactIn ? unspecified : specified;
-    mathint price;
-    mathint tick;
-    require(price >= PM_MIN_SQRT_PRICE() && price < PM_MAX_SQRT_PRICE()
-        && tick >= PM_MIN_TICK() && tick <= PM_MAX_TICK(),
-        "TRUSTED: the canonical PoolManager leaves the price and tick inside TickMath's band");
-    ghostPoolManagerSqrtPriceX96[pm][pid] = price;
-    ghostPoolManagerTick[pm][pid] = tick;
+    mathint unspecified;
+    mathint inAmount = exactIn ? specified : unspecified;
+    mathint outAmount = exactIn ? unspecified : specified;
+    require(unspecified >= 0 && outAmount < reserveOut,
+        "SAFE: an input is never negative and an output stays under the reserve");
+    // toUint128 on the new input reserve, then the int128 casts of both legs
+    if (reserveIn + inAmount > max_uint128 || inAmount > VPAMM_MAX_INT128() || outAmount > VPAMM_MAX_INT128()) {
+        revert("vpAMM SafeCast");
+    }
+    if (exactIn) {
+        ghostMvTripSold = specified;
+        ghostMvTripPaid = outAmount;
+        ghostMvTripZeroForOne = params.zeroForOne;
+        ghostMvTripPool = pid;
+    } else {
+        require(params.zeroForOne != ghostMvTripZeroForOne && pid == ghostMvTripPool
+            && reserve0 == ghostMvTripReserve0 && reserve1 == ghostMvTripReserve1 && specified >= ghostMvTripSold
+            => inAmount >= ghostMvTripPaid,
+            "SAFE: by the constant product arithmetic above");
+        ghostMvTripCharged = inAmount;
+    }
+    mathint newIn = reserveIn + inAmount;
+    mathint newOut = reserveOut - outAmount;
+    ghostVpammReserve0128[hookAt][pid] = params.zeroForOne ? newIn : newOut;
+    ghostVpammReserve1128[hookAt][pid] = params.zeroForOne ? newOut : newIn;
+    if (exactIn) {
+        ghostMvTripReserve0 = ghostVpammReserve0128[hookAt][pid];
+        ghostMvTripReserve1 = ghostVpammReserve1128[hookAt][pid];
+    }
+    mathint amount0 = params.zeroForOne ? 0 - inAmount : outAmount;
+    mathint amount1 = params.zeroForOne ? outAmount : 0 - inAmount;
     accountDeltaPoolManagerCVL(pm, caller, key.currency0, amount0);
     accountDeltaPoolManagerCVL(pm, caller, key.currency1, amount1);
     BalanceDeltaLibrary.BalanceDelta delta;

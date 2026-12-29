@@ -20,6 +20,7 @@ methods {
 
 // MV-HL-191: a depth removal moves exactly the dollars it exercises from the escrow to the hub.
 rule hlMvRemoveDepthMovesItsDollarsFromTheEscrowToTheHub(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepthHub.poolManagerOf(e));
     mathint escrowBefore = _AirlockDepthHub.escrowOf(id);
     mathint hubBefore = _AirlockDepthHub.hubOf(id);
 

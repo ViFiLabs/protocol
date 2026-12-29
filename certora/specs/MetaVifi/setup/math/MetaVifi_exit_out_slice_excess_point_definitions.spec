@@ -1,4 +1,4 @@
-// A currency as its registration leaves it, one holder of its fiat tokens, and the answers v4 and the payer give.
+// A currency near its registration, v4's rounding kept, one fiat holder, and the answers v4 and the payer give.
 
 import "MetaVifi_exit_out_slice_definitions.spec";
 
@@ -22,7 +22,7 @@ definition MV_EXIT_POINT_PLAIN_ADDRESS(address a) returns bool =
     to_mathint(a) > 65535 && !MV_EXIT_POINT_CORE_LIBRARY(a);
 
 // The flags v4 reads from the low fourteen bits of the vpAMM hook's address, the ones ViFiFactory demands.
-definition MV_EXIT_POINT_HOOK_FLAGS() returns mathint = 10400;
+definition MV_EXIT_POINT_HOOK_FLAGS() returns mathint = 10408;
 
 // The USDC the exit pays out, 998 USDC in 6 decimals: 1,000 USDC redeemed less the 0.2% fee.
 definition MV_EXIT_POINT_USDC_OUT() returns mathint = 998000000;
@@ -58,7 +58,7 @@ function mvExitPointPoolId(bytes32 id) returns bytes32 {
         _VarqExit.vpammFeeOf(id), _VarqExit.vpammTickSpacingOf(id), _VarqExit.vpammHooksOf(id));
 }
 
-// The books a registration on the client's own NGN settings leaves, the hub moved into escrow.
+// The books near a registration on the client's NGN settings, v4's rounding kept, the hub moved into escrow.
 function mvExitPointBooks(bytes32 id) {
     address ft = _VarqExit.ftOf(id);
     address rt = _VarqExit.rtOf(id);
@@ -73,10 +73,10 @@ function mvExitPointBooks(bytes32 id) {
         "UNSAFE: the supplies the genesis set mints, a supply ratio of 1329");
     require(_VarqExit.sUOf(id) == 100000000000 && _VarqExit.zFOf(id) == 49173000000000000000000004
         && _VarqExit.xROf(id) == 49999999999999999978180,
-        "SCOPE: the escrow of 100,000 USDC, the parked fiat and the pooled redemption tokens a registration leaves");
+        "SCOPE: the escrow of 100,000 USDC; parked fiat and pooled redemption tokens with v4's rounding");
     require(_VarqExit.zROf(id) == 21820 && _VarqExit.hUOf(id) == 0
         && !_VarqExit.terminatedOf(id),
-        "SCOPE: the parked redemption tokens a registration leaves, its hub moved into escrow, a live currency");
+        "SCOPE: v4's residue of parked redemption tokens, the code parks none; hub in escrow, a live currency");
     DataTypes.OtcSnapshot w = _VarqExit.deskSnapshotOf(id);
     require(w.sBlock == 0 && w.mark == 0 && w.blockLow == 0 && w.markTime == 0,
         "SCOPE: no street price recorded yet, since a registration never calls the desk");
@@ -100,7 +100,7 @@ function mvExitPointHolders(env e, bytes32 id) {
         "SCOPE: the caller holds the 1,400,000 fiat tokens it bought from the stable pool");
 }
 
-// The vpAMM pool at the premium, as the registration opens it.
+// The vpAMM pool at the premium near genesis, v4's rounding kept in its legs.
 function mvExitPointPool(bytes32 id) {
     address pm = _VarqExit.poolManagerAddress();
     // (config: config/ngn.config.toml currency.vpamm.fee, currency.vpamm.tick_spacing)
@@ -114,6 +114,7 @@ function mvExitPointPool(bytes32 id) {
         && ghostPoolManagerTick[pm][pid] == 41966
         && ghostPoolManagerLiquidity128[pm][pid] == 407584347098855110096319,
         "SCOPE: the vpAMM pool at the premium, the core's full-range position its only liquidity");
+    vpammPinLedgerCVL(_VarqExit.vpammHooksOf(id), pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // The holder, both tokens, the hook and the PoolManager at addresses of their own, and one real block of 2026.

@@ -21,10 +21,9 @@ methods {
     function _MetaVifi.aU() external returns (uint256) envfree;
     function _MetaVifi.aResU() external returns (uint256) envfree;
 
-    // SAFE: two free legs per pool key, side and owner, unchanged in a rule: no step here moves a pool
-    function CoreLib.reservesOf(address poolManager, PoolIdLibrary.PoolKey memory key, bool ftIsCurrency0,
-        address owner) internal returns (uint256, uint256)
-        => lensShareReservesCVL(poolManager, key, ftIsCurrency0, owner);
+    // SAFE: two free legs per pool key and side, unchanged in a rule: no step here moves a pool
+    function CoreLib.reservesAt(PoolIdLibrary.PoolKey memory key, bool ftIsCurrency0) internal
+        returns (uint256, uint256) => lensShareReservesCVL(key, ftIsCurrency0);
     // SAFE: a free function of its six inputs that never refuses, so it covers every answer the formula gives
     function AirlockLib.capacityOf(uint256 zR, uint256 zF, uint256 rate, uint256 sRes, uint256 xR, uint256 yF)
         internal returns (uint256) => ghostLensShareCapacity(zR, zF, rate, sRes, xR, yF);
@@ -41,11 +40,9 @@ methods {
         bytes32) internal returns (uint256, uint256, uint256) => lensShareCloseCVL(ctx);
 }
 
-// The position's redemption and fiat legs, by the pool manager, the key's five fields, the fiat's side and the owner
-persistent ghost ghostLensShareRedemptionLeg(address, address, address, uint24, int24, address, bool, address)
-    returns uint256;
-persistent ghost ghostLensShareFiatLeg(address, address, address, uint24, int24, address, bool, address)
-    returns uint256;
+// The pool's redemption and fiat legs, by the key's five fields and the fiat's side
+persistent ghost ghostLensShareRedemptionLeg(address, address, uint24, int24, address, bool) returns uint256;
+persistent ghost ghostLensShareFiatLeg(address, address, uint24, int24, address, bool) returns uint256;
 
 // The capacity formula's answer, by the parked books, the rate, the depth left and the two legs
 persistent ghost ghostLensShareCapacity(uint256, uint256, uint256, uint256, uint256, uint256) returns uint256;
@@ -58,14 +55,10 @@ persistent ghost mapping(bytes32 => bool) ghostLensShareAsked;
 persistent ghost mapping(bytes32 => mathint) ghostLensShareFirstAsk;
 persistent ghost mapping(bytes32 => mathint) ghostLensShareRaisedBefore;
 
-function lensShareReservesCVL(address poolManager, PoolIdLibrary.PoolKey key, bool ftIsCurrency0, address owner)
-    returns (uint256, uint256)
-{
+function lensShareReservesCVL(PoolIdLibrary.PoolKey key, bool ftIsCurrency0) returns (uint256, uint256) {
     return (
-        ghostLensShareRedemptionLeg(poolManager, key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks,
-            ftIsCurrency0, owner),
-        ghostLensShareFiatLeg(poolManager, key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks,
-            ftIsCurrency0, owner)
+        ghostLensShareRedemptionLeg(key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks, ftIsCurrency0),
+        ghostLensShareFiatLeg(key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks, ftIsCurrency0)
     );
 }
 

@@ -87,5 +87,8 @@ function mvDepthCapacityAtTheFullPoint(env e, bytes32 id) returns bool {
         && ghostPoolManagerTick[manager][pid] == -71926
         && ghostPoolManagerLiquidity128[manager][pid] == 10 ^ 24
         && ghostPoolManagerPositionLiquidity128[manager][pid][pos] == 10 ^ 24
-        && ghostPoolManagerLpFee24[manager][pid] == 0 && ghostPoolManagerDonationFree[manager][pid];
+        && ghostPoolManagerLpFee24[manager][pid] == 0 && ghostPoolManagerDonationFree[manager][pid]
+        && ghostVpammReserve0128[hooks][pid] == 36455452267116353999521545
+        && ghostVpammReserve1128[hooks][pid] == 27430739102420153272724
+        && ghostVpammLastPrice0128[hooks][pid] == 0 && ghostVpammLastPrice1128[hooks][pid] == 0;
 }

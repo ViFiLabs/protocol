@@ -25,7 +25,7 @@ methods {
 }
 
 // The registration's key checks (AirlockLib._checkKeys): FT and RT sorted with the fiat-first flag, and the vpAMM
-// hook, whose permissions take no swap delta; the PoolManager is a contract apart from the core.
+// hook, whose permissions return the before swap delta alone; the PoolManager is a contract apart from the core.
 function requireVarqPriceKey(bytes32 id) {
     address ft = _VarqPrice.ftOf(id);
     address rt = _VarqPrice.rtOf(id);
@@ -34,41 +34,54 @@ function requireVarqPriceKey(bytes32 id) {
     require(_VarqPrice.vpammLeg0Of(id) == lo && _VarqPrice.vpammLeg1Of(id) == hi
         && _VarqPrice.ftIsCurrency0Of(id) == (lo == ft),
         "TRUSTED: registration checks the pool key against the tokens");
-    require(!PM_HOOK_RETURNS_SWAP_DELTA(_VarqPrice.vpammHooksOf(id)),
-        "TRUSTED: the vpAMM hook's flags return no swap delta");
+    require(to_mathint(_VarqPrice.vpammHooksOf(id)) % 16 == 8,
+        "TRUSTED: the vpAMM hook's flags return the before swap delta alone");
     address pm = _VarqPrice.poolManagerAddress();
     setupPoolManager(pm);
     require(pm != _VarqPrice, "SAFE: the PoolManager is a contract apart from the core");
 }
 
-// The model's sqrt price of the vpAMM pool the currency's key names.
-function varqPriceSqrt(bytes32 id) returns mathint {
-    bytes32 pid = ghostPoolManagerPoolId(_VarqPrice.vpammLeg0Of(id), _VarqPrice.vpammLeg1Of(id),
+// The vpAMM pool the currency's key names.
+function varqPricePid(bytes32 id) returns bytes32 {
+    return ghostPoolManagerPoolId(_VarqPrice.vpammLeg0Of(id), _VarqPrice.vpammLeg1Of(id),
         _VarqPrice.vpammFeeOf(id), _VarqPrice.vpammTickSpacingOf(id), _VarqPrice.vpammHooksOf(id));
-    return ghostPoolManagerSqrtPriceX96[_VarqPrice.poolManagerAddress()][pid];
+}
+
+// The hook's live fiat reserve of that pool; RT's price in FT is this over the redemption reserve.
+function varqPriceFtReserve(bytes32 id) returns mathint {
+    address hookAt = _VarqPrice.vpammHooksOf(id);
+    return _VarqPrice.ftIsCurrency0Of(id)
+        ? ghostVpammReserve0128[hookAt][varqPricePid(id)] : ghostVpammReserve1128[hookAt][varqPricePid(id)];
+}
+
+// The hook's live redemption reserve of that pool.
+function varqPriceRtReserve(bytes32 id) returns mathint {
+    address hookAt = _VarqPrice.vpammHooksOf(id);
+    return _VarqPrice.ftIsCurrency0Of(id)
+        ? ghostVpammReserve1128[hookAt][varqPricePid(id)] : ghostVpammReserve0128[hookAt][varqPricePid(id)];
 }
 
 // MV-HL-300: selling RT on the vpAMM never raises RT's price in FT.
-// NOTE: With FT as currency0 the sqrt price is RT per FT, so RT's price in FT falls as it rises.
+// NOTE: The two prices are compared by cross multiplying the reserves before and after.
 rule hlMvSellingRedemptionOnTheVpammNeverRaisesItsPrice(env e, bytes32 id, uint256 rIn) {
     requireVarqPriceKey(id);
-    bool ftFirst = _VarqPrice.ftIsCurrency0Of(id);
-    mathint before = varqPriceSqrt(id);
+    mathint ftBefore = varqPriceFtReserve(id);
+    mathint rtBefore = varqPriceRtReserve(id);
 
     _VarqPrice.swapRForF(e, id, rIn);
 
-    mathint after = varqPriceSqrt(id);
-    assert(ftFirst ? after >= before : after <= before, "selling RT cannot make RT dearer in FT");
+    assert(varqPriceFtReserve(id) * rtBefore <= ftBefore * varqPriceRtReserve(id),
+        "selling RT cannot make RT dearer in FT");
 }
 
 // MV-HL-301: buying RT on the vpAMM never lowers RT's price in FT.
 rule hlMvBuyingRedemptionOnTheVpammNeverLowersItsPrice(env e, bytes32 id, uint256 rOut, uint256 maxFIn) {
     requireVarqPriceKey(id);
-    bool ftFirst = _VarqPrice.ftIsCurrency0Of(id);
-    mathint before = varqPriceSqrt(id);
+    mathint ftBefore = varqPriceFtReserve(id);
+    mathint rtBefore = varqPriceRtReserve(id);
 
     _VarqPrice.swapFForRExactOut(e, id, rOut, maxFIn);
 
-    mathint after = varqPriceSqrt(id);
-    assert(ftFirst ? after <= before : after >= before, "a purchase of RT cannot make it cheaper");
+    assert(varqPriceFtReserve(id) * rtBefore >= ftBefore * varqPriceRtReserve(id),
+        "a purchase of RT cannot make it cheaper");
 }

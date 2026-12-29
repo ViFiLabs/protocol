@@ -1,4 +1,4 @@
-// The protocol can register a currency on the free id, from one real start. Own file: its own cuts and that start.
+// The protocol can register a currency on the free id, from one pinned start. Own file: its own cuts and that start.
 
 import "MetaVifi_currency_genesis_valid_state.spec";
 import "../setup/currency/MetaVifi_currency_genesis_grounded.spec";

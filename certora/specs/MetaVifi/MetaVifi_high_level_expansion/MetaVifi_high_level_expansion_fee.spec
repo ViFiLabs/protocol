@@ -109,16 +109,19 @@ rule hlMvExpansionAtOrBelowOracleRateNeverLowersProtocolRate(env e, bytes32 id, 
 rule hlMvExpansionNeverRaisesTheVpammPrice(env e, bytes32 id, int256 amount, address recipient, bytes data) {
     setupMetaVifiValidState(e);
 
-    address pm = _MetaVifi.poolManager();
+    address hookAt = ghostMvOneCurrencyVpammKeyHooks;
     bytes32 pid = ghostPoolManagerPoolId(ghostMvOneCurrencyVpammKeyCurrency0, ghostMvOneCurrencyVpammKeyCurrency1,
         require_uint24(ghostMvOneCurrencyVpammKeyFee24), require_int24(ghostMvOneCurrencyVpammKeyTickSpacing24),
         ghostMvOneCurrencyVpammKeyHooks);
     bool ftFirst = ghostMvOneCurrencyFtIsCurrency0;
-    mathint priceBefore = ghostPoolManagerSqrtPriceX96[pm][pid];
+    // the price of a redemption token is the hook's fiat reserve over its redemption reserve
+    mathint ftBefore = ftFirst ? ghostVpammReserve0128[hookAt][pid] : ghostVpammReserve1128[hookAt][pid];
+    mathint rtBefore = ftFirst ? ghostVpammReserve1128[hookAt][pid] : ghostVpammReserve0128[hookAt][pid];
 
     _MetaVifi.expansion(e, id, amount, recipient, data);
 
-    mathint priceAfter = ghostPoolManagerSqrtPriceX96[pm][pid];
-    assert(ftFirst ? priceAfter >= priceBefore : priceAfter <= priceBefore,
+    mathint ftAfter = ftFirst ? ghostVpammReserve0128[hookAt][pid] : ghostVpammReserve1128[hookAt][pid];
+    mathint rtAfter = ftFirst ? ghostVpammReserve1128[hookAt][pid] : ghostVpammReserve0128[hookAt][pid];
+    assert(ftAfter * rtBefore <= ftBefore * rtAfter,
         "the sale of the minted redemption tokens never lifts their price");
 }

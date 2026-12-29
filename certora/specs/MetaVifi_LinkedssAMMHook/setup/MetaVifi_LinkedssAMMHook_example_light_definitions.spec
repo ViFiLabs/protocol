@@ -67,13 +67,13 @@ definition MS_LIGHT_HOLDERS(address token, address core, address pm, address cal
     && ghostErc20AccountsValues[token][4] == ghostMvVault;
 
 // One address for each token, hook and account the start leaves free, in the order its two pool keys need.
-// The vpAMM and VARQ hooks end in the flags the factory asks of them, 10400 and 10376.
+// The vpAMM and VARQ hooks end in the flags the factory asks of them, 10408 and 10376.
 function msLightAddresses(env e, address issuer) {
     require(ghostMvOneCurrencyRt == 20000000 && ghostMvOneCurrencyFt == 30000000
         && ghostMvOneCurrencyRwaFiat == 40000000 && _MetaVifi.usdc() == 50000000,
         "SCOPE: the four tokens at one address each");
     require(_MetaVifi.poolManager() == 60000000 && ghostMvOneCurrencyRateSource == 70000000
-        && ghostMvOneCurrencyVpammKeyHooks == 16394400 && ghostMvOneCurrencyVarqKeyHooks == 32778376,
+        && ghostMvOneCurrencyVpammKeyHooks == 16394408 && ghostMvOneCurrencyVarqKeyHooks == 32778376,
         "SCOPE: the PoolManager, the rate source and two hooks at one address each");
     require(ghostMvKeeper == 80000000 && ghostMvFactory == 90000000 && ghostMvVault == 100000000,
         "SCOPE: the keeper, the factory and the vault at one address each");
@@ -122,6 +122,18 @@ function msLightSwap(address pm, address caller, PoolIdLibrary.PoolKey key, Hook
     ghostPoolManagerSqrtPriceX96[pm][pid] = priceAfter;
     ghostPoolManagerTick[pm][pid] = tickAfter;
     ghostPoolManagerLiquidity128[pm][pid] = MS_LIGHT_LIQUIDITY();
+    // the hook's ledger moves by both legs, RT as currency0; the figure must be its constant product quote
+    address hookAt = key.hooks;
+    mathint rtReserve = ghostVpammReserve0128[hookAt][pid];
+    mathint ftReserve = ghostVpammReserve1128[hookAt][pid];
+    require(sellsRt
+            ? ftDelta * (rtReserve - rtDelta) <= ftReserve * (0 - rtDelta)
+                && (ftDelta + 1) * (rtReserve - rtDelta) > ftReserve * (0 - rtDelta)
+            : (0 - ftDelta) * (rtReserve - rtDelta) >= ftReserve * rtDelta
+                && (0 - ftDelta - 1) * (rtReserve - rtDelta) < ftReserve * rtDelta,
+        "SAFE: a run whose swap figure is not the hook's quote is no example");
+    ghostVpammReserve0128[hookAt][pid] = rtReserve - rtDelta;
+    ghostVpammReserve1128[hookAt][pid] = ftReserve - ftDelta;
     accountDeltaPoolManagerCVL(pm, caller, key.currency0, rtDelta);
     accountDeltaPoolManagerCVL(pm, caller, key.currency1, ftDelta);
     BalanceDeltaLibrary.BalanceDelta delta;

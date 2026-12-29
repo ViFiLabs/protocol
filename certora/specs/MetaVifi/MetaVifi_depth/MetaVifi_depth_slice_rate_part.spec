@@ -26,6 +26,7 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
 // MV-HL-179b: the protocol rate, FT supply over RT supply, never falls in a depth removal.
 // NOTE: At free values with mulDiv bracketed by its two products, which bind the quotient the shipped floor computes.
 rule hlMvRemoveDepthNeverLowersTheProtocolRate(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepthEscrow.poolManagerOf(e));
     address ft = _AirlockDepthEscrow.fiatTokenOf(id);
     address rt = _AirlockDepthEscrow.redemptionTokenOf(id);
     require(ft != rt,
@@ -45,6 +46,7 @@ rule hlMvRemoveDepthNeverLowersTheProtocolRate(env e, bytes32 id, uint256 rOut) 
 // MV-HL-220: a depth removal lifts the protocol rate only by rounding.
 // NOTE: The rise is under (RT exercised + 1) / (RT left) raw units. Each mulDiv is bracketed by its two products.
 rule hlMvRemoveDepthRaisesTheProtocolRateByUnderOneTokenPlusItsExercise(env e, bytes32 id, uint256 rOut) {
+    setupPoolManager(_AirlockDepthEscrow.poolManagerOf(e));
     address ft = _AirlockDepthEscrow.fiatTokenOf(id);
     address rt = _AirlockDepthEscrow.redemptionTokenOf(id);
     require(ft != rt, "TRUSTED: ViFiFactory makes both legs fresh and apart");
