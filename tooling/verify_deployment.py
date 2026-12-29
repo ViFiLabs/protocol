@@ -15,8 +15,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+from check_event_surface import strip_comments
+
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}\Z")
 GENESIS = "DeployVifi.s.sol"
+# VifiGovernance.sol compiles the role table of the core, the keeper and the vault: the binder, and the recorded name
+# of the target it maps.
+GOVERNANCE_SOURCE = "src/VifiGovernance.sol"
+BINDERS = {"bindMetaVifi": "MetaVifi", "bindKeeper": "VifiKeeper", "bindVault": "VifiUSDC"}
 # The gate doors genesis maps to the Curator, and the one it maps to the Guardian. The names mirror
 # Deploy.bindOracleGate; the selectors come from the build, so the policy does not depend on what the record says.
 CURATED_GATE_DOORS = ("registerCurrency", "bindProofRequest", "setGuard", "setBandBps", "setMoveBudgetBps",
@@ -739,6 +745,57 @@ def check_gate_doors(cast, root, names, errors):
                 errors.append(f"OracleGate.{door} maps to role {actual}, not the {holder}'s {role}")
 
 
+def role_table(root):
+    """(binder, function name, role constant) for each selector that VifiGovernance.sol's binders map."""
+    text = strip_comments((Path(root) / GOVERNANCE_SOURCE).read_text(encoding="utf-8"))
+    rows, binds = [], 0
+    for binder in BINDERS:
+        body = re.search(rf"function\s+{binder}\s*\(.*?\n    \}}", text, re.S)
+        if not body:
+            raise ValueError(f"{GOVERNANCE_SOURCE} has no {binder}")
+        body = body.group(0)
+        sizes = dict(re.findall(r"(\w+)\s*=\s*new bytes4\[\]\((\d+)\)", body))
+        bound = re.findall(r"\b_bind\(\s*\w+\s*,\s*(\w+)\s*,\s*(\w+)\s*\)", body)
+        binds += len(bound)
+        if sorted(sizes) != sorted(array for array, _ in bound):
+            raise ValueError(f"{GOVERNANCE_SOURCE}: {binder} does not bind each selector array once")
+        for array, role in bound:
+            entries = re.findall(rf"\b{array}\[(\d+)\]\s*=\s*\w+\.(\w+)\.selector", body)
+            if sorted(int(index) for index, _ in entries) != list(range(int(sizes[array]))):
+                raise ValueError(f"{GOVERNANCE_SOURCE}: cannot read every entry of {array} in {binder}")
+            rows += [(binder, function, role) for _, function in entries]
+    if binds != len(re.findall(r"(?<!function )\b_bind\(", text)):
+        raise ValueError(f"{GOVERNANCE_SOURCE} binds selectors outside {', '.join(BINDERS)}")
+    return rows
+
+
+def check_role_table(cast, root, governance, targets, errors):
+    """The live role of each selector is the one VifiGovernance.sol of this checkout compiles.
+
+    A binder writes the table once. A function that an upgrade adds, or whose arguments it changes, has a new selector
+    with no row, and AccessManager gives such a selector to the Admin with no delay. `targets` maps a binder to the
+    address it bound; a binder with no address is skipped.
+    """
+    identifiers, roles = {}, {}
+    for binder, function, role in role_table(root):
+        if binder not in targets:
+            continue
+        contract = BINDERS[binder]
+        if contract not in identifiers:
+            identifiers[contract] = find_artifact(root, contract).get("methodIdentifiers", {})
+        selectors = [selector for signature, selector in identifiers[contract].items()
+                     if signature.split("(")[0] == function]
+        if len(selectors) != 1:
+            raise ValueError(f"the {contract} build has no single {function}")
+        if role not in roles:
+            roles[role] = int(cast.call(governance, f"{role}()(uint64)")[0].split()[0])
+        selector, target = "0x" + selectors[0], targets[binder]
+        actual = int(cast.call(governance, "getTargetFunctionRole(address,bytes4)(uint64)", target, selector)[0].split()[0])
+        if actual != roles[role]:
+            errors.append(f"governance maps {contract}.{function} ({selector}) to role {actual}, not the {role} "
+                          f"{roles[role]}: the Admin sends setTargetFunctionRole({target}, [{selector}], {roles[role]})")
+
+
 def check_roles(cast, record, governance, config_text, chain, errors):
     """The configured holders hold their roles and the deploy key holds none.
 
@@ -863,6 +920,8 @@ def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, confi
     config_text = (root / config_path).read_text(encoding="utf-8")
     section(errors, "limits", check_core_limits, cast, root, config_text, names[IMPLEMENTATION], errors, notes)
     section(errors, "roles", check_roles, cast, record, names["VifiGovernance"], config_text, chain, errors)
+    targets = {binder: names[name] for binder, name in BINDERS.items()}
+    section(errors, "role table", check_role_table, cast, root, names["VifiGovernance"], targets, errors)
     section(errors, "upgrade", check_upgrade, cast, config_text, chain, names, errors, notes)
     section(errors, "timelock roles", check_timelock_roles, cast, record, config_text, chain, names, errors)
     # Reads every log since genesis, so only verify-genesis asks for it. After the role sweep only the Safes can

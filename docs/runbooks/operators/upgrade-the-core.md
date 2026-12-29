@@ -55,6 +55,7 @@ For a fix whose code would show a live bug, follow [Security fix](#security-fix-
    A live release with no `tooling/storage_layout.json` needs the file first: record it from that tag.
 3. Deploy the logic contract. It cannot be initialized on its own.
 4. Say what old records read under the new logic: [New state](#new-state) and [Running clocks](#running-clocks).
+5. Map every new or changed gated function: [Gated functions](#gated-functions).
 
 ## New state
 
@@ -82,6 +83,14 @@ The core stores when a clock started and reads its length from the logic. Before
 | Theta floor | the floor range | A floor outside the new range stays. Only a new write is checked |
 
 `pausedUntil`, `depthNextAt` and each venue's `freezeWindow` are stored values. A changed limit does not move them. [Read core state](read-core-state.md) says how to read the records.
+
+## Gated functions
+
+`VifiGovernance` writes its role table once, and an upgrade does not change it. A gated function that the new logic adds, or whose arguments it changes, has a selector with no row. `AccessManager` gives such a selector to the Admin, with no delay and no Guardian veto. The old role holder is refused.
+
+1. Compare `bindMetaVifi` in `src/VifiGovernance.sol` at the new tag with the live release. List each added and each changed selector with its role.
+2. Before the execute, the Admin Safe sends `setTargetFunctionRole(<Core>, [<selector>], <role>)` for each one. The upgrade timelock cannot send it: it holds no role in `VifiGovernance`.
+3. After the execute, compare the live table with the compiled one. `tooling/verify_deployment.py` does this for the core, the keeper and the vault.
 
 ## Queue, watch, execute
 

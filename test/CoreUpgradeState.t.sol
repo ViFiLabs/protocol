@@ -14,7 +14,7 @@ import {CoreStateLib} from "src/lib/CoreStateLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
-/// @notice What a currency and a running clock from before an upgrade look like to the new logic. The
+/// @notice What a currency, a role table and a running clock from before an upgrade look like to the new logic. The
 /// core starts as the current build and this test contract is the upgrader
 contract CoreUpgradeStateTest is ForkFixture {
     using CoreStateLib for MetaVifi;
@@ -31,6 +31,8 @@ contract CoreUpgradeStateTest is ForkFixture {
     bytes32 internal id;
     address internal holder = makeAddr("holder");
     address internal allocator = makeAddr("allocatorOnly");
+    address internal curator = makeAddr("curatorOnly");
+    address internal admin = makeAddr("adminOnly");
     address internal stranger = makeAddr("stranger");
 
     function setUp() public override {
@@ -82,6 +84,45 @@ contract CoreUpgradeStateTest is ForkFixture {
 
         CoreNext(address(meta)).initializeNewValue(NEW_VALUE);
         assertEq(CoreNext(address(meta)).newValueOf(id), NEW_VALUE, "the upgrader can still run it");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    New gated functions                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The role table was written for the old logic, so a function it does not name is the Admin's
+    function test_upgrade_aNewGatedFunctionBelongsToTheAdminAtOnce() public {
+        _appointCuratorAndAdmin();
+        meta.upgradeToAndCall(_next(_limits()), "");
+
+        vm.prank(admin);
+        CoreNext(address(meta)).newDoor();
+        assertEq(CoreNext(address(meta)).hits(), 1, "the Admin runs it with no delay");
+        (bool immediate, uint32 delay) = governance.canCall(curator, address(meta), CoreNext.newDoor.selector);
+        assertFalse(immediate, "the Curator cannot call it");
+        assertEq(delay, 0, "nor schedule it");
+        vm.expectRevert(Errors.Governance__AlreadyBound.selector);
+        governance.bindMetaVifi(address(meta));
+    }
+
+    function test_upgrade_aMappingSentBeforeTheExecuteKeepsTheFunctionFromTheAdmin() public {
+        _appointCuratorAndAdmin();
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = CoreNext.newDoor.selector;
+        governance.setTargetFunctionRole(address(meta), selectors, governance.CURATOR_ROLE());
+        meta.upgradeToAndCall(_next(_limits()), "");
+
+        vm.prank(admin);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__NotAuthorized.selector, admin, CoreNext.newDoor.selector));
+        CoreNext(address(meta)).newDoor();
+
+        bytes memory data = abi.encodeCall(CoreNext.newDoor, ());
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        vm.prank(curator);
+        governance.execute(address(meta), data);
+        assertEq(CoreNext(address(meta)).hits(), 1, "the Curator runs it after its delay");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -180,6 +221,11 @@ contract CoreUpgradeStateTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "closed");
         vm.prank(holder);
         assertGt(meta.claimFiat(id, ftOut / 2), 0, "a holder's claim");
+    }
+
+    function _appointCuratorAndAdmin() internal {
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 1 days);
+        governance.grantRole(governance.ADMIN_ROLE(), admin, 0);
     }
 
     function _limits() internal pure returns (CoreNext.Limits memory) {

@@ -72,6 +72,37 @@ CONFIG = (
 )
 
 
+# A cut of the role table VifiGovernance.sol compiles, written into the fake checkout: binder -> function -> role.
+ROLE_TABLE = {
+    "bindMetaVifi": {"setVault": "ADMIN_ROLE", "collectManagerFee": "OWNER_ROLE", "listAdapter": "CURATOR_ROLE",
+                     "pushToHub": "ALLOCATOR_ROLE", "deployIdle": "ALLOCATOR_ROLE", "pause": "GUARDIAN_ROLE"},
+    "bindKeeper": {"createCurrency": "CURATOR_ROLE", "addDepth": "ALLOCATOR_ROLE"},
+    "bindVault": {"setFees": "OWNER_ROLE", "setEpochTiming": "CURATOR_ROLE"},
+}
+# Selector -> (build, function, role constant) for each row of that table.
+SELECTORS = {0x2000 + i: row for i, row in enumerate(
+    (vd.BINDERS[binder], function, role) for binder, table in ROLE_TABLE.items() for function, role in table.items())}
+TARGETS = {"MetaVifi": CORE, "VifiKeeper": NAMES["VifiKeeper"], "VifiUSDC": NAMES["VifiUSDC"]}
+
+
+def write_governance_source(root):
+    lines = ["contract VifiGovernance {"]
+    for binder, table in ROLE_TABLE.items():
+        lines.append(f"    function {binder}(address target) external onlyAuthorized {{")
+        for role in dict.fromkeys(table.values()):
+            functions = [function for function, held in table.items() if held == role]
+            array = role.split("_")[0].lower() + "Selectors"
+            lines.append(f"        bytes4[] memory {array} = new bytes4[]({len(functions)});")
+            lines += [f"        {array}[{i}] = {vd.BINDERS[binder]}.{function}.selector;"
+                      for i, function in enumerate(functions)]
+            lines.append(f"        _bind(target, {array}, {role});")
+        lines.append("    }")
+    lines.append("    function _bind(address target, bytes4[] memory selectors, uint64 role) internal {}")
+    lines.append("}")
+    (root / "src").mkdir(exist_ok=True)
+    (root / vd.GOVERNANCE_SOURCE).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def git(cwd, *args):
     cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args]
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
@@ -129,6 +160,9 @@ def artifact(name):
         doors = vd.CURATED_GATE_DOORS + vd.GUARDIAN_GATE_DOORS
         out["methodIdentifiers"] = {f"{door}(bytes32)": format(0x1000 + i, "08x") for i, door in enumerate(doors)}
         out["methodIdentifiers"]["zk()"] = "deadbeef"
+    if name in TARGETS:
+        out["methodIdentifiers"] = {f"{function}(uint256)": format(selector, "08x")
+                                    for selector, (build, function, _) in SELECTORS.items() if build == name}
     if name == "MetaVifi":
         out["ast"] = core_ast()
         out["storageLayout"] = {"storage": [{"label": "x", "slot": "0", "offset": 0},
@@ -189,6 +223,8 @@ class FakeCast:
         self.chain = CHAIN
         # None maps every gate door to the role it should hold; a number maps every door to that role.
         self.selector_role = None
+        # (target, function) pairs that the live role table has no row for.
+        self.unmapped = set()
         # The Curator role's execution delay as the governance reports it. The config holds none.
         self.curator_delay = 0
         # A scheduled change of that delay: the value it moves to and the unix time it takes effect (0: none).
@@ -270,6 +306,10 @@ class FakeCast:
         if signature == "getTargetFunctionRole(address,bytes4)(uint64)":
             if self.selector_role is not None:
                 return [str(self.selector_role)]
+            if int(args[1], 16) in SELECTORS:
+                build, function, role = SELECTORS[int(args[1], 16)]
+                assert args[0].lower() == TARGETS[build]
+                return ["0" if (TARGETS[build], function) in self.unmapped else str(ROLE_IDS[role])]
             doors = vd.CURATED_GATE_DOORS + vd.GUARDIAN_GATE_DOORS
             door = doors[int(args[1], 16) - 0x1000]
             if door in vd.GUARDIAN_GATE_DOORS:
@@ -348,6 +388,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         (self.root / "src").mkdir()
         (self.root / "src" / "A.sol").write_text("contract A {}", encoding="utf-8")
         (self.root / "config.toml").write_text(CONFIG, encoding="utf-8")
+        write_governance_source(self.root)
         (self.root / "script" / "helpers").mkdir(parents=True)
         (self.root / "script" / "helpers" / "Addresses.sol").write_text(ADDRESSES_SOL, encoding="utf-8")
         git(self.root, "add", ".")
@@ -406,6 +447,21 @@ class DeploymentVerifierTest(unittest.TestCase):
     def test_a_proxy_initialized_with_another_ramp_is_refused(self):
         self.cast.ramp = [500, 500, 10_000, 604_800]
         self.assertRefused(self.run_verify()[0], "ramp's ceiling_bps is 10000")
+
+    def test_a_function_the_live_role_table_does_not_map_is_refused(self):
+        for build, function in (("MetaVifi", "listAdapter"), ("VifiKeeper", "addDepth"), ("VifiUSDC", "setFees")):
+            with self.subTest(function):
+                self.cast.unmapped = {(TARGETS[build], function)}
+                errors = self.run_verify()[0]
+                self.assertRefused(errors, f"governance maps {build}.{function}")
+                self.assertRefused(errors, "setTargetFunctionRole")
+
+    def test_a_table_row_the_build_has_no_function_for_is_refused(self):
+        path = self.root / "out" / "VifiKeeper.sol" / "VifiKeeper.json"
+        built = json.loads(path.read_text(encoding="utf-8"))
+        built["methodIdentifiers"] = {}
+        path.write_text(json.dumps(built), encoding="utf-8")
+        self.assertRefused(self.run_verify()[0], "the VifiKeeper build has no single createCurrency")
 
     def test_the_core_input_is_the_proxy_and_not_the_logic_contract(self):
         self.assertRefused(self.run_verify(supplied={"core": LOGIC})[0], "CORE")
@@ -1111,6 +1167,39 @@ class PinTableTest(unittest.TestCase):
         signature = "ProofRequestBound(bytes32,address,string,bytes32,uint8,uint64)"
         result = subprocess.run([cast, "sig-event", signature], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), vd.PROOF_REQUEST_BOUND)
+
+
+class RoleTableTest(unittest.TestCase):
+    def test_the_table_of_the_real_source_is_read_whole(self):
+        rows = vd.role_table(ROOT)
+        counts = {binder: sum(1 for row in rows if row[0] == binder) for binder in vd.BINDERS}
+        self.assertEqual(counts, {"bindMetaVifi": 19, "bindKeeper": 4, "bindVault": 2})
+        self.assertIn(("bindMetaVifi", "listAdapter", "CURATOR_ROLE"), rows)
+        self.assertIn(("bindMetaVifi", "deployIdle", "ALLOCATOR_ROLE"), rows)
+        self.assertEqual(len(rows), len({(binder, function) for binder, function, _ in rows}))
+        self.assertLessEqual({role for _, _, role in rows}, set(ROLE_IDS))
+
+    def read(self, old, new):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_governance_source(Path(tmp))
+            path = Path(tmp) / vd.GOVERNANCE_SOURCE
+            source = path.read_text(encoding="utf-8")
+            self.assertIn(old, source)
+            path.write_text(source.replace(old, new, 1), encoding="utf-8")
+            return vd.role_table(Path(tmp))
+
+    def test_a_source_the_tool_cannot_read_whole_is_refused(self):
+        cases = {
+            "cannot read every entry": ("curatorSelectors[0] = MetaVifi.listAdapter.selector;",
+                                        "curatorSelectors[0] = bytes4(0x01020304);"),
+            "does not bind each selector array once": ("_bind(target, curatorSelectors, CURATOR_ROLE);", ""),
+            "binds selectors outside": ("    function _bind(", "    function bindMore(address target) external {\n"
+                                        "        _bind(target, more, OWNER_ROLE);\n    }\n    function _bind("),
+            "has no bindVault": ("function bindVault", "function bindOther"),
+        }
+        for message, (old, new) in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                self.read(old, new)
 
 
 class CoreLimitTableTest(unittest.TestCase):
