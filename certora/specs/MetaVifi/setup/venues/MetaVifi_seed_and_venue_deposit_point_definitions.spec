@@ -35,7 +35,7 @@ function mvSeedCurrency(env e) {
     mvRealNoRent();
     mvRealClocksNeverStarted(e);
     require(ghostMvOneCosignedAtOf256 == 0, "SCOPE: governance co-signed no termination");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise");
     mvRealContractsApart();
     mvRealRoles();
     mvRealDeploymentLimits(e);
@@ -52,7 +52,7 @@ function mvSeedEmptyPool(env e) {
     require(ghostMvOneCurrencySsammKeyCurrency0 == ghostMvOneCurrencyFt
         && ghostSsCvlWadScale064[ssHook] == 1 && ghostSsCvlWadScale164[ssHook] == 1000000000000,
         "SCOPE: the FT sorted first in the stable pool, its legs of 18 and 6 decimals");
-    require(_MetaVifi.genesisDOf(e, ghostMvCurrencyIdOne) == 0, "SCOPE: no depth recorded before the seed");
+    require(_MetaVifi.genesisDOfView(e, ghostMvCurrencyIdOne) == 0, "SCOPE: no depth recorded before the seed");
     require(to_mathint(readDSsAMMMathCVL(require_uint256(MV_SEED_LEG()), require_uint256(MV_SEED_LEG()), 1000))
         == MV_SEED_DEPTH(),
         "SAFE: the depth of two equal legs is their sum at any amplification, by the pool's own formula");

@@ -127,7 +127,7 @@ function mvWholeFillPool(env e, address recipient, bytes data, uint256 hub) {
         require_uint256(ghostSsCvlAmplification256[ssHook]));
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000
-        && _MetaVifi.genesisDOf(eG, ghostMvCurrencyIdOne) == seedD,
+        && _MetaVifi.genesisDOfView(eG, ghostMvCurrencyIdOne) == seedD,
         "SCOPE: the naira's theta floor of 0.1 over the seed's D");
     require(!ghostMvOneThetaClockBelow && ghostMvOneThetaClockBreachedAt40 == 0 && ghostMvOneThetaClockSince40 == 0
         && ghostMvOneThetaClockHeldSince40 == 0 && ghostMvOneThetaClockBelowFor40 == 0

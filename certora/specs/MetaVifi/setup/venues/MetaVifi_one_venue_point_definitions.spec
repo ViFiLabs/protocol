@@ -25,7 +25,7 @@ function mvOneVenueCurrency(env e) {
     mvRealNoRent();
     mvRealClocksNeverStarted(e);
     require(ghostMvOneCosignedAtOf256 == 0, "SCOPE: governance co-signed no termination");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise");
     mvRealContractsApart();
     mvRealRoles();
     mvRealDeploymentLimits(e);

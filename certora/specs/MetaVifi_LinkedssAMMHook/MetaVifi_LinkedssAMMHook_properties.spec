@@ -543,7 +543,7 @@ rule hlMsStableSwapMovesNoTokenSupply(env e, address sender, PoolIdLibrary.PoolK
 rule hlMsThetaIsThePoolsDOverItsGenesisD(env e) {
     setupMetaVifiLinkedssAMMHookValidState(e);
 
-    mathint genesisD = _MetaVifi.genesisDOf(e, ghostSsCurrencyId);
+    mathint genesisD = _MetaVifi.genesisDOfView(e, ghostSsCurrencyId);
     uint256 d = readDSsAMMMathCVL(require_uint256(ghostSsReserveZero128 * ghostSsWadScaleZero64),
         require_uint256(ghostSsReserveOne128 * ghostSsWadScaleOne64), _ssAMMHook.amplification());
     mathint thetaNow = _MetaVifi.theta(ghostSsCurrencyId);

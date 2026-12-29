@@ -76,7 +76,7 @@ function mvRefusedFeeVenue(env e) {
         "SCOPE: the venue reads half its deposit at a price of this block, its principal still the whole deposit");
     require(currentContract.ayc.roundingBound[venue] == 1 && currentContract.ayc.roundingCovered[venue]
         && currentContract.ayc.roundingLiability == 1 && currentContract.ayc.roundingReserve == 0
-        && currentContract.ayc.pendingGain == 0 && _MetaVifi.pendingLossSince(e) == 0,
+        && currentContract.ayc.pendingGain == 0 && _MetaVifi.pendingLossSinceView(e) == 0,
         "SCOPE: the rounding books as deposits into one venue leave them, no pending gain, and no loss at the raise");
     require(!ghostMvAycListed[ghostMvVenueTwo] &&!ghostMvAycClosed[ghostMvVenueTwo]
         && ghostMvAycParamsExposureCap256[ghostMvVenueTwo] == 0 && ghostMvAycParamsMaxGainBps256[ghostMvVenueTwo] == 0

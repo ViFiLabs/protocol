@@ -38,7 +38,7 @@ function setupMvBetweenLosses(env e) {
     require(_MetaVifiRaise.adapterCount(e) == 1, "UNSAFE: checked with one listed venue");
     address venue = _MetaVifiRaise.adapters(e, 0);
     require(MV_BETWEEN_LOSSES_CORE(_MetaVifiRaise.aU(e), _MetaVifiRaise.aResU(e), _MetaVifiRaise.tU(e),
-        ghostERC20Balances128[_MetaVifiRaise.usdc()][_MetaVifiRaise], _MetaVifiRaise.pendingLossSince(e),
+        ghostERC20Balances128[_MetaVifiRaise.usdc()][_MetaVifiRaise], _MetaVifiRaise.pendingLossSinceView(e),
         ghostWfVenueValue[venue], _MetaVifiRaise.aycMarked(e, venue)),
         "SCOPE: the float, the idle USDC and the venue after the first raise and the claim");
     require(ghostRaiseSliceCapacity[a] == 0 && ghostRaiseSliceCapacity[b] == 0,

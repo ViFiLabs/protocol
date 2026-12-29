@@ -21,7 +21,7 @@ function mvDuePointBooks(env e) {
         "SCOPE: the float and the manager's fees of the two deposits, nothing reserved");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 111000000000,
         "SCOPE: the core's idle USDC is the escrow, the vault's fee, the float and the manager's fees");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise");
 }
 
 // The token supplies after the purchase and who holds them. The buyer and the Issuer hold the rest of the fiat tokens.

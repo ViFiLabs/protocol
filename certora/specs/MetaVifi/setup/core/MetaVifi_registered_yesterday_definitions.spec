@@ -37,7 +37,7 @@ function mvYesterdayVaultBooks(env e) {
         "SCOPE: the float and the manager's fees of the two deposits, nothing reserved");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 110000000000,
         "SCOPE: the core's idle USDC is the escrow, the float and the manager's fees");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise");
     require(ghostMvAdapter == 0, "SCOPE: no deprecated adapter");
 }
 
