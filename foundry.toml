@@ -301,5 +301,8 @@ number_underscore = "preserve"
 # is what a test names. Tests read it through `vm.envOr` and skip rather than
 # fail when it is unset, so a contributor without an archive node still gets a
 # green suite (AGENTS 11: fork tests get RPC-URL secrets injected).
+# A node that answers 429 is retried every 3 s, 8 times, per request. These settings
+# apply only to a fork a test opens by name, never to one opened by URL.
 [rpc_endpoints]
-base = "${RPC_BASE}"
+base = { endpoint = "${RPC_BASE}", retries = 8, retry_backoff = 3000 }
+base_sepolia = { endpoint = "${RPC_BASE_SEPOLIA}", retries = 8, retry_backoff = 3000 }

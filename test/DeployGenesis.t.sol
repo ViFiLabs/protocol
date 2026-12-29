@@ -42,7 +42,7 @@ contract DeployGenesisTest is Test {
     Deploy.Genesis internal g;
 
     function setUp() public {
-        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        vm.createSelectFork("base_sepolia");
         admin = address(new MockUSDC());
         owner = address(new MockUSDC());
         usdc = new MockUSDC();
