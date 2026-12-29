@@ -25,9 +25,9 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
     return result;
 }
 
-// MV-UT-125: a termination's exercise, at the rate it reads, never lowers the protocol rate.
+// MV-HL-240: a termination's exercise never lowers the protocol rate.
 // NOTE: Proved on a copy of the lines, checked by a script, not on the function.
-rule utMvTerminationExerciseNeverLowersTheProtocolRate(env e, bytes32 id, uint256 rate) {
+rule hlMvTerminationExerciseNeverLowersTheProtocolRate(env e, bytes32 id, uint256 rate) {
     requireExerciseLegsOverThisCore(id);
     address ft = _Exercise.fiatTokenOf(id);
     address rt = _Exercise.redemptionTokenOf(id);
@@ -43,9 +43,9 @@ rule utMvTerminationExerciseNeverLowersTheProtocolRate(env e, bytes32 id, uint25
         "the exercise never leaves less FT behind each RT");
 }
 
-// MV-UT-126: a termination's exercise lifts the protocol rate by under one token plus its burn, over the RT left.
-// NOTE: Proved on a copy of the lines, checked by a script, not on the function.
-rule utMvTerminationExerciseRaisesTheProtocolRateByUnderOneTokenPlusItsBurn(env e, bytes32 id, uint256 rate) {
+// MV-HL-241: termination exercises lift the protocol rate only by rounding.
+// NOTE: The rise is under (RT burned + 1) / (RT left) raw units. Proved on a script-checked copy, not the function.
+rule hlMvTerminationExerciseRaisesTheProtocolRateByUnderOneTokenPlusItsBurn(env e, bytes32 id, uint256 rate) {
     requireExerciseLegsOverThisCore(id);
     address ft = _Exercise.fiatTokenOf(id);
     address rt = _Exercise.redemptionTokenOf(id);

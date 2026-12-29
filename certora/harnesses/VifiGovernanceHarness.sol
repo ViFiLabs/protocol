@@ -144,6 +144,10 @@ contract VifiGovernanceHarness is VifiGovernance {
         return VifiKeeper.removeDepth.selector;
     }
 
+    function selVkWriteDown() external pure returns (bytes4) {
+        return VifiKeeper.writeDown.selector;
+    }
+
     // The vault's table (bindVault).
     function selVuSetFees() external pure returns (bytes4) {
         return VifiUSDC.setFees.selector;

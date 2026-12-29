@@ -6,7 +6,7 @@ import "setup/MetaVifi_LinkedssAMMHook_properties_swap_refusal_definitions.spec"
 
 // --- reverts ---
 
-// MS-RV-06: the hook refuses a stable swap of a non-zero amount on a terminated currency.
+// MS-RV-06: the hook refuses nonzero stable swaps after termination; a planted fault's code shows the case.
 rule rvMsAStableSwapRefusesATerminatedCurrency(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.SwapParams params, bytes hookData)
 {

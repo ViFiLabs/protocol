@@ -5,7 +5,7 @@ import "../setup/termination/MetaVifi_mark_termination_solo.spec";
 import "../setup/core/MetaVifi_cw3.spec";
 import "../setup/termination/MetaVifi_mark_termination_cuts.spec";
 
-// MV-RC-51: an enforced termination can return with the theta clock's close report.
+// MV-RC-51: an enforced termination can close its currency.
 rule rcMvAnEnforcedTerminationCanReturnOnTheCloseReport(env e, bytes32 id) {
     setupMetaVifiValidState(e);
 
@@ -16,7 +16,7 @@ rule rcMvAnEnforcedTerminationCanReturnOnTheCloseReport(env e, bytes32 id) {
     satisfy(outcome == DataTypes.ThetaOutcome.Closed, "the clock reports the close and the call returns");
 }
 
-// MV-RC-52: an enforced termination can return with an outcome other than the theta clock's close report.
+// MV-RC-52: an enforced termination can complete without closing its currency.
 rule rcMvAnEnforcedTerminationCanReturnOnAnotherReport(env e, bytes32 id) {
     setupMetaVifiValidState(e);
 

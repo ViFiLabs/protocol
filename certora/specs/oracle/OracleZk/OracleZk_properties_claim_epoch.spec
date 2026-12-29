@@ -1,4 +1,4 @@
-// publishRate refuses a claim naming another epoch than the verifier's, and can store a print from one. Own file: its own epoch stub.
+// publishRate refuses a claim naming another epoch than the verifier's. Own file: its own epoch stub.
 
 import "OracleZk_valid_state.spec";
 import "setup/OracleZk_solo.spec";
@@ -32,15 +32,4 @@ rule rvOzPublishRateRefusesAClaimOfAnotherEpoch(env e, bytes proof) {
     bool asked = _ReclaimVerifierEpochStub.calls() != callsBefore;
     assert(asked && _ReclaimVerifierEpochStub.lastEpoch() != _ReclaimVerifierEpochStub.currentEpoch() => reverted,
         "a claim of another epoch than the verifier's is refused");
-}
-
-// OZ-RC-04: publishRate can store a print from a claim of another epoch than its verifier's current one.
-rule rcOzPublishRateCanStoreAPrintOfAnotherEpoch(env e, bytes proof) {
-    setupOracleZkValidState(e);
-    require(ghostOzProofRequestVerifier == _ReclaimVerifierEpochStub, "SCOPE: the bound verifier is the epoch stub");
-
-    _OracleZk.publishRate(e, ghostOzCurrencyId, proof);
-
-    satisfy(_ReclaimVerifierEpochStub.lastEpoch() != _ReclaimVerifierEpochStub.currentEpoch(),
-        "a print stands on a claim of a past epoch");
 }

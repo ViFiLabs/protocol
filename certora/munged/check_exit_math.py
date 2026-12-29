@@ -1,10 +1,10 @@
 """Check that math/ExitMath.sol beside this script is the reviewed patch of src/math/ExitMath.sol, and that mutant
 MetaVifi 2664 differs from that copy in one line.
 
-The copy differs from the source in line 84 alone: `_shiftUp` is `internal` instead of `private`, marked // FV: internal.
-A private function cannot be called from a harness; as internal, the harness
-ExitMathShiftHarness calls the code's own body, and MV-UT-246 checks that body is value over 2^shift rounded up, the
-summary the run files of MV-UT-203 and MV-UT-204 (the exit root's width) give it. Visibility changes no computation:
+The copy differs from the source in line 82 alone: `_shiftUp` is `internal` instead of `private`, marked
+// FV: internal. A private function cannot be called from a harness; as internal, the harness
+ExitMathShiftHarness calls the code's own body, and MV-HL-314 checks that body is value over 2^shift rounded up, the
+summary the run files of MV-HL-285 and MV-HL-286 (the exit root's width) give it. Visibility changes no computation:
 every line keeps its text and its number.
 
 The script reads both files, rebuilds the copy from the source in memory and compares. The mutant, its leading
@@ -32,6 +32,7 @@ MUTATIONS = HERE.parent / 'mutations'
 MUTANT = MUTATIONS / 'MetaVifi' / '2664.sol'
 
 # sha256 of the source file the patch was reviewed against, and of the copy the reviewed patch yields
+# (the client's main 09b858ed; its re-pointed copy certora/munged/math/ExitMath.sol there is this copy byte for byte)
 SRC_SHA256 = '4af58d5be278f8dd54265562e359d68bdeabf43dca9e198555d98eb8d2423e47'
 COPY_SHA256 = 'b4be2995017b5667949113fa49065aa0e4af9774c4b049ec8047b25f21fa9983'
 SRC_LINE_COUNT = 85
@@ -81,7 +82,7 @@ def check(src_text, copy_text, mutant_text, pin=True):
 
 def main():
     src_text, copy_text = SRC.read_text(), COPY.read_text()
-    if MUTATIONS.is_dir():
+    if MUTANT.is_file():
         mutant_text = MUTANT.read_text()
     else:
         mutant_text = None

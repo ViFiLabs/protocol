@@ -11,7 +11,7 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
     return false;
 }
 
-// MV-HL-13: a declared termination leaves the escrow at most the holders' claim at the locked rate, rounded up.
+// MV-HL-13: a declared termination leaves the escrow at most the holders' claim, rounded up.
 // NOTE: Proved in two parts, the clamp and the claim's product within one rate, joined by script; reach at one point.
 rule hlMvDeclaredTerminationKeepsAtMostTheHoldersClaimInTheEscrow(env e, bytes32 id) {
     setupMetaVifiValidState(e);

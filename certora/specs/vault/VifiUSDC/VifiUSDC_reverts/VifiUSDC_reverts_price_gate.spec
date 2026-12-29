@@ -33,7 +33,7 @@ rule rvVuFirstDepositRefusesWhileTheMarkedNavIsShortOfTheSeniorClaims(env e, uin
         "no first deposit is priced while its mark leaves the NAV short of the senior claims");
 }
 
-// VU-RV-43: with shares live, a deposit fails when the new valuation leaves no equity over debts and fees.
+// VU-RV-43: with shares live, a deposit fails when the new valuation leaves no equity.
 rule rvVuDepositRefusesWhileTheMarkedNavLeavesTheHoldersNoEquity(env e, uint256 assets, address receiver) {
     setupVifiUSDCValidState(e);
 

@@ -1,12 +1,15 @@
 import "../../../shared/tokens/erc20.spec";
 import "../../../shared/tokens/safe_erc20.spec";
 
-// The core as a CVL model: custodian doors run over the float, reservation and fee purse; keeper doors record.
+// The core as a CVL model: custodian functions run over the float, reservation and fee purse; keeper functions record.
 // markYield has no entry: the keeper model answers that selector.
 methods {
     // SAFE: a view of the venue's stored parameters; it never reverts (MetaVifi.admissionParams)
     function _.admissionParams(address venue) external
         => mvAdmissionParamsCVL(venue) expect (DataTypes.AdmissionParams) UNRESOLVED;
+    // SAFE: a view of the venue's stored maxGainBps; it never reverts (MetaVifi.gainCeilingBps)
+    function _.gainCeilingBps(address venue) external
+        => require_uint256(ghostMvCvlMaxGainBps256[venue]) expect uint256 UNRESOLVED;
 
     // SAFE: a getter of the factory governance binds once (MetaVifi.factory, MetaVifi.setFactory)
     function _.factory() external => ghostMvCvlFactory expect address UNRESOLVED;
@@ -14,7 +17,7 @@ methods {
     // SAFE: a getter of the rent accumulator; it never reverts (MetaVifi.rentIndex)
     function _.rentIndex(bytes32 id) external => mvRentIndexCVL(id) expect uint256 UNRESOLVED;
 
-    // UNSAFE: drops UnknownCurrency, which the hook never meets on the id it is bound to
+    // UNSAFE: drops CurrencyTerminated, and UnknownCurrency, never met on the id the hook is bound to
     function _.syncTheta(bytes32 id) external => mvSyncThetaCVL(id) expect void UNRESOLVED;
 
     function _.putFloat(uint256 amount) external with (env e)
@@ -46,10 +49,11 @@ methods {
         => require_uint256(ghostMvCvlAycMarked256[venue]) expect uint256 UNRESOLVED;
 
     function _.pausedUntil() external => require_uint256(ghostMvCvlPausedUntil256) expect uint256 UNRESOLVED;
+    function _.pausedUntilOf(bytes32 id) external => mvPausedUntilOfCVL(id) expect uint256 UNRESOLVED;
 
     function _.keeper() external => ghostMvCvlKeeper expect address UNRESOLVED;
 
-    // SAFE: the retired single adapter slot is never written, as the core has no setter for it
+    // SAFE: the retired single adapter slot is never written, as setAdapter always reverts (MetaVifi.setAdapter)
     function _.adapter() external => mvAdapterCVL() expect address UNRESOLVED;
 
     // UNSAFE: drops UnknownCurrency, so an unregistered id answers a free row
@@ -74,11 +78,11 @@ methods {
     // UNSAFE: drops the sweep's refusals; the swept legs do not move
     function _.sweepssAMM(bytes32 id) external => mvSweepssAMMCVL(id) expect (uint256, uint256) UNRESOLVED;
 
-    // UNSAFE: drops CurrencyTerminated, CurrencyPaused, ProtocolPaused and PullExceedsHub; the minted legs do not move
+    // UNSAFE: drops CurrencyTerminated, PullExceedsHub and the depth checks; the minted legs do not move
     function _.addDepth(bytes32 id, uint256 usdcFromHub) external
         => mvAddDepthCVL(id, usdcFromHub) expect (uint256, uint256) UNRESOLVED;
 
-    // UNSAFE: drops CurrencyTerminated, CurrencyPaused, ProtocolPaused and RemovalExceedsResidual; the legs do not move
+    // UNSAFE: drops CurrencyTerminated, RemovalExceedsResidual and the depth checks; the legs do not move
     function _.removeDepth(bytes32 id, uint256 rOut) external
         => mvRemoveDepthCVL(id, rOut) expect (uint256, uint256) UNRESOLVED;
 
@@ -145,6 +149,17 @@ persistent ghost mathint ghostMvCvlNavRest256 {
 persistent ghost mathint ghostMvCvlPausedUntil256 {
     // SAFE: the axiom restates the width of the uint256 field this ghost models.
     axiom ghostMvCvlPausedUntil256 >= 0 && ghostMvCvlPausedUntil256 <= max_uint256;
+}
+
+// One currency's pause deadline (MetaVifi.pausedUntilOf), held like the protocol wide one; the zero key is the
+// protocol wide window, which TerminationLib.pause writes under the zero key and the core copies to pausedUntil.
+persistent ghost mapping(bytes32 => mathint) ghostMvCvlPausedUntilOf256 {
+    // SAFE: the axiom restates the width of the uint256 field this ghost models.
+    axiom forall bytes32 id. ghostMvCvlPausedUntilOf256[id] >= 0 && ghostMvCvlPausedUntilOf256[id] <= max_uint256;
+}
+
+function mvPausedUntilOfCVL(bytes32 id) returns uint256 {
+    return require_uint256(id == to_bytes32(0) ? ghostMvCvlPausedUntil256 : ghostMvCvlPausedUntilOf256[id]);
 }
 
 // The AYC registry as the vault reads it: the live value of every venue and the part a frozen venue holds.
@@ -291,7 +306,6 @@ function mvAdmissionParamsCVL(address venue) returns DataTypes.AdmissionParams {
         "SAFE: binds the answer to the venue's stored parameters");
     return params;
 }
-
 function mvRentIndexCVL(bytes32 id) returns uint256 {
     return require_uint256(ghostMvCvlRentIndex256[id]);
 }
@@ -332,22 +346,17 @@ function mvAdvanceRentIndexCVL(bytes32 id, uint256 index) {
     ghostMvCvlRentIndex256[id] = index;
 }
 
-// The custodian doors admit only the vault (MetaVifi._onlyVault), the one caller in the vault's scene. Reverts
-// ProtocolPaused (MetaVifi._whenNotPausedGlobally). The float rises before the pull, as in the door.
+// The custodian doors admit only the vault (MetaVifi._onlyVault), the one caller in the vault's scene. They carry
+// no pause gate, as in the core. The float rises before the pull, as in the door.
 function mvPutFloatCVL(env e, address core, uint256 amount) {
-    if (to_mathint(e.block.timestamp) < ghostMvCvlPausedUntil256) {
-        revert("ProtocolPaused");
-    }
     ghostMvCvlAU256 = ghostMvCvlAU256 + amount;
     safeTransferFromERC20CVL(ghostMvCvlUsdc, core, e.msg.sender, core, amount);
 }
 
 // MetaVifi.drawFloat's reverts and steps: a draw past maxDraw, up to the float, is tolerated at a dust residual and
 // not delivered; a short idle balance is covered from the venues, their rounding a friction the float absorbs.
+// No pause gate, as in the core.
 function mvDrawFloatCVL(env e, address core, uint256 amount) returns uint256 {
-    if (to_mathint(e.block.timestamp) < ghostMvCvlPausedUntil256) {
-        revert("ProtocolPaused");
-    }
     // NOTE: The impairment residual is free here, so either side of the dust test may hold.
     uint256 residual;
     mathint tolerated = to_mathint(amount) > MV_CVL_MAX_DRAW() && residual <= AYC_ROUNDING_DUST_MV_CVL()

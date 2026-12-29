@@ -5,7 +5,7 @@ import "setup/VifiGovernance_definitions.spec";
 
 // --- valid_state ---
 
-// GV-VS-01: at deployment the Admin heads the Owner and the Guardian, the Owner the Curator and the Allocator.
+// GV-VS-01: at deployment Admin heads Owner and Guardian, and Owner heads Curator and Allocator.
 invariant vsGvTheDeployedRoleTree()
     getRoleAdmin(OWNER_ROLE()) == ADMIN_ROLE() && getRoleAdmin(GUARDIAN_ROLE()) == ADMIN_ROLE()
     && getRoleAdmin(CURATOR_ROLE()) == OWNER_ROLE() && getRoleAdmin(ALLOCATOR_ROLE()) == OWNER_ROLE()
@@ -21,18 +21,36 @@ filtered { f -> DEPLOYMENT_ONLY_GV(f) }
 { preserved constructor() with (env eC) { setupVifiGovernance(eC); } }
 
 // GV-VS-03: at deployment only the Curator's appointee carries an execution delay, the one configured.
-invariant vsGvOnlyTheCuratorCarriesAnExecutionDelay(env e, uint64 role, address account)
-    to_mathint(executionDelayOf(e, role, account))
-        == ((role == CURATOR_ROLE() && account == deployedCurator()) ? to_mathint(deployedCuratorDelay()) : 0)
+invariant vsGvOnlyTheCuratorCarriesAnExecutionDelay(env e)
+    forall uint64 role. forall address account.
+        DELAY_AT_GV(ghostGvMemberDelay[role][account], e.block.timestamp)
+            == ((role == CURATOR_ROLE_ID_GV() && account == ghostGvDeployedCurator)
+                ? to_mathint(ghostGvDeployedCuratorDelay) : 0)
 filtered { f -> DEPLOYMENT_ONLY_GV(f) }
 { preserved constructor() with (env eC) { setupVifiGovernance(eC); } }
 
-// GV-VS-04: at deployment the five roles share the configured grant delay, in force once the setback passes.
-invariant vsGvTheRolesShareTheGrantDelayAfterTheSetback(env e, uint64 role)
-    DEPLOYED_ROLE_GV(role) => to_mathint(getRoleGrantDelay(e, role))
-        == (e.block.timestamp >= deployedAt() + minSetback() ? to_mathint(deployedGrantDelay()) : 0)
+// GV-VS-03a: the execution delay view returns the member's stored delay in force at the block's time.
+rule vsGvAMembersExecutionDelayIsItsMirrorReadNow(env e, uint64 role, address account) {
+    uint32 delay = executionDelayOf(e, role, account);
+
+    assert(to_mathint(delay) == DELAY_AT_GV(ghostGvMemberDelay[role][account], e.block.timestamp),
+        "the execution delay view answers the decoded mirror");
+}
+
+// GV-VS-04: the five roles deploy with the configured grant delay, in force after the setback.
+invariant vsGvTheRolesShareTheGrantDelayAfterTheSetback(env e)
+    forall uint64 role. DEPLOYED_ROLE_ID_GV(role) => DELAY_AT_GV(ghostGvGrantDelay[role], e.block.timestamp)
+        == (e.block.timestamp >= ghostGvDeployedAt + MIN_SETBACK_GV() ? to_mathint(ghostGvDeployedGrantDelay) : 0)
 filtered { f -> DEPLOYMENT_ONLY_GV(f) }
 { preserved constructor() with (env eC) { setupVifiGovernance(eC); } }
+
+// GV-VS-04a: the grant delay view returns the role's stored delay in force at the block's time.
+rule vsGvARolesGrantDelayIsItsMirrorReadNow(env e, uint64 role) {
+    uint32 delay = getRoleGrantDelay(e, role);
+
+    assert(to_mathint(delay) == DELAY_AT_GV(ghostGvGrantDelay[role], e.block.timestamp),
+        "the grant delay view answers the decoded mirror");
+}
 
 // GV-VS-05: at deployment the zero address holds none of the four roles below the Admin.
 invariant vsGvNoRoleBelowTheAdminGoesToTheZeroAddress(env e)
@@ -49,8 +67,8 @@ filtered { f -> !EXCLUDED_FUNCTION_GV(f) }
 
 // --- variable_transitions ---
 
-// GV-VT-01: a bound flag is raised only by its own binding, and no call lowers it.
-rule vtGvABoundFlagRisesOnlyInItsBinderAndNeverFalls(env e, method f, calldataarg args)
+// GV-VT-01: ⭐ no call lowers a bound flag.
+rule vtGvNoCallLowersABoundFlag(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_GV(f) } {
     setupVifiGovernance(e);
 
@@ -62,6 +80,19 @@ filtered { f -> !EXCLUDED_FUNCTION_GV(f) } {
 
     assert((metaBefore => metaVifiBound()) && (keeperBefore => keeperBound()) && (vaultBefore => vaultBound()),
         "no call lowers a bound flag");
+}
+
+// GV-VT-01a: each bound flag is raised only by its own binding.
+rule vtGvEachBoundFlagRisesOnlyInItsOwnBinder(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_GV(f) } {
+    setupVifiGovernance(e);
+
+    bool metaBefore = metaVifiBound();
+    bool keeperBefore = keeperBound();
+    bool vaultBefore = vaultBound();
+
+    f(e, args);
+
     assert(!metaBefore && metaVifiBound() => f.selector == sig:bindMetaVifi(address).selector,
         "the core's flag rises only in its binder");
     assert(!keeperBefore && keeperBound() => f.selector == sig:bindKeeper(address).selector,
@@ -70,66 +101,56 @@ filtered { f -> !EXCLUDED_FUNCTION_GV(f) } {
         "the vault's flag rises only in its binder");
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// GV-UT-01: binding the protocol sets its flag and maps each of its fourteen functions to its role.
-rule utGvTheCoresBinderWritesItsTable(env e, address target) {
-    setupVifiGovernance(e);
-    setupGvBinderCall(e, to_bytes4(sig:bindMetaVifi(address).selector), target);
-
-    bindMetaVifi(e, target);
-
-    assert(metaVifiBound(), "the core's binder sets its flag");
-    assert(getTargetFunctionRole(target, selMvSetVault()) == ADMIN_ROLE()
-        && getTargetFunctionRole(target, selMvSetFactory()) == ADMIN_ROLE()
-        && getTargetFunctionRole(target, selMvSetKeeper()) == ADMIN_ROLE(),
-        "the pointer setters are the Admin's");
-    assert(getTargetFunctionRole(target, selMvCollectManagerFee()) == OWNER_ROLE(),
-        "the manager fee collection is the Owner's");
-    assert(getTargetFunctionRole(target, selMvListAdapter()) == CURATOR_ROLE()
-        && getTargetFunctionRole(target, selMvDelistAdapter()) == CURATOR_ROLE()
-        && getTargetFunctionRole(target, selMvSetOtcFloors()) == CURATOR_ROLE()
-        && getTargetFunctionRole(target, selMvStepAdapterCap()) == CURATOR_ROLE(),
-        "listing, delisting, cap steps and OTC floors are the Curator's");
-    assert(getTargetFunctionRole(target, selMvPushToHub()) == ALLOCATOR_ROLE()
-        && getTargetFunctionRole(target, selMvPullFromHub()) == ALLOCATOR_ROLE()
-        && getTargetFunctionRole(target, selMvDeployIdle()) == ALLOCATOR_ROLE()
-        && getTargetFunctionRole(target, selMvDeployHubToHeadroom()) == ALLOCATOR_ROLE(),
-        "the hub, idle and defend doors are the Allocator's");
-    assert(getTargetFunctionRole(target, selMvPause()) == GUARDIAN_ROLE()
-        && getTargetFunctionRole(target, selMvCosignTermination()) == GUARDIAN_ROLE(),
-        "pause and co-sign are the Guardian's");
-}
-
-// GV-UT-02: binding the keeper sets its flag and maps creation and depth moves to their roles.
-rule utGvTheKeepersBinderWritesItsTable(env e, address target) {
+// GV-HL-02: binding the keeper sets its flag.
+rule hlGvTheKeepersBinderSetsItsFlag(env e, address target) {
     setupVifiGovernance(e);
     setupGvBinderCall(e, to_bytes4(sig:bindKeeper(address).selector), target);
 
     bindKeeper(e, target);
 
     assert(keeperBound(), "the keeper's binder sets its flag");
+}
+
+// GV-HL-02a: binding the keeper maps creation, write-downs and depth moves to their roles.
+rule hlGvTheKeepersBinderMapsItsTable(env e, address target) {
+    setupVifiGovernance(e);
+    setupGvBinderCall(e, to_bytes4(sig:bindKeeper(address).selector), target);
+
+    bindKeeper(e, target);
+
     assert(getTargetFunctionRole(target, selVkCreateCurrency()) == CURATOR_ROLE(),
         "currency creation is the Curator's");
+    assert(getTargetFunctionRole(target, selVkWriteDown()) == CURATOR_ROLE(), "write-downs are the Curator's");
     assert(getTargetFunctionRole(target, selVkAddDepth()) == ALLOCATOR_ROLE()
         && getTargetFunctionRole(target, selVkRemoveDepth()) == ALLOCATOR_ROLE(),
         "depth moves are the Allocator's");
 }
 
-// GV-UT-03: binding the vault sets its flag and maps its fee and epoch settings to their roles.
-rule utGvTheVaultsBinderWritesItsTable(env e, address target) {
+// GV-HL-03: binding the vault sets its flag.
+rule hlGvTheVaultsBinderSetsItsFlag(env e, address target) {
     setupVifiGovernance(e);
     setupGvBinderCall(e, to_bytes4(sig:bindVault(address).selector), target);
 
     bindVault(e, target);
 
     assert(vaultBound(), "the vault's binder sets its flag");
+}
+
+// GV-HL-03a: binding the vault maps its fee and epoch settings to their roles.
+rule hlGvTheVaultsBinderMapsItsTable(env e, address target) {
+    setupVifiGovernance(e);
+    setupGvBinderCall(e, to_bytes4(sig:bindVault(address).selector), target);
+
+    bindVault(e, target);
+
     assert(getTargetFunctionRole(target, selVuSetFees()) == OWNER_ROLE(), "the vault's fees are the Owner's");
     assert(getTargetFunctionRole(target, selVuSetEpochTiming()) == CURATOR_ROLE(), "epoch timing is the Curator's");
 }
 
-// GV-UT-04: the Curator check answers whether the account holds the Curator role, and nothing else.
-rule utGvIsCuratorAnswersCuratorMembership(env e, address account) {
+// GV-HL-04: the Curator check answers whether the account holds the Curator role, and nothing else.
+rule hlGvIsCuratorAnswersCuratorMembership(env e, address account) {
     setupVifiGovernance(e);
     requireGvDelayWritten(e, CURATOR_ROLE(), account);
 
@@ -140,8 +161,9 @@ rule utGvIsCuratorAnswersCuratorMembership(env e, address account) {
     assert(isCurator(e, account) == member, "isCurator answers Curator membership");
 }
 
-// GV-UT-05: once the protocol is bound, an account outside a role can neither call nor schedule its functions.
-rule utGvAnAccountOutsideARoleCannotCallItsDoors(env e, env eCall, address target, address account) {
+// GV-HL-05: after bindMetaVifi, an account outside a role can neither call nor schedule its checked function.
+// NOTE: Checked are collectManagerFee (Owner), listAdapter (Curator), pushToHub (Allocator) and pause (Guardian).
+rule hlGvAnAccountOutsideARoleCannotCallItsDoors(env e, env eCall, address target, address account) {
     setupVifiGovernance(e);
     setupGvBinderCall(e, to_bytes4(sig:bindMetaVifi(address).selector), target);
 

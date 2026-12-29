@@ -1,4 +1,4 @@
-// A pull of the position's whole counted value consumes exactly the USDC it pays, at any rate. Own file: its own definitions.
+// A pull of the whole counted value consumes exactly the USDC it pays. Own file: its own definitions.
 
 import "setup/SusdsAdapter_base.spec";
 import "setup/SusdsAdapter_properties_rate_definitions.spec";
@@ -13,10 +13,10 @@ override function setupSusdsAdapterModels() {
 // The core's pulls past the adapter's premium bound, over PSM3 priced at one rate per block: a part pull may be
 // refused for its friction above twice par, and the pull of the whole counted value costs the venue only its pay.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// SA-UT-13: a pull of the position's whole counted value consumes exactly the USDC it pays, at any rate.
-rule utAySusdsAWholePullConsumesExactlyItsPay(env e) {
+// SA-HL-16: a pull of the whole counted value consumes exactly the USDC it pays.
+rule hlAySusdsAWholePullConsumesExactlyItsPay(env e) {
     setupBaseAYCAdapterValidState(e);
 
     address core = _SusdsAdapter.metaVifi();

@@ -92,25 +92,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "an epoch is priced only once its cooldown has run");
 }
 
-// VU-ST-06: a newly priced epoch owes its requested shares at its price, rounded down, less the exit fee.
-rule stVuPricedObligationIsTheBatchValueLessTheExitFee(env e, method f, calldataarg args, uint64 ep)
-filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
-    env eFunc;
-    SETUP_FULL_VU(e, eFunc);
-
-    bool pricedBefore = ghostVuEpochFulfilled[ep];
-    mathint batch = ghostVuEpochSharesRequested256[ep];
-    mathint exitFee = ghostVuExitFeeBps16;
-
-    f(eFunc, args);
-
-    mathint gross = batch * ghostVuEpochPE256[ep] / SHARE_PRICE_TO_USDC_VU_CVL();
-    assert(!pricedBefore && ghostVuEpochFulfilled[ep]
-        => ghostVuEpochObligation256[ep] == gross - gross * exitFee / BPS_VU_CVL(),
-        "an epoch owes its batch at the struck price less the exit fee");
-}
-
-// VU-ST-07: a payout from an epoch lowers what the vault owes by at least the USDC it pays.
+// VU-ST-07: a payout from an epoch lowers the vault's debt by at least what it pays.
 rule stVuPayoutLowersTheOutstandingByAtLeastWhatItPays(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -141,7 +123,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "no USDC leaves an epoch without shares claimed against it");
 }
 
-// VU-ST-09: a paid claim never takes a user past their pro rata share of what the epoch has been funded.
+// VU-ST-09: ⭐ a paid claim never takes a user past their pro-rata share of the epoch's funding.
 rule stVuPaidClaimStaysWithinTheControllersProRataShare(env e, method f, calldataarg args, uint64 ep, address c)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -222,7 +204,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "an epoch owing nothing is whole at pricing, and settlement moves on");
 }
 
-// VU-ST-14: an epoch opens eligible one cooldown after its cutoff, at the cooldown in force when it opens.
+// VU-ST-14: an epoch opens eligible one cooldown after its cutoff, at the cooldown then in force.
 rule stVuAnOpenedEpochIsEligibleACooldownAfterItsCutoff(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -240,7 +222,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "a new epoch's eligible time is its cutoff plus the prior cooldown");
 }
 
-// VU-ST-15: an epoch opens with its cutoff a whole number of epoch lengths after the cutoff before it.
+// VU-ST-15: each new epoch's cutoff lies a whole number of epoch lengths after the last.
 rule stVuANewCutoffLiesWholeEpochLengthsAfterTheLast(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;

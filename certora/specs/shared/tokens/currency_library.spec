@@ -3,7 +3,7 @@
 import "erc20.spec";
 
 methods {
-    // UNSAFE: drops ERC20TransferFailed beyond a short balance (a paused or freezing leg) and the native branch
+    // UNSAFE: drops ERC20TransferFailed beyond a short balance (a paused or freezing leg)
     function CurrencyLibrary.transfer(CurrencyLibrary.Currency currency, address to, uint256 amount) internal
         => transferCurrencyLibraryCVL(calledContract, currency, to, amount);
 }

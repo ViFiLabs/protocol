@@ -3,7 +3,7 @@
 import "MetaVifi_math_slice.spec";
 import "../setup/math/MetaVifi_math_slice_high_level_definitions.spec";
 
-// MV-HL-01: a mint issues at most one RT per dollar, plus the headroom only when lambda is above one.
+// MV-HL-01: a mint issues at most one RT per dollar, plus headroom when lambda exceeds one.
 rule hlMvMintRedemptionLegCappedByHeadroom(uint256 deltaU, uint256 lam, uint256 budget, uint256 sR) {
     uint256 issued = _MetaVifiMath.fundedR(deltaU, lam, budget, sR);
 

@@ -11,8 +11,9 @@ import "../../shared/models/PoolManager_cvl.spec";
 import "../../shared/models/PoolManager_removal_tie_none.spec";
 import "../setup/math/MetaVifi_delta_slice_definitions.spec";
 
-// MV-UT-14: opening the vpAMM position leaves both of the protocol's open PoolManager balances unchanged.
-rule utMvOpeningTheVpammPositionSettlesBothLegs(env e, bytes32 id, uint256 ftLeg, uint256 rtLeg) {
+// MV-HL-161: opening the vpAMM position leaves both of the protocol's open PoolManager balances unchanged.
+// UNSAFE: a harness copy of AirlockLib's private _mintvpAMM stands in for the library's
+rule hlMvOpeningTheVpammPositionSettlesBothLegs(env e, bytes32 id, uint256 ftLeg, uint256 rtLeg) {
     requireAirlockDeltaPoolManagerApart();
     address pm = _AirlockDelta.poolManagerAddress();
     address leg0 = _AirlockDelta.vpammLeg0Of(id);
@@ -27,8 +28,8 @@ rule utMvOpeningTheVpammPositionSettlesBothLegs(env e, bytes32 id, uint256 ftLeg
         "the opening pays the PoolManager both legs it charged, in full");
 }
 
-// MV-UT-15: adding to the vpAMM position leaves both of the protocol's open PoolManager balances unchanged.
-rule utMvAddingVpammDepthSettlesBothLegs(env e, bytes32 id, uint256 rIn, uint256 fIn) {
+// MV-HL-162: adding to the vpAMM position leaves both of the protocol's open PoolManager balances unchanged.
+rule hlMvAddingVpammDepthSettlesBothLegs(env e, bytes32 id, uint256 rIn, uint256 fIn) {
     requireAirlockDeltaPoolManagerApart();
     address pm = _AirlockDelta.poolManagerAddress();
     address leg0 = _AirlockDelta.vpammLeg0Of(id);
@@ -43,8 +44,8 @@ rule utMvAddingVpammDepthSettlesBothLegs(env e, bytes32 id, uint256 rIn, uint256
         "the top-up pays the PoolManager both legs it charged, in full");
 }
 
-// MV-UT-16: a pull from the vpAMM position leaves both of the protocol's open PoolManager balances unchanged.
-rule utMvPullingFromTheVpammSettlesBothLegs(env e, bytes32 id, uint256 rWanted) {
+// MV-HL-163: a pull from the vpAMM position leaves both of the protocol's open PoolManager balances unchanged.
+rule hlMvPullingFromTheVpammSettlesBothLegs(env e, bytes32 id, uint256 rWanted) {
     requireAirlockDeltaPoolManagerApart();
     address pm = _AirlockDelta.poolManagerAddress();
     address leg0 = _AirlockDelta.vpammLeg0Of(id);
@@ -59,8 +60,8 @@ rule utMvPullingFromTheVpammSettlesBothLegs(env e, bytes32 id, uint256 rWanted) 
         "the pull takes both legs the PoolManager credits, in full");
 }
 
-// MV-UT-17: a depth removal leaves both of the protocol's open PoolManager balances unchanged.
-rule utMvRemovingDepthSettlesBothLegs(env e, bytes32 id, uint256 rOut) {
+// MV-HL-164: a depth removal leaves both of the protocol's open PoolManager balances unchanged.
+rule hlMvRemovingDepthSettlesBothLegs(env e, bytes32 id, uint256 rOut) {
     requireAirlockDeltaPoolManagerApart();
     address pm = _AirlockDelta.poolManagerAddress();
     address leg0 = _AirlockDelta.vpammLeg0Of(id);

@@ -1,4 +1,4 @@
-// The deposit limit view always answers. Own file: by topic only.
+// The deposit and mint limit views always answer. Own file: by topic only.
 
 import "../VifiUSDC_state/VifiUSDC_valid_state.spec";
 import "../setup/core/VifiUSDC_solo.spec";
@@ -27,7 +27,7 @@ override function mvAycStatusCVL() returns (uint256, address[], uint256) {
     return (require_uint256(ghostMvCvlAycTotal256), unreadable, require_uint256(ghostMvCvlAycFrozenHeld256));
 }
 
-// ERC4626-18: outside a call into the protocol, reading the deposit limit never fails.
+// ERC4626-18: while the protocol's views answer, reading the deposit limit never fails.
 // "MUST NOT revert."
 // NOTE: Core views read as answering outside core calls and within model widths.
 rule maxDepositNeverReverts(env e, address receiver) {
@@ -38,4 +38,17 @@ rule maxDepositNeverReverts(env e, address receiver) {
     maxDeposit@withrevert(e, receiver);
 
     assert(!lastReverted, "the deposit limit is always readable");
+}
+
+// ERC4626-19: while the protocol's views answer, reading the mint limit never fails.
+// "MUST NOT revert."
+// NOTE: Core views read as answering outside core calls and within model widths.
+rule maxMintNeverReverts(env e, address receiver) {
+    setupVifiUSDCValidState(e);
+    require(VU_SENIOR_CLAIMS_FIT_WIDENED_TO_WAD(),
+        "UNSAFE: the unpaid obligations plus pending fees, widened to WAD, fit 256 bits");
+
+    maxMint@withrevert(e, receiver);
+
+    assert(!lastReverted, "the mint limit is always readable");
 }

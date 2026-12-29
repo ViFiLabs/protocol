@@ -101,7 +101,7 @@ rule rcVuAControllerCanWithdrawItsFundedShare(env e, uint256 assets, address rec
     satisfy(ghostVuEpochDelivered256[head] > paidOutBefore, "a controller withdraws from its funded share");
 }
 
-// VU-RC-08: a caller that is neither the user nor their operator can clear the user's dust requests.
+// VU-RC-08: someone other than the user or their operator can clear the user's dust requests.
 rule rcVuAStrangerCanClearAControllersDust(env e, address controller) {
     setupVifiUSDCValidState(e);
     require(e.msg.sender != controller && !ghostVuOperators[controller][e.msg.sender],
@@ -126,7 +126,7 @@ rule rcVuARedemptionCanMoveSettlementOn(env e, uint256 shares, address receiver,
     satisfy(ghostVuSettlementEpoch64 > settlementBefore, "a redemption moves settlement on");
 }
 
-// VU-RC-10: with the performance fee off, a caller the governance allows can turn it on with setFees.
+// VU-RC-10: with the performance fee off, a caller the governance allows can turn it on.
 rule rcVuTheGovernanceCanSwitchAPerformanceFeeOn(env e, uint16 entry, uint16 exit, uint16 mgmt, uint16 perf) {
     setupVifiUSDCValidState(e);
     require(ghostVuPerfFeeBps16 == 0, "SCOPE: the fee is off before the call, so the change switches it on");
@@ -162,45 +162,6 @@ rule rcVuAClaimCanMoveTheControllersCursorOn(env e, uint256 shares, address rece
     satisfy(ghostVuClaimHead256[controller] > headBefore, "a claim walks the cursor past a spent request");
 }
 
-// VU-RC-14: while the protocol is paused, a caller can still clear a user's dust requests.
-rule rcVuACallerCanClearAControllersDustWhileTheProtocolIsPaused(env e, address controller) {
-    setupVifiUSDCValidState(e);
-    require(to_mathint(e.block.timestamp) < ghostMvCvlPausedUntil256, "SCOPE: the witness runs under the pause");
-
-    mathint headBefore = ghostVuClaimHead256[controller];
-
-    clearDust(e, controller);
-
-    satisfy(ghostVuClaimHead256[controller] > headBefore, "dust is discharged while the protocol is paused");
-}
-
-// VU-RC-16: with the vault funded and a loss unrecorded, a redemption can empty another user's claim.
-rule rcVuAClaimUnderAnUnmarkedLossCanZeroAnotherControllersClaim(env e, uint256 shares, address receiver,
-    address controller, address other, uint64 ep)
-{
-    setupVifiUSDCValidState(e);
-    require(ghostMvCvlResidual256 != 0, "SCOPE: a loss awaits its mark");
-    require(VU_FLOAT_COVERS_THE_RESERVATION(), "SCOPE: claims are open before the call");
-    require(other != controller, "SCOPE: the witness reads a controller other than the claimant");
-    require(claimableExt(e, ep, other) > 0, "SCOPE: the other controller has a claim open before the call");
-
-    redeem(e, shares, receiver, controller);
-
-    satisfy(claimableExt(e, ep, other) == 0, "a claim under an unmarked loss shuts another claimant out");
-}
-
-// VU-RC-17: while the protocol pause holds, a caller can still open the next epoch.
-rule rcVuACallerCanOpenTheNextEpochWhileTheProtocolIsPaused(env e) {
-    setupVifiUSDCValidState(e);
-    require(to_mathint(e.block.timestamp) < ghostMvCvlPausedUntil256, "SCOPE: the witness runs under the pause");
-
-    mathint openBefore = ghostVuEpochIndex64;
-
-    rollOpenEpoch(e);
-
-    satisfy(ghostVuEpochIndex64 > openBefore, "a new epoch opens while the protocol is paused");
-}
-
 // VU-RC-18: while an unresponsive venue is frozen, an owner can still file a redemption request.
 rule rcVuAnOwnerCanRequestARedemptionWhileAVenueIsFrozen(env e, uint256 shares, address controller, address owner) {
     setupVifiUSDCValidState(e);
@@ -226,4 +187,19 @@ rule rcVuAControllerCanRedeemWhileAVenueIsFrozen(env e, uint256 shares, address 
 
     satisfy(ghostVuEpochDelivered256[head] > paidOutBefore,
         "a controller is paid its funded share while a venue is frozen");
+}
+
+// VU-RC-26: while an unresponsive venue is frozen, a user can still withdraw from their funded share.
+rule rcVuAControllerCanWithdrawWhileAVenueIsFrozen(env e, uint256 assets, address receiver, address controller) {
+    setupVifiUSDCValidState(e);
+    require(ghostMvCvlAycFrozenHeld256 > 0, "SCOPE: the witness runs while a silent venue is frozen");
+
+    uint64 head;
+    bool found;
+    head, found = peekHeadExt(e, controller);
+    mathint paidOutBefore = ghostVuEpochDelivered256[head];
+
+    withdraw(e, assets, receiver, controller);
+
+    satisfy(ghostVuEpochDelivered256[head] > paidOutBefore, "the freeze leaves a priced epoch's withdrawal open");
 }

@@ -10,5 +10,10 @@ override function setupSusdsAdapterModels() {
 }
 
 use invariant premiumBoundIsAtMostTheMaximum;
-use invariant adapterUsdcIsTheBaseUsdc;
 use invariant adapterCoreIsNonzero;
+
+// AY-VS-02a: the adapter's PSM3 reports the adapter's USDC and sUSDS as its own tokens.
+invariant psm3ReportsTheAdaptersTokens()
+    ghostAyPsm3ReportedUsdc[_SusdsAdapter.psm()] == _SusdsAdapter.usdc()
+        && ghostAyPsm3ReportedSusds[_SusdsAdapter.psm()] == _SusdsAdapter.susds()
+filtered { f -> !EXCLUDED_FUNCTION_AY(f) }

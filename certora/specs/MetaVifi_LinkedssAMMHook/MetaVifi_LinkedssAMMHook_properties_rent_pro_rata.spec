@@ -24,9 +24,10 @@ hook Sstore _MetaVifi.currencies[KEY bytes32 id].bLossU uint256 val {
 
 // --- high_level ---
 
-// MS-HL-13a: a rent claim pays the holder's claimable rent, capped by the rent book, in the share no loss wrote off.
+// MS-HL-13a: a rent claim pays claimable rent, capped by the rent book, less the written-off share.
 // NOTE: The rent book is the Beta book and the written-off rent together; the payout is the capped rent times the
 // Beta book over the rent book, rounded down, and zero when the rent book is empty.
+// NOTE: In its example the block number is 1; the claim never reads it.
 rule hlMsRentClaimPaysTheClaimableRentProRataToTheRentBook(env e, bytes32 id, address holder) {
     setupMetaVifiLinkedssAMMHookValidState(e);
 

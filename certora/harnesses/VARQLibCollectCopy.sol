@@ -6,7 +6,7 @@ import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 // A byte-equal copy of the collect step of src/lib/VARQLib.sol (_collect), with the imports it uses, so a rule can run
-// the step alone (MV-UT-26a). Only the entry below is new. No script checks the copy against the source; a change to
+// the step alone (MV-HL-171a). Only the entry below is new. A script checks the copy against the source; a change to
 // the source's lines is a rebuild.
 library VARQLibCollectCopy {
     // The entry: the collect step for the whole owed amount, as the contraction's full fill runs it.

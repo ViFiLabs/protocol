@@ -23,10 +23,11 @@ hook Sstore _MetaVifi.genesisDOf[KEY bytes32 id] uint256 val {
 
 // --- variable_transitions ---
 
-// MS-VT-02: only a deposit made while no genesis D is recorded writes one, once, as the pool's D after it.
+// MS-VT-02: only a deposit with no genesis D recorded writes one, at most once a call.
 // NOTE: The first deposit a pool takes is the Issuer's seed (MetaVifi.addLiquidity); a recorded genesis D is never
 // written again.
-rule vtMsGenesisDIsWrittenOnceByTheSeedAsThePoolsD(env e, method f, calldataarg args, bytes32 id)
+// UNSAFE: the genesis D rules leave both swaps out; we lose a swap that writes it
+rule vtMsOnlyTheSeedDepositWritesTheGenesisDOnce(env e, method f, calldataarg args, bytes32 id)
 filtered { f -> !EXCLUDED_FUNCTION_MS(f) } {
     setupMetaVifiLinkedssAMMHookValidState(e);
     mathint genesisBefore = ghostMsGenesisDOf256[id];
@@ -35,11 +36,23 @@ filtered { f -> !EXCLUDED_FUNCTION_MS(f) } {
     f(e, args);
 
     mathint writes = ghostMsGenesisDWrites[id] - writesBefore;
-    uint256 d = readDSsAMMMathCVL(require_uint256(ghostSsReserveZero128 * ghostSsWadScaleZero64),
-        require_uint256(ghostSsReserveOne128 * ghostSsWadScaleOne64), _ssAMMHook.amplification());
     assert(writes <= 1, "a call writes the genesis D at most once");
     assert(writes != 0 => genesisBefore == 0 && MS_DEPOSIT(f),
         "only a deposit writes the genesis D, and only while none is recorded");
+}
+
+// MS-VT-02a: the genesis D a call writes is the stable pool's D after it.
+// UNSAFE: the genesis D rules leave both swaps out; we lose a swap that writes it
+rule vtMsTheGenesisDWrittenIsThePoolsDAfterTheDeposit(env e, method f, calldataarg args, bytes32 id)
+filtered { f -> !EXCLUDED_FUNCTION_MS(f) } {
+    setupMetaVifiLinkedssAMMHookValidState(e);
+    mathint writesBefore = ghostMsGenesisDWrites[id];
+
+    f(e, args);
+
+    mathint writes = ghostMsGenesisDWrites[id] - writesBefore;
+    uint256 d = readDSsAMMMathCVL(require_uint256(ghostSsReserveZero128 * ghostSsWadScaleZero64),
+        require_uint256(ghostSsReserveOne128 * ghostSsWadScaleOne64), _ssAMMHook.amplification());
     assert(writes != 0 && id == ghostSsCurrencyId => ghostMsGenesisDOf256[id] == d,
         "the genesis D written is the pool's D after the deposit");
 }
@@ -47,6 +60,7 @@ filtered { f -> !EXCLUDED_FUNCTION_MS(f) } {
 // --- reachability ---
 
 // MS-RC-25: the seed deposit records a nonzero genesis D.
+// NOTE: In its example the block number is 1; the seed deposit never reads it.
 rule rcMsTheSeedDepositRecordsAGenesisD(env e, address owner, uint256 ftAmount, uint256 fiatAmount,
     uint256 minShares)
 {

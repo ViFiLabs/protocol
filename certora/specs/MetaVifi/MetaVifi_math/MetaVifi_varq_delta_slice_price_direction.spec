@@ -48,9 +48,9 @@ function varqPriceSqrt(bytes32 id) returns mathint {
     return ghostPoolManagerSqrtPriceX96[_VarqPrice.poolManagerAddress()][pid];
 }
 
-// MV-UT-231: a vpAMM sale of RT moves the pool's price only toward a lower price of RT in FT.
+// MV-HL-300: selling RT on the vpAMM never raises RT's price in FT.
 // NOTE: With FT as currency0 the sqrt price is RT per FT, so RT's price in FT falls as it rises.
-rule utMvSellingRedemptionOnTheVpammNeverRaisesItsPrice(env e, bytes32 id, uint256 rIn) {
+rule hlMvSellingRedemptionOnTheVpammNeverRaisesItsPrice(env e, bytes32 id, uint256 rIn) {
     requireVarqPriceKey(id);
     bool ftFirst = _VarqPrice.ftIsCurrency0Of(id);
     mathint before = varqPriceSqrt(id);
@@ -61,8 +61,8 @@ rule utMvSellingRedemptionOnTheVpammNeverRaisesItsPrice(env e, bytes32 id, uint2
     assert(ftFirst ? after >= before : after <= before, "selling RT cannot make RT dearer in FT");
 }
 
-// MV-UT-232: a vpAMM buy of RT moves the pool's price only toward a higher price of RT in FT.
-rule utMvBuyingRedemptionOnTheVpammNeverLowersItsPrice(env e, bytes32 id, uint256 rOut, uint256 maxFIn) {
+// MV-HL-301: buying RT on the vpAMM never lowers RT's price in FT.
+rule hlMvBuyingRedemptionOnTheVpammNeverLowersItsPrice(env e, bytes32 id, uint256 rOut, uint256 maxFIn) {
     requireVarqPriceKey(id);
     bool ftFirst = _VarqPrice.ftIsCurrency0Of(id);
     mathint before = varqPriceSqrt(id);

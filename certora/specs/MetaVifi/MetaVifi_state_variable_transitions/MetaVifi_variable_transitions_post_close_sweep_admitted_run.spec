@@ -24,7 +24,9 @@ override function SETUP_MV(env e, env eFunc) {
         <= ghostSsCvlReserve0128[ssHook] * ghostSsCvlWadScale064[ssHook]
             + ghostSsCvlReserve1128[ssHook] * ghostSsCvlWadScale164[ssHook],
         "SAFE: ssAMMHook keeps D at or above the share supply, and ssAMMMath.d never passes the legs' WAD sum");
+    require(ghostMvOneCurrencyTerminated => ghostMvOneCurrencyLockedD256 > 1000000000000000000,
+        "UNSAFE: the locked rate stays above 1e18, the oracle gate's floor; no code checks the locked rate itself");
 }
 
 // NOTE: The rule as written, over the setup above.
-use rule vtMvAPostCloseSweepLowersTheEscrowOfTheFtItParks;
+use rule hlMvAPostCloseSweepLowersTheEscrowOfTheFtItParks;

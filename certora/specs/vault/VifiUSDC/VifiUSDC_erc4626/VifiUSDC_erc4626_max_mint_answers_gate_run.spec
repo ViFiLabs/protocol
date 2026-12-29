@@ -1,6 +1,6 @@
 // Entry file for the mint limit rule, its gate answering; adds no rule, joins their setups. Own file: each run verifies one entry file.
 
-import "VifiUSDC_erc4626_max_mint_answers.spec";
+import "VifiUSDC_erc4626_max_deposit_answers.spec";
 import "../setup/core/VifiUSDC_termination_gate_answers_definitions.spec";
 
 // Runs the mint limit's answer rule on the fixed code with the fix's termination gate bound to an answer that never

@@ -1,16 +1,12 @@
 // The function lists of the VifiUSDC access control family rules, which import this file; an unlisted one must refuse.
 
-// The functions a protocol pause leaves open: transfers, approvals, operators, dust, epoch rolls, governance settings.
+// The functions a protocol pause leaves open: share transfers and approvals. Operators, dust, epoch rolls and the
+// governance settings refuse under the pause since 09b858ed.
 definition VU_PAUSE_EXEMPT_DOOR(method f) returns bool =
     f.selector == sig:transfer(address, uint256).selector
     || f.selector == sig:transferFrom(address, address, uint256).selector
     || f.selector == sig:approve(address, uint256).selector
-    || f.selector == sig:permit(address, address, uint256, uint256, uint8, bytes32, bytes32).selector
-    || f.selector == sig:setOperator(address, bool).selector
-    || f.selector == sig:clearDust(address).selector
-    || f.selector == sig:rollOpenEpoch().selector
-    || f.selector == sig:setFees(uint16, uint16, uint16, uint16).selector
-    || f.selector == sig:setEpochTiming(uint64, uint64).selector;
+    || f.selector == sig:permit(address, address, uint256, uint256, uint8, bytes32, bytes32).selector;
 
 // The functions the governance does not gate: every function of the vault but the fee change and the retiming.
 definition VU_UNGATED_DOOR(method f) returns bool =

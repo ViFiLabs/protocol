@@ -120,7 +120,8 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         && f.selector != sig:claimBook(address).selector
         && f.selector != sig:sweep(address, address).selector
         && f.selector != sig:settleRent(address).selector
-        && f.selector != sig:bindCurrency(address, bytes32).selector;
+        && f.selector != sig:bindCurrency(address, bytes32).selector
+        && f.selector != sig:claimEscrow(address).selector;
     bool callerNotPoolManager = e.msg.sender != _ssAMMHook.poolManager();
 
     f@withrevert(e, args);

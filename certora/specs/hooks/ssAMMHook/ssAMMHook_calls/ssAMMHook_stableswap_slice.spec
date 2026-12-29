@@ -31,7 +31,7 @@ rule hlSsInvariantNeverFallsWhenTheSecondReserveGrows(uint256 x, uint256 y1, uin
     assert(y1 <= y2 => lower <= upper, "adding to the second reserve never shrinks the curve");
 }
 
-// SS-HL-20: for a tiny invariant, the reserve solved for it never grows as the known reserve grows.
+// SS-HL-20: for a tiny invariant, the solved reserve never grows as the known reserve grows.
 // NOTE: Shown for an invariant of at most 10 units, the known reserve free. Newton step and tails proved over free
 // values; by script: loop read from source, all calls below the tails run.
 rule hlSsSolvedReserveNeverGrowsWithTheKnownReserve(uint256 x1, uint256 x2, uint256 dInvariant, uint256 a) {

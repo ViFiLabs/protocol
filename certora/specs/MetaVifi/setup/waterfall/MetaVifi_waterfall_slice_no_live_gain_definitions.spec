@@ -20,10 +20,14 @@ hook Sload uint256 val _WaterfallMark.ayc.params[KEY address venue].exposureCap 
     require(ghostWfGainExposureCap[venue] == val, "SAFE: binds the read to the venue's remaining exposure cap");
 }
 
-// A venue's read is trusted when its price time is no later than the call and within its age limit.
+// A venue's read is trusted when it answers its value and its price time, and that time is no later than the call and
+// within its age limit.
 function wfGainReadTrusted(env e, address venue) returns bool {
+    // valuationInUSDC() and priceUpdatedAt()
+    bool answers = ghostWfVenueAnswers[venue][to_bytes4(0xd3f6ed0f)]
+        && ghostWfVenueAnswers[venue][to_bytes4(0xb11c4eec)];
     mathint t = ghostWfVenuePriceTime[venue];
-    return t <= e.block.timestamp && e.block.timestamp - t <= ghostWfGainMaxAge[venue];
+    return answers && t <= e.block.timestamp && e.block.timestamp - t <= ghostWfGainMaxAge[venue];
 }
 
 // A trusted venue's value as the mark reads it: a zero-cap venue's rise is held at its watermark.

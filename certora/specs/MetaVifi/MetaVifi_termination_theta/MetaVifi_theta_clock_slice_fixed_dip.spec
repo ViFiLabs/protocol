@@ -7,24 +7,26 @@ import "../setup/termination/MetaVifi_theta_clock_slice_fixed_definitions.spec";
 
 // --- valid_state ---
 
-// MV-VS-121: the fixed clock's saved total stays within the grace window the core passes to every step.
-invariant mvTheSavedTotalStaysWithinTheGraceWindow(uint256 window)
-    _ThetaClockAnswers.belowFor() <= window
+// MV-VS-121: a theta clock's saved total stays within the grace window.
+invariant mvTheSavedTotalStaysWithinTheGraceWindow(env e)
+    _ThetaClockAnswers.belowFor() <= ghostThetaGraceWindow
     {
-        preserved step(bool belowNow, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) with (env e) {
-            require(grace == window, "SAFE: the core passes its one immutable grace window to every step");
+        preserved step(bool belowNow, uint256 t, uint256 cUntil, uint256 gUntil, uint256 grace) with (env eFunc) {
+            require(grace == ghostThetaGraceWindow,
+                "SAFE: the core passes its one immutable grace window to every step");
         }
     }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-24a: on the fixed clock, a step into a stretch below after time above is never due at that step.
-rule utMvAStepIntoAStretchBelowIsNeverDueOnTheFixedClock(env e, uint256 t, uint256 cUntil, uint256 gUntil,
+// MV-HL-169a: after time above the floor, the step starting a dip never makes a termination due.
+rule hlMvAStepIntoAStretchBelowIsNeverDueOnTheFixedClock(env e, uint256 t, uint256 cUntil, uint256 gUntil,
     uint256 grace)
 {
     requireInvariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder();
     requireInvariant mvAnOpenRecordKeepsAStretchStart();
-    requireInvariant mvTheSavedTotalStaysWithinTheGraceWindow(grace);
+    requireInvariant mvTheSavedTotalStaysWithinTheGraceWindow(e);
+    require(grace == ghostThetaGraceWindow, "SAFE: the core passes its one immutable grace window to every step");
     require(grace > 0, "SAFE: the core's constructor keeps the grace window positive");
     require(_ThetaClockAnswers.breachedAt() != 0 && !_ThetaClockAnswers.below()
         && t - _ThetaClockAnswers.since() < grace, "SCOPE: a curing record that this step does not clear");

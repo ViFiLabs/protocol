@@ -21,6 +21,8 @@ function mvRelistReportsPrincipal(address venue) returns bool {
 // MV-RV-245: a venue a delisting retired is refused when governance lists it again.
 // NOTE: A delisting retires a venue that still reports a principal (AycLib.delistAdapter); the core has no view of the
 // retired mark, so the rule runs the delisting and the new listing one after the other.
+// UNSAFE: the forced delisting, which also retires a venue, is not checked
+// UNSAFE: its example is borrowed, read, not run: a hand-made start, 100,000 USDC principal; we lose other starts
 rule rvMvListAdapterRefusesAVenueItsDelistingRetired(env e, address venue, DataTypes.AdmissionParams params) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -50,7 +52,7 @@ rule rcMvAVenueDelistedWithoutAPrincipalCanBeListedAgain(env e, address venue, D
     satisfy(!retiring && !reverted, "a venue delisted without a principal is listed again");
 }
 
-// MV-RC-231: a venue that reports a principal can be delisted, and the listing after it is refused.
+// MV-RC-231: a venue that reports a principal can be delisted, and its next listing is refused.
 rule rcMvAVenueDelistedWithAPrincipalIsRefusedAListing(env e, address venue, DataTypes.AdmissionParams params) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();

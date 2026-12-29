@@ -15,6 +15,8 @@ function requiressAMMHookInvariants(env e) {
     requireInvariant boundCoreHasARecordedInitializer(e);
     requireSsPoolKeyInCurrencyOrder();
     requireInvariant hookAmplificationIsPositive();
+    requireInvariant currencyZeroEscrowSumsToTheTotal(e);
+    requireInvariant currencyOneEscrowSumsToTheTotal(e);
 }
 
 function setupssAMMHookValidState(env e) {
@@ -75,6 +77,26 @@ function requireSsOwnerExitStart(env e, address owner) {
 
 // The share supply every exit and every deposit is priced against: active and pending shares together.
 definition SS_SHARE_SUPPLY() returns mathint = ghostSsTotalShares256 + ghostSsTotalPending256;
+
+// --- the conditions an entry goes through on, each with its own revert rule ---
+
+// The call comes from the core the hook is bound to.
+definition ssCalledByTheCore(env e) returns bool = e.msg.sender == ghostSsCore;
+
+// No ether rides on the call. The hook's one payable entry is addLiquidity, and no rule that reads this calls it.
+definition ssNoEtherSent(env e) returns bool = e.msg.value == 0;
+
+// The owner a payout names is an address other than zero, so its salt is not the zero word.
+definition ssOwnerIsNamed(address owner) returns bool = owner != 0;
+
+// The owner holds pending shares, asked to be withdrawn.
+definition ssOwnerHasSharesPending(address owner) returns bool = ghostSsPendingShares256[owner] > 0;
+
+// The owner's commitment lock has run out at the call's time.
+definition ssOwnerLockHasRun(env e, address owner) returns bool = e.block.timestamp >= ghostSsUnlockAt256[owner];
+
+// The payout's deadline is not yet past at the call's time.
+definition ssDeadlineNotPast(env e, uint256 deadline) returns bool = deadline >= e.block.timestamp;
 
 // The hook's ERC-6909 claims on one currency, as the PoolManager's ledger holds them.
 definition SS_CLAIMS_ON(address poolManager, address currency) returns mathint =

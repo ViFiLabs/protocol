@@ -1,7 +1,6 @@
 // Entry file for the gate rules under the print order; adds no rule, joins their setups. Own file: each run verifies one entry file.
 
 import "OracleGate_properties.spec";
-import "OracleGate_properties_budget_retune.spec";
 import "OracleGate_valid_state_band_within_budget.spec";
 import "OracleGate_valid_state_pending_order.spec";
 import "setup/OracleGate_fixed_row_definitions.spec";
@@ -33,9 +32,3 @@ use rule hlOgAnUnregisteredCurrencyReadsAsStale;
 use rule rvOgSetTauMAdmitsAnAllowedCallerWithinTheCaps;
 use rule rvOgSetTauOBelowTheStalenessAgeRefusesIffOutOfRangeForAnAllowedCaller;
 use rule rvOgSetTauStaleAboveThePrintAgeRefusesIffOutOfRangeForAnAllowedCaller;
-
-use rule hlOgPokeReportsAcceptanceExactlyWhenItTakesANewPrint;
-use rule hlOgRejectedPrintChangesNothing;
-use rule hlOgAMoveBudgetRetuneNeverBlocksAnUnchangedPrint;
-use rule stOgWindowAdvancedWithoutAnAcceptanceStartsUnspent;
-use rule rvOgSetMoveBudgetBpsRevertsIffRefusedOrOutsideTheCaps;

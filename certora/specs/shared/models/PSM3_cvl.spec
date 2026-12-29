@@ -2,7 +2,7 @@
 
 import "../tokens/erc20.spec";
 
-// SCOPE: one PSM3 answers every call, the adapter's constant Addresses.PSM3; nothing is keyed by the PSM
+// SCOPE: one PSM3 answers every call, the adapter's immutable i_psm; nothing is keyed by the PSM
 methods {
     // ASSERT: the gate is the PSM's own (PSM3.swapExactIn); the pull and the push revert on a short payer
     // SAFE: the asset pair is not checked; the one caller passes the USDC and sUSDS constants PSM3 quotes
@@ -165,7 +165,7 @@ function swapExactOutPSM3CVL(
 // Binds the PSM's USDC to the caller's and its two addresses to the deployment's.
 function setupPSM3(address usdc) {
     require(ghostPSM3Usdc == usdc,
-        "TRUSTED: PSM3 on Base holds Base USDC, the constant the adapter is built over (Addresses.USDC, PSM3)");
+        "TRUSTED: PSM3 on Base holds Base USDC, the adapter's USDC (its constructor checks psm.usdc())");
     require(ghostPSM3Pocket != 0, "SCOPE: PSM3 refuses a zero pocket (PSM3.setPocket) and starts with itself");
     require(ghostPSM3RateProvider != 0, "SCOPE: PSM3 refuses a zero rate provider at construction");
 }

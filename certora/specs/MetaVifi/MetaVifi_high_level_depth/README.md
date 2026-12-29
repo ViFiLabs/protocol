@@ -1,9 +1,15 @@
-# Depth, capacity and venue deployment
+A depth addition, a depth removal or a venue deployment end to end.
 
-These rules follow a depth addition or removal and a venue deployment end to end. They state which books
-each moves and by how much, and the capacity's values at the genesis point. Files are listed by name prefix.
-
-- `MetaVifi_high_level_deploy_idle_floor.spec`: a deposit zeroing a venue's watermark costs the float at least the deposit plus it.
-- `MetaVifi_high_level_depth_addition_[chm]*`: a depth addition keeps the circulating fiat, moves its amount from hub to escrow, and mints at the oracle and funding rates within the cap.
-- `MetaVifi_high_level_depth_addition_drained_pool*`: at the drained point, whether a depth addition pools nothing and leaves the pool without liquidity, and that it returns.
-- `MetaVifi_high_level_capacity_genesis_point*`: at the genesis point, the capacity's two reads at their proved values, and whether a lower pool price lowers it past one unit.
+Files:
+- `MetaVifi_high_level_deploy_idle_watermark_rise.spec`: a venue deposit raises its watermark by at most the rise of the
+  venue's value.
+- `MetaVifi_high_level_depth_addition_circulating_fiat_free_nav_run.spec`: runs a depth addition's circulating fiat, the
+  NAV free per call.
+- `MetaVifi_high_level_depth_addition_hub_to_escrow_cw3_run.spec`: a depth addition's hub and escrow books with the pool
+  push and NAV reads answered free.
+- `MetaVifi_high_level_depth_addition_leftover_pool_point.spec`: a depth addition on a pool everyone has left, from one
+  real start.
+- `MetaVifi_high_level_depth_addition_mint_legs_free_nav_run.spec`: runs a depth addition's two mint legs, the NAV free
+  per call.
+- `MetaVifi_high_level_depth_rate_free_nav.spec`: from a rate at or below a fresh oracle rate, a depth addition passes
+  it by its legs' rounding at most.

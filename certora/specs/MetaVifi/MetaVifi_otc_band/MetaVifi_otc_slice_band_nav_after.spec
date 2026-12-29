@@ -10,7 +10,8 @@ import "../setup/otc/MetaVifi_otc_slice_definitions_band.spec";
 
 // --- reachability ---
 
-// MV-RC-214: a forward fill can stay within 5 bps of the nav it read and pass 5 bps of the nav after it.
+// MV-RC-214: a forward fill inside 5 bps of the nav it read can be outside afterwards.
+// UNSAFE: the exit root is a free function here; we lose that the witness sits on a real root
 rule rcMvAFillWithinTheBandItReadCanSitPastTheBandAfterIt(env e, bytes32 ccy, uint256 usdIn) {
     otcBandScene(ccy);
     bool okBefore;

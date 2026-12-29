@@ -3,16 +3,20 @@ pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {AycLib} from "src/lib/AycLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 
 // Byte-equal copies of src/lib/WaterfallLib.sol's two per-venue branch helpers of markYield (_markLoss, _markGain),
-// of the helpers they call (_creditGain, _vaultClaim, _absorbStage, _escrowTotal, _escrow) and of the MarkContext
+// of the helpers they call (_creditGain, _vaultClaim, _absorbStage, _booked, _escrowTotal, _escrow) and of the
+// MarkContext
 // struct, so a rule can run one branch for one venue (MV-HL-05a / 05b). Only the two entry functions below are new:
 // each forwards its arguments to one helper unchanged. The copies are cut from the source text by a script; a change
 // to the source's blocks is a rebuild. Re-copied from the final source (c79c3891): MarkContext's readGas and
 // _markLoss's gas-capped principal() read.
+// Re-cut from the client's main (09b858ed): MarkContext's rateBps and elapsed, _markLoss's readWord read and third
+// return (markLossStep returns the first two), _markGain's gain allowance, the shared _booked total.
 library WaterfallLibBranchCopy {
     /// @dev markYield's per-venue figures, grouped in memory so the branch helpers take one pointer and stay
     /// under the stack limit
@@ -25,6 +29,8 @@ library WaterfallLibBranchCopy {
         uint256 backing;
         uint256 gainBacking;
         uint256 readGas;
+        uint256 rateBps;
+        uint256 elapsed;
     }
 
     // MV-HL-05b's entry: markYield's loss branch for one venue, the helper unchanged.
@@ -34,7 +40,7 @@ library WaterfallLibBranchCopy {
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
     ) internal returns (uint256 newAU, uint256 shortfall) {
-        return _markLoss(currencies, currencyIds, aycMarked, ctx);
+        (newAU, shortfall,) = _markLoss(currencies, currencyIds, aycMarked, ctx);
     }
 
     // MV-HL-05a's entry: markYield's gain branch for one venue, the helper unchanged.
@@ -48,32 +54,32 @@ library WaterfallLibBranchCopy {
     }
 
     /// @dev markYield's loss branch for one venue: the unrecognized-gain check, then the vault's claim.
-    /// Returns the new float and what the claim could not absorb. Split out for the stack limit
+    /// Returns the new float, what the claim could not absorb, and the loss past unrecognized gain. Split out for
+    /// the stack limit
     function _markLoss(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
-    ) private returns (uint256 newAU, uint256 shortfall) {
+    ) private returns (uint256 newAU, uint256 shortfall, uint256 residual) {
         uint256 backing = ctx.backing;
-        // tU is a booked claim too; leaving it out would let a real loss pass as unrecognized gain.
-        uint256 booked =
-            ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 booked = _booked(currencies, currencyIds, ctx.aU, ctx.tU);
         // Backing slack absorbs the loss without a ledger write. An empty venue clears its
-        // watermark because no future valuation can carry the remainder.
+        // watermark because no future valuation can carry the remainder. The read is low level so that a venue
+        // with no code, or one that returns less than a word, counts as not empty and cannot revert the mark.
         bool empty;
         if (ctx.live == 0) {
-            try BaseAYCAdapter(ctx.venue).principal{gas: ctx.readGas}() returns (uint256 principal) {
-                empty = principal == 0;
-            } catch {}
+            (bool answered, uint256 principal) =
+                AycLib.readWord(ctx.venue, BaseAYCAdapter(ctx.venue).principal.selector, ctx.readGas);
+            empty = answered && principal == 0;
         }
         if (backing >= booked) {
             if (empty) aycMarked[ctx.venue] = 0;
-            return (ctx.aU, 0);
+            return (ctx.aU, 0, 0);
         }
 
         // Otherwise the vault's claim absorbs the uncovered part, capped at this venue's own fall in value.
-        uint256 residual = Math.min(booked - backing, ctx.marked - ctx.live);
+        residual = Math.min(booked - backing, ctx.marked - ctx.live);
         (shortfall, newAU) = _vaultClaim(currencies, currencyIds, residual, ctx.aU);
 
         // Past the vault's claim only position equity can meet the loss, which MetaVifi realizes, so the
@@ -91,13 +97,15 @@ library WaterfallLibBranchCopy {
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
     ) private returns (uint256 y, uint256 newAU) {
-        // tU counts here for the same reason as in _markLoss.
-        uint256 booked =
-            ctx.aU + ctx.tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 booked = _booked(currencies, currencyIds, ctx.aU, ctx.tU);
         // gainBacking leaves out unreadable venues while booked counts every claim, so an unreadable
         // venue cannot fund a gain; what is deferred stays for a later pass.
         uint256 slack = ctx.gainBacking > booked ? ctx.gainBacking - booked : 0;
         uint256 gain = Math.min(ctx.live - ctx.marked, slack);
+        // The venue's rate bounds how fast it books; what it cannot book now stays unrecognized for a later mark.
+        if (gain != 0) {
+            gain = Math.min(gain, AycLib.gainAllowance(ctx.venue, ctx.readGas, ctx.rateBps, ctx.marked, ctx.elapsed));
+        }
         y = _creditGain(currencies, currencyIds, gain);
         aycMarked[ctx.venue] = ctx.marked + y; // not live: the floored remainder stays unrecognized
         newAU = ctx.aU;
@@ -177,6 +185,19 @@ library WaterfallLibBranchCopy {
             }
         }
         return need - remaining;
+    }
+
+    /// @dev The booked total, USDC 6 dp: the float, the senior claims no stage absorbs, and every currency's
+    /// escrow, terminated ones included. Leaving tU out would let a real loss pass as unrecognized gain. One
+    /// definition, so the loss mark, the gain mark, the pending-gain credit and the impairment residual cannot
+    /// disagree on it
+    function _booked(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 aU,
+        uint256 tU
+    ) private view returns (uint256) {
+        return aU + tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
     }
 
     /// @dev The escrow summed over every currency, or over live ones only when liveOnly is set. The backing

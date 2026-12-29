@@ -115,7 +115,7 @@ function setupMetaVifi(env e) {
     setupReentrancyGuardTransient(_MetaVifi);
     require(_MetaVifi.reentrancyGuardWord() == 0,
         "SAFE: transient storage is clear at a transaction's start");
-    require(e.msg.value == 0, "SAFE: no function of this scene is payable");
+    require(e.msg.value == 0, "SAFE: no function of the core is payable");
     require(ghostMvVault != 0, "TRUSTED: the deploy binds the vault through setVault, from initialize");
     require(ghostMvFactory != 0, "TRUSTED: the deploy binds the factory through setFactory, from initialize");
     require(ghostMvKeeper != 0, "TRUSTED: the deploy binds the keeper through setKeeper, from initialize");

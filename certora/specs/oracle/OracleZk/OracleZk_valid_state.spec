@@ -8,7 +8,7 @@ invariant printWithARateCarriesItsSignedTime(env e)
     ghostOzPrintRate128 != 0 => ghostOzPrintPublishedAt64 != 0
 filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } { preserved with (env eFunc) { SETUP_CORE_OZ(e, eFunc); } }
 
-// OZ-VS-02: a currency's bound proof request always names the hash of the parameters a proof must sign.
+// OZ-VS-02: a bound proof request always names a parameters hash.
 invariant boundRequestCarriesAParametersHash(env e)
     ghostOzProofRequestVerifier != 0 => ghostOzProofRequestParametersHash != to_bytes32(0)
 filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } { preserved with (env eFunc) { SETUP_CORE_OZ(e, eFunc); } }
@@ -42,4 +42,12 @@ filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
 // TRUSTED: a verifier's current epoch never falls, as Reclaim only adds epochs; the model fixes it within a rule.
 invariant printEpochNotAfterTheVerifiersCurrentEpoch(env e)
     ghostOzPrintRate128 != 0 => ghostOzPrintEpoch32 <= ghostRvCurrentEpoch32[ghostOzProofRequestVerifier]
+filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } { preserved with (env eFunc) { SETUP_CORE_OZ(e, eFunc); } }
+
+// OZ-VS-09: a bound request's source age stays between the smallest and the largest allowed.
+// NOTE: An unbound request's source age is never above the largest.
+invariant storedRequestSourceAgeWithinItsLimits(env e)
+    ghostOzProofRequestMaxSourceAge64 <= to_mathint(_OracleZk.MAX_SOURCE_AGE_LIMIT())
+        && (ghostOzProofRequestVerifier != 0
+            => ghostOzProofRequestMaxSourceAge64 >= to_mathint(_OracleZk.MIN_SOURCE_AGE()))
 filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } { preserved with (env eFunc) { SETUP_CORE_OZ(e, eFunc); } }

@@ -10,10 +10,10 @@ override function setupSusdsAdapterModels() {
 
 // The adapter's exact withdrawal at its own friction bound of two raw units, over PSM3 priced at one rate per block.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// SA-UT-12: an exact withdrawal from the sUSDS venue consumes at most the USDC it pays plus two raw units.
-rule utAySusdsAnExactWithdrawalConsumesAtMostItsUsdcPlusTwoUnits(env e, uint256 usdcOut, address to) {
+// SA-HL-15: a sUSDS pull consumes at most the USDC it pays plus two raw units.
+rule hlAySusdsAnExactWithdrawalConsumesAtMostItsUsdcPlusTwoUnits(env e, uint256 usdcOut, address to) {
     setupBaseAYCAdapterValidState(e);
 
     uint256 consumed = _SusdsAdapter.withdrawExact(e, usdcOut, to);

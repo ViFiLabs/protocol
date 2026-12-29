@@ -6,11 +6,11 @@ import "../../ayc/BaseAYCAdapter/setup/BaseAYCAdapter_cvl.spec";
 import "../setup/venues/MetaVifi_venue_slice_mark_backing_definitions.spec";
 import "../setup/venues/MetaVifi_venue_slice_mark_empty_definitions.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-234: a covered mark with any venue empty keeps the float and every book and lowers no other watermark.
+// MV-HL-303: a covered mark over an empty venue keeps every book and lowers no other watermark.
 // NOTE: Empty and covered as for the cleared watermark: principal and value read zero, empty venues counted at zero.
-rule utMvACoveredMarkOverAnEmptyVenueKeepsTheFloatAndTheBooks(env e, uint256 aU, uint256 tU) {
+rule hlMvACoveredMarkOverAnEmptyVenueKeepsTheFloatAndTheBooks(env e, uint256 aU, uint256 tU) {
     setupMvVenueSlice(e);
 
     bool twoStandIns = mvVenueSliceListsTheTwoStandIns();

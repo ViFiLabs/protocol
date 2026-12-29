@@ -7,7 +7,7 @@ import "../setup/termination/MetaVifi_mark_termination_cuts.spec";
 
 // --- reachability ---
 
-// MV-RC-254: from the registered state, a declared termination can return.
+// MV-RC-254: a declared termination can complete.
 // NOTE: The start and the call of the two declared termination rules, their asserts left out.
 rule rcMvADeclaredTerminationReturnsFromTheRegisteredState(env e, bytes32 id) {
     setupMetaVifiValidState(e);

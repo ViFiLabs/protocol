@@ -4,11 +4,12 @@ import "../../shared/env.spec";
 import "../../shared/math.spec";
 import "../setup/waterfall/MetaVifi_waterfall_slice_redemption_definitions.spec";
 
-// MV-UT-38: a yield mark never takes a live currency's escrow below its redemption supply's dollar value.
+// MV-HL-182: a live escrow that covers its redemption supply still covers it after a yield mark.
 // NOTE: This rule reads on its own run, not through a loss-step rule on the escrow.
-// PROVED: utMvTheGainStepMovesOnlyEscrowsUp
-// PROVED: utMvTheLossStepKeepsTheTerminatedFlagsAndBothLists, utMvTheGainStepKeepsTheTerminatedFlagsAndBothLists
-rule utMvTheMarkNeverTakesEscrowBelowTheRedemptionSupply(env e, uint256 aU, uint256 tU, bytes32 id) {
+// PROVED: hlMvTheGainStepKeepsTheHubsSharesRentBooksAndFloat, hlMvTheGainStepLowersNoEscrow
+// PROVED: hlMvTheLossStepKeepsTheTerminatedFlagsAndBothLists, hlMvTheGainStepKeepsTheTerminatedFlagsAndBothLists
+// UNSAFE: we assume the escrow covers the redemption supply; we lose a short escrow
+rule hlMvTheMarkNeverTakesEscrowBelowTheRedemptionSupply(env e, uint256 aU, uint256 tU, bytes32 id) {
     address rt = _WaterfallMark.redemptionTokenOf(id);
     bool live = _WaterfallMark.fiatTokenOf(id) != 0 && !_WaterfallMark.isTerminated(id);
     require(live => to_mathint(_WaterfallMark.escrowOf(id)) >= wfTokenSupplyCVL(rt) / 10^12,

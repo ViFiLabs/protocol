@@ -1,6 +1,9 @@
 // Who the token legs mint to and burn from, and the fee books. Own file: its two leg stand-ins record their targets.
 
+// TRUSTED: conf cuts setFactory, setKeeper, setVault from every property
 import "MetaVifi_variable_transitions_baseline_run.spec";
+
+// UNSAFE: conf cuts expansion, contraction from every property
 
 // The variable transitions runner with the two leg summaries recording their targets: the legs' mint and burn
 // records, written only by the two overrides below.
@@ -23,9 +26,9 @@ override function burnSplitLegCVL(address leg, address caller, address from, uin
     ghostLegLastBurnFrom = from;
 }
 
-// MV-VT-16: apart from swaps, FT and RT are minted only to the protocol, burned only from it or a fiat claimant.
+// MV-VT-16: swaps aside, FT/RT mint only to the core, and burn only from it or claimants.
 // SCOPE: baseline only, the mark cut and the pool's removal, mint and push models writing nothing
-// UNSAFE: conf cuts expansion, contraction from every property
+// UNSAFE: swaps, registration and the write-down are not checked
 rule vtMvLegsMintToAndBurnFromTheCoreOnly(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -39,8 +42,9 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
         "it burns a leg from another holder only in a fiat claim, and then from the claim's caller");
 }
 
-// MV-VT-17: apart from swaps, neither fee book of a currency rises, the vault's fee book nor the rent book.
+// MV-VT-17: swaps aside, neither a currency's vault fee book nor its rent book ever rises.
 // SCOPE: baseline only, the mark cut and the pool's removal, mint and push models writing nothing
+// UNSAFE: registration and the write-down are not checked; we lose a break in them
 rule vtMvFeeBooksRiseOnlyInASwap(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);
@@ -53,9 +57,10 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     assert(ghostMvOneCurrencyBU256 <= rentBookBefore, "outside the swap doors the rent book never rises");
 }
 
-// MV-UT-23: a fiat claim burns the caller's FT it names and pays the caller its USDC, touching no other holder.
+// MV-HL-168: a fiat claim moves no FT or USDC of a holder other than its caller.
 // NOTE: Other holders: every FT and USDC holder but the protocol and its venue stand-ins.
-rule utMvClaimFiatBurnsAndPaysOnlyTheCaller(env e, bytes32 id, uint256 fiatAmount, address other) {
+// UNSAFE: the protocol and its venues are not counted as holders
+rule hlMvClaimFiatBurnsAndPaysOnlyTheCaller(env e, bytes32 id, uint256 fiatAmount, address other) {
     SETUP_MV(e, e);
     require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");
     require(!AYC_VENUE_STAND_IN(e.msg.sender), "SCOPE: a caller outside the venue stand-ins");
@@ -63,17 +68,39 @@ rule utMvClaimFiatBurnsAndPaysOnlyTheCaller(env e, bytes32 id, uint256 fiatAmoun
         "SCOPE: another holder, outside the core and its venue stand-ins");
     address ft = ghostMvOneCurrencyFt;
     address usdc = _MetaVifi.usdc();
-    mathint callerFiatBefore = ghostERC20Balances128[ft][e.msg.sender];
-    mathint callerUsdcBefore = ghostERC20Balances128[usdc][e.msg.sender];
     mathint otherFiatBefore = ghostERC20Balances128[ft][other];
     mathint otherUsdcBefore = ghostERC20Balances128[usdc][other];
 
-    uint256 usdcOut = _MetaVifi.claimFiat(e, id, fiatAmount);
+    _MetaVifi.claimFiat(e, id, fiatAmount);
+
+    assert(ghostERC20Balances128[ft][other] == otherFiatBefore && ghostERC20Balances128[usdc][other] == otherUsdcBefore,
+        "a fiat claim moves no other holder's fiat tokens or USDC");
+}
+
+// MV-HL-168a: a fiat claim burns the FT it names from its caller.
+rule hlMvClaimFiatBurnsTheCallersFiat(env e, bytes32 id, uint256 fiatAmount) {
+    SETUP_MV(e, e);
+    require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");
+    require(!AYC_VENUE_STAND_IN(e.msg.sender), "SCOPE: a caller outside the venue stand-ins");
+    address ft = ghostMvOneCurrencyFt;
+    mathint callerFiatBefore = ghostERC20Balances128[ft][e.msg.sender];
+
+    _MetaVifi.claimFiat(e, id, fiatAmount);
 
     assert(ghostERC20Balances128[ft][e.msg.sender] == callerFiatBefore - fiatAmount,
         "a fiat claim burns its amount of the caller's fiat tokens");
+}
+
+// MV-HL-168b: a fiat claim pays the USDC it returns to its caller.
+rule hlMvClaimFiatPaysTheCaller(env e, bytes32 id, uint256 fiatAmount) {
+    SETUP_MV(e, e);
+    require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");
+    require(!AYC_VENUE_STAND_IN(e.msg.sender), "SCOPE: a caller outside the venue stand-ins");
+    address usdc = _MetaVifi.usdc();
+    mathint callerUsdcBefore = ghostERC20Balances128[usdc][e.msg.sender];
+
+    uint256 usdcOut = _MetaVifi.claimFiat(e, id, fiatAmount);
+
     assert(ghostERC20Balances128[usdc][e.msg.sender] == callerUsdcBefore + usdcOut,
         "a fiat claim pays its USDC to the caller");
-    assert(ghostERC20Balances128[ft][other] == otherFiatBefore && ghostERC20Balances128[usdc][other] == otherUsdcBefore,
-        "a fiat claim moves no other holder's fiat tokens or USDC");
 }

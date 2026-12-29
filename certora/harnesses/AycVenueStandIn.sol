@@ -101,7 +101,7 @@ contract AycVenueStandIn {
     }
 
     // The sweep a delisting asks for (BaseAYCAdapter.sweep): pays the receiver the free amount of the state it starts
-    // from, out of what it holds, and reports the payment; a refusal reverts the delisting.
+    // from, out of what it holds, and reports the payment; a refusal carries data, so the delisting stands.
     mapping(uint256 => uint256) public sweptAt;
     mapping(uint256 => bool) public refusesSweepAt;
     uint256 public sweepCalls;

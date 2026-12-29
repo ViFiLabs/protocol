@@ -14,7 +14,7 @@ override function onMarkVifiKeeperCVL(env e) {
     mvMarkYieldEffectCVL();
 }
 
-// VU-RV-60: a fee change is refused when its entry plus exit fee is under the depth fee floor.
+// VU-RV-60: a fee change is refused when entry plus exit fee is under the depth floor.
 rule rvVuSetFeesRefusesEntryPlusExitUnderTheDepthFeeFloor(env e, uint16 entry, uint16 exit, uint16 mgmt,
     uint16 perf)
 {

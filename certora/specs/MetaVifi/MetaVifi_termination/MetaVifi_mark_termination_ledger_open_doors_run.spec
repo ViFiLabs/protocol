@@ -1,4 +1,4 @@
-// Entry file for three core ledger invariants, one mark function per conf. Own file: the per-function runs.
+// Entry file for two core ledger invariants, one mark function per conf. Own file: the per-function runs.
 
 import "../MetaVifi_state/MetaVifi_valid_state.spec";
 import "../setup/termination/MetaVifi_mark_termination_solo.spec";
@@ -13,10 +13,9 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
 
 // UNSAFE: conf cuts addLiquidity from every property
 
-// markYield and realizeForLoss run all three invariants, declareTermination only redemptionHeldOnlyByCoreAndPool;
-// the other external functions run in mark_termination_valid_state_ledger.conf.
+// markYield and realizeForLoss run both invariants, declareTermination only redemptionHeldOnlyByCoreAndPool;
+// the other external functions run in mark_termination_valid_state_ledger.conf. The USDC cover has its own confs.
 
 // SCOPE: each conf names ONE external function by its "method" key; a pass covers that function alone
 use invariant reservationWithinFloat;
-use invariant custodySlackNonNegative;
 use invariant redemptionHeldOnlyByCoreAndPool;

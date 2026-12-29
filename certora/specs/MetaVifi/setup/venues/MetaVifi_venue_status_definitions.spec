@@ -1,7 +1,5 @@
 // The contract alias, methods entries and helper functions of the MetaVifi venue status spec, which imports this file.
 
-import "MetaVifi_ayc_fund_dispatch.spec";
-
 // Own scene over the real AycLib.status and AycLib.read, two venue stand-ins reached by dispatch; no core, no USDC
 // moves. A rule lists the two stand-ins, so the venue loop runs twice, inside every conf's loop bound.
 using AycStatusHarness as _AycStatus;

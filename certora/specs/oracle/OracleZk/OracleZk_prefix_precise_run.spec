@@ -7,6 +7,6 @@ import "OracleZk_prefix_bytes.spec";
 // properties.conf reads solc's byte mask on the prefix imprecisely and fails on a value the code never stores.
 
 use rule vtOzUrlPrefixBytesMoveOnlyThroughRegisterProofRequest;
-use rule utOzRegisterProofRequestStoresAPrefixOfTheGivenLength;
-use rule utOzRegisterProofRequestStoresThePrefixBytesItIsGiven;
-use rule utOzRegisterProofRequestKeepsEveryOtherCurrencysPrefixBytes;
+use rule hlOzRegisterProofRequestStoresAPrefixOfTheGivenLength;
+use rule hlOzRegisterProofRequestStoresThePrefixBytesItIsGiven;
+use rule hlOzRegisterProofRequestKeepsEveryOtherCurrencysPrefixBytes;

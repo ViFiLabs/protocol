@@ -31,7 +31,8 @@ override function libNavRowKeyedCVL(bytes32 id, bool atExitValue) returns mathin
 
 // --- high_level ---
 
-// MV-HL-53: a registration that commits more than the deployable float is refused.
+// MV-HL-53: a second currency's registration that commits more than the deployable float is refused.
+// UNSAFE: one currency is registered at the start; we lose the first registration and those past the second
 rule hlMvARegistrationPastTheDeployableFloatIsRefused(env e, DataTypes.Currency c, GenesisMath.Genesis g,
     uint256 thetaMin)
 {

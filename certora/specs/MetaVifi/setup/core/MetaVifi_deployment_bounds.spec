@@ -31,24 +31,25 @@ definition DB_CHAIN_TIME_FLOOR() returns mathint = 1767225600;
 // A clock field the core writes from the block's time or clears: zero, or a block time from the floor to now.
 definition DB_WRITTEN_AT(mathint t, mathint now) returns bool = t == 0 || (DB_CHAIN_TIME_FLOOR() <= t && t <= now);
 
-// The parameter values a pinned point takes: no fee and so no fee or rent book, the fee split at its ceiling, the OTC
-// desk never set, the genesis fields, and the naira rate accepted 259201 s before the call, past the client's window.
+// The parameter values a pinned point takes: the config's 20 bps fee, all of it to the vault, no fee or rent booked
+// yet, the OTC desk never set, the genesis fields, and the naira rate accepted 259201 s before the call.
 function dbOneCurrencyDeploymentParameters(env e) {
-    require(ghostMvOneCurrencyGamma256 == 0 && ghostMvOneCurrencyAlphaBps256 == 10000,
-        "SCOPE: no fee, as the deployment's config sets, and the fee split at its ceiling");
+    require(ghostMvOneCurrencyGamma256 == 2000000000000000 && ghostMvOneCurrencyAlphaBps256 == 10000,
+        "UNSAFE: only the client's 20 bps swap fee is checked, all of it to the vault");
     require(ghostMvOneCurrencyQU256 == 0 && ghostMvOneCurrencyBU256 == 0,
-        "SCOPE: no fee or rent book, as a currency with no fee always holds them (registration zeroes both)");
+        "SCOPE: no fee or rent booked yet, as registration leaves them");
     require(ghostMvOneOtcPremiumLimit128 == 0 && ghostMvOneOtcPRev128 == 0,
         "SCOPE: the OTC desk never set, so no fill");
     require(ghostMvOneCurrencyProvision256 == 100000000000 && ghostMvOneCurrencyBuffer256 == 500000000000000000
         && ghostMvOneCurrencyPremium256 == 66450000000000000000
         && ghostMvOneCurrencyGenesisOr256 == 1329000000000000000000,
         "SCOPE: the deployment's genesis fields, which GenesisMath.construct and the registration's draw admit");
+    // (config: config/ngn.config.toml zk_oracle.genesis_rate, -, zk_oracle.tau_stale, -)
     require(ghostOgCvlRate256[ghostMvOneCurrencyRateSource][ghostMvCurrencyIdOne] == 1329000000000000000000
         && ghostOgCvlAcceptedAt64[ghostMvOneCurrencyRateSource][ghostMvCurrencyIdOne] == 1794614400
         && ghostOgCvlTauStale64[ghostMvOneCurrencyRateSource][ghostMvCurrencyIdOne] == 259200
         && e.block.timestamp == 1794873601,
-        "SCOPE: the rate accepted 259201 s before the call, past the client's 259200 s window, so lambda is one");
+        "SCOPE: the rate accepted 259201 s before the call, past the client's 259200 s window");
 }
 
 // The registration's other configuration, each at what its writer admits: the three pool keys as ViFiFactory writes

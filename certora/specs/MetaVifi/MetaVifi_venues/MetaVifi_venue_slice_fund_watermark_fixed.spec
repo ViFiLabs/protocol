@@ -3,11 +3,13 @@ import "../../shared/math.spec";
 import "../../ayc/BaseAYCAdapter/setup/BaseAYCAdapter_cvl.spec";
 import "../setup/venues/MetaVifi_venue_slice_definitions.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-152a: a part pull of only one gaining honest open venue is booked as watermark fall or pending gain.
+// MV-HL-261a: a payout books an honest open venue's part pull as watermark fall or pending gain.
 // NOTE: The pull is venue A's alone and the venue open: the pending gain is one total for every venue.
-rule utMvAPayoutBooksAllAVenueConsumedInItsWatermarkOrThePendingGain(env e, uint256 amount) {
+// NOTE: The run's own example asks no venue, the core holding 2^128 - 5 raw USDC. The rule on a payout past an open
+// venue's watermark shows the real case: a pull of 260,500 USDC, 260,000 of it from the watermark and 500 pending.
+rule hlMvAPayoutBooksAllAVenueConsumedInItsWatermarkOrThePendingGain(env e, uint256 amount) {
     setupMvVenueSlice(e);
     require(mvVenueSliceListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
     uint256 stateA = _AycVenueA.stateCount();

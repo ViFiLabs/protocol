@@ -58,8 +58,12 @@ function tryOptimalROtcSliceCVL(uint256 exitF, uint256 xR, uint256 yF, uint256 p
     return (ghostOtcSliceRootSolved(exitF, xR, yF, pR), ghostOtcSliceRoot(exitF, xR, yF, pR));
 }
 
+// OtcLib's MIN_OTC_GAMMA: the lowest desk fee, WAD, at which a currency's desk may post a price.
+definition OTC_MIN_GAMMA() returns mathint = 2 * 10^15;
+
 // The slice's scene: the core's registry lists the one currency the fill runs in, the core holds a float, and the
-// currency's links are set: its two tokens nonzero and apart, its gate, and the scene's pool manager.
+// currency's links are set: its two tokens nonzero and apart, its gate, and the scene's pool manager. A posted price
+// means a fee at or above the desk's minimum.
 function otcSliceScene(bytes32 ccy) {
     require(_OtcSlice.registryLength() == 1, "SCOPE: the core's registry lists one currency");
     require(_OtcSlice.registryAt(0) == ccy, "SCOPE: the listed currency is the one the fill runs in");
@@ -68,6 +72,9 @@ function otcSliceScene(bytes32 ccy) {
     address rt = _OtcSlice.redemptionTokenOf(ccy);
     require(ft != 0 && rt != 0 && ft != rt, "SCOPE: the currency's two tokens, nonzero and apart");
     require(_OtcSlice.rateSourceOf(ccy) != 0, "SCOPE: the currency's gate");
+    require(_OtcSlice.otcOf[ccy].pFwd == 0 && _OtcSlice.otcOf[ccy].pRev == 0
+        || _OtcSlice.gammaOf(ccy) >= OTC_MIN_GAMMA(),
+        "SAFE: OtcLib.setPrices, the prices' one writer, refuses a fee under the minimum; gamma is written once");
     setupPoolManager(_OtcSlice.poolManagerOf());
 }
 

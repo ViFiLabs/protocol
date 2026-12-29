@@ -7,4 +7,4 @@ import "../setup/waterfall/MetaVifi_waterfall_slice_principal.spec";
 // backing read asks a stale or unreadable venue for it.
 
 // Re-read on this scene: the backing comparison reads no balance held outside the core.
-use rule utMvTheBackingComparisonReadsNoBalanceOutsideTheCore;
+use rule hlMvTheBackingComparisonReadsNoBalanceOutsideTheCore;

@@ -64,14 +64,13 @@ function requireMvStartVenueList(env e) {
     requireInvariant rampCeilingAtLeastInitialCap(e);
     requireInvariant rampCeilingWithinCompiledMaximum(e);
     requireInvariant rampWindowAtLeastOneDay(e);
-    requireInvariant deprecatedAdapterUnset(e);
 }
 
 // The currency books as registration, the functions, terminate and the mark write them.
 function requireMvStartBooks(env e) {
     requireInvariant listedCurrencyRegistered(e);
     requireInvariant registeredCurrencyListed(e);
-    requireInvariant registeredCurrencyHasThetaFloor(e);
+    requireInvariant registeredCurrencyHasThetaFloorWithFloorHeld(e);
     requireInvariant terminatedHasLockedRate(e);
     requireInvariant lockedRateImpliesTerminated(e);
     requireInvariant terminatedHasNoParkedRedemption(e);

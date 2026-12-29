@@ -7,11 +7,11 @@ import "setup/OracleZk_prefix_bytes_definitions.spec";
 // The stored URL prefix against the one handed in, word by word below its length, the bytes past it zeroed, through
 // the scene's reader: no byte by index, as the Prover keeps a calldata string's bytes and words apart; no hash.
 
-// --- unit_tests ---
+// --- high_level ---
 
-// OZ-UT-09: registering a proof request stores the given trusted URL prefix's bytes for its currency.
-// UNSAFE: optimistic loop_iter 4 drops a prefix past 128 bytes, four words of the store's and the getter's copies.
-rule utOzRegisterProofRequestStoresThePrefixBytesItIsGiven(env e, DataTypes.RateProofRequestParams request,
+// OZ-HL-10: registering a proof request stores the given trusted URL prefix's bytes for its currency.
+// UNSAFE: drops a prefix past 128 bytes.
+rule hlOzRegisterProofRequestStoresThePrefixBytesItIsGiven(env e, DataTypes.RateProofRequestParams request,
     uint256 k)
 {
     setupOracleZkValidState(e);

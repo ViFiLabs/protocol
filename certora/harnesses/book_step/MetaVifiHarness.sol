@@ -95,9 +95,12 @@ contract MetaVifiHarness is MetaVifi {
     }
 
     // The exact-in exit's book step on the core's own storage: VARQLib's lines that write the escrow and the
-    // redemption supply, from the copy.
-    function exitExactInBookStep(bytes32 id, uint256 optR, uint256 rate) external returns (uint256 usdcOut) {
-        return VARQLibBookStepCopy.exitExactInBookStep(rentPerShare, _currency(id), id, optR, rate);
+    // redemption supply, from the copy. available is the fiat the left-out buy-back leaves.
+    function exitExactInBookStep(bytes32 id, uint256 optR, uint256 rate, uint256 available)
+        external
+        returns (uint256 usdcOut)
+    {
+        return VARQLibBookStepCopy.exitExactInBookStep(rentPerShare, _currency(id), id, optR, rate, available);
     }
 
     // The exact-out exit's book step on the core's own storage, from the copy.

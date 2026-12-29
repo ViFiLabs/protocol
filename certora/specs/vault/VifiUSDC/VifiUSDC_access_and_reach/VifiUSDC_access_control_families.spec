@@ -17,9 +17,9 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- access_control ---
 
-// VU-AC-11: under the protocol pause, only transfers, approvals, operators, dust, rolls and settings go through.
-// NOTE: Any other function must refuse: deposit, mint, redemption request, pricing, funding, redemption and withdrawal.
-// The settings are the governance's fee change and retiming.
+// VU-AC-11: under the protocol pause, only share transfers and approvals go through.
+// NOTE: Any other function must refuse: deposit, mint, redemption request, pricing, funding, redemption, withdrawal,
+// operators, dust, rolls and the governance's fee change and retiming.
 rule acVuWhileThePauseHoldsOnlyTheExemptDoorsComplete(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);
@@ -32,7 +32,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(paused && completed => VU_PAUSE_EXEMPT_DOOR(f), "a call that completes under the pause is an exempt one");
 }
 
-// VU-AC-12: a caller the governance does not allow completes no fee change, retiming or other gated call.
+// VU-AC-12: a caller the governance refuses completes no fee change, retiming or other gated call.
 // NOTE: The gated functions are every function the open list leaves out, today the fee change and the retiming.
 rule acVuACallerTheGovernanceRefusesCompletesOnlyAnUngatedDoor(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
@@ -63,15 +63,6 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
 }
 
 // --- reachability ---
-
-// VU-RC-35: while the protocol is paused, a user can still set an operator.
-rule rcVuWhilePausedAUserCanStillSetAnOperator(env e, address operator, bool approved) {
-    setupVifiUSDCValidState(e);
-
-    setOperator(e, operator, approved);
-
-    satisfy(VU_PROTOCOL_PAUSED(e), "an operator setting goes through under the pause");
-}
 
 // VU-RC-36: a caller with no governance permission can still roll the open epoch.
 rule rcVuACallerTheGovernanceRefusesCanStillRollTheOpenEpoch(env e) {

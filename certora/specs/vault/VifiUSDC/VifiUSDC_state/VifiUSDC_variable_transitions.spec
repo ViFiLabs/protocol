@@ -39,7 +39,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(pricedBefore => ghostVuEpochFulfilled[ep], "a priced epoch is never unpriced");
 }
 
-// VU-VT-03: a priced epoch's share price never changes.
+// VU-VT-03: ⭐ a priced epoch's share price never changes.
 rule vtVuPricedEpochKeepsItsPrice(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -164,7 +164,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "a queued fee leaves the queue only into the core's fee purse");
 }
 
-// VU-VT-12: the queued manager fees rise only through a deposit, a mint, a fulfilment or a fee change.
+// VU-VT-12: the queued manager fees rise only by a deposit, mint, epoch pricing or fee change.
 rule vtVuQueuedFeesRiseOnlyThroughAChargingCall(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -195,7 +195,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only pricing an epoch adds to what the vault owes");
 }
 
-// VU-VT-14: no call of the vault changes its USDC balance unless a claim pays the vault itself.
+// VU-VT-14: no call of the vault changes the USDC it holds.
 rule vtVuNoCallChangesTheVaultsUsdcBalance(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -266,14 +266,15 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only the settlement epoch, as it stood before the call, gains funding");
 }
 
-// VU-VT-18: while every fee rate is zero, the manager's fees, queued or credited, never grow.
+// VU-VT-18: at zero fee rates, each epoch's kept exit rate included, the manager's fees never grow.
+// NOTE: The rates are all zero only before the vault's first setFees, which refuses an entry or exit fee under 25 bps.
 rule vtVuNoManagerFeeGrowsWhileEveryRateIsZero(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
     SETUP_VU(e, eFunc);
 
     bool ratesZero = ghostVuEntryFeeBps16 == 0 && ghostVuExitFeeBps16 == 0 && ghostVuMgmtFeeBps16 == 0
-        && ghostVuPerfFeeBps16 == 0;
+        && ghostVuPerfFeeBps16 == 0 && (forall uint64 ep. ghostVuEpochExitFeeBps16[ep] == 0);
     mathint feesBefore = ghostVuPendingFees256 + ghostMvCvlTU256;
 
     f(eFunc, args);
@@ -281,4 +282,20 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     mathint feesAfter = ghostVuPendingFees256 + ghostMvCvlTU256;
 
     assert(ratesZero => feesAfter <= feesBefore, "no fee is charged while every fee rate is zero");
+}
+
+// VU-ST-16: no call pays USDC out of two epochs.
+// NOTE: Only the payout is read: a claim may still discharge the passed requests that cannot pay.
+rule stVuNoCallPaysOutOfTwoEpochs(env e, method f, calldataarg args, uint64 epA, uint64 epB)
+filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
+    env eFunc;
+    SETUP_VU(e, eFunc);
+
+    mathint paidOutA = ghostVuEpochDelivered256[epA];
+    mathint paidOutB = ghostVuEpochDelivered256[epB];
+
+    f(eFunc, args);
+
+    assert(epA != epB => ghostVuEpochDelivered256[epA] == paidOutA || ghostVuEpochDelivered256[epB] == paidOutB,
+        "a single call's payout comes out of one epoch's funding");
 }

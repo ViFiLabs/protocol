@@ -26,9 +26,9 @@ function mvRaiseSlicePullAskedCVL(mathint pullNo, bytes32 id, mathint ask) retur
         && ghostRaiseSlicePullAsk[pullNo] == ask * 10^12);
 }
 
-// MV-UT-95: a raise first asks each distinct currency its share of the need, capped by capacity and the rest.
+// MV-HL-218: a raise first asks each currency its loss share, capped by capacity and the remainder.
 // NOTE: The sweep after the first pass is left out: its capacity stays unlowered.
-rule utMvTheRaiseFirstAsksEachDistinctCurrencyItsCappedShare(env e) {
+rule hlMvTheRaiseFirstAsksEachDistinctCurrencyItsCappedShare(env e) {
     bytes32 c0 = _MetaVifiRaise.currencyIds@withrevert(0);
     bool has0 = !lastReverted;
     bytes32 c1 = _MetaVifiRaise.currencyIds@withrevert(1);

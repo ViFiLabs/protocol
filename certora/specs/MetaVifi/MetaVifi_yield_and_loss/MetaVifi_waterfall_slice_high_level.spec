@@ -6,7 +6,7 @@ import "../setup/waterfall/MetaVifi_waterfall_slice_high_level_restated_definiti
 
 // UNSAFE: the conf's optimistic loop bound 3 (_base.conf): a registry of at most three listed venues.
 
-// MV-HL-05d: a mark moves the books by the watermarks' change and pending credit, plus empty venues' write-offs.
+// MV-HL-05d: a mark moves books by the watermarks' change, pending credit and empty venues' write-offs.
 // NOTE: Each write-off is exact per loss step; the whole mark bounds them by the zero-principal venues' falls.
 rule hlMvTheMarkMovesTheBooksByTheWatermarksThePendingCreditAndWriteOffs(env e, uint256 aU, uint256 tU) {
     mathint booksBefore = mvWaterfallBooks(aU);

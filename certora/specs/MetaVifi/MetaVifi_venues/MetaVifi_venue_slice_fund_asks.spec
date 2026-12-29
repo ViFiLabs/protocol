@@ -5,8 +5,9 @@ import "../../shared/math.spec";
 import "../../ayc/BaseAYCAdapter/setup/BaseAYCAdapter_cvl.spec";
 import "../setup/venues/MetaVifi_venue_slice_definitions.spec";
 
-// MV-UT-101: a payout asks the first venue no more than the shortfall past idle, its value or a nonzero report.
-rule utMvAPayoutAsksTheFirstVenueWithinItsShortfallValueAndReport(env e, uint256 amount) {
+// MV-HL-224: a payout's part ask of the first venue stays within shortfall, value and nonzero report.
+// UNSAFE: the second ask, for the venue's whole value after a friction refusal, is not reached; we lose it
+rule hlMvAPayoutAsksTheFirstVenueWithinItsShortfallValueAndReport(env e, uint256 amount) {
     setupMvVenueSlice(e);
     require(mvVenueSliceListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
     address token = _WaterfallMark.usdcToken();

@@ -4,11 +4,12 @@ import "../../shared/env.spec";
 import "../../shared/math.spec";
 import "../setup/waterfall/MetaVifi_waterfall_slice_redemption_loss_step_definitions.spec";
 
-// MV-UT-38b: a live currency's escrow still covers its RT supply after one venue's loss step.
-rule utMvTheLossStepKeepsALiveEscrowOverTheRedemptionSupply(env e, address venue, uint256 venueLive, uint256 aU,
+// MV-HL-182b: a live escrow that covers its redemption supply still covers it after a loss step.
+// UNSAFE: we assume the escrow covers the redemption supply; we lose a short escrow
+rule hlMvTheLossStepKeepsALiveEscrowOverTheRedemptionSupply(env e, address venue, uint256 venueLive, uint256 aU,
     uint256 tU, uint256 backing, bytes32 id)
 {
-    require(MV_MARKED_VENUE(venue), "UNSAFE: loop_iter 3: markYield marks only the first three venues");
+    require(MV_MARKED_VENUE(venue), "UNSAFE: only one of the first three venues on the list is checked");
     address rt = _WaterfallMark.redemptionTokenOf(id);
     bool live = _WaterfallMark.fiatTokenOf(id) != 0 && !_WaterfallMark.isTerminated(id);
     require(live => to_mathint(_WaterfallMark.escrowOf(id)) >= wfTokenSupplyCVL(rt) / 10^12,

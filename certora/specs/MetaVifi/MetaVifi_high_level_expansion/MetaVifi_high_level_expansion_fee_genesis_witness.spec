@@ -3,8 +3,8 @@
 import "MetaVifi_high_level_expansion_fee.spec";
 import "../setup/core/MetaVifi_deployment_bounds.spec";
 
-// At the stale print and the deployment's zero fee both sides of the assert are zero; a pin after the call holds
-// the model to the code's figures. SAT shows the assert reached; UNSAT decides nothing.
+// At the config's 20 bps fee both sides of the assert are 2000 units of the one USDC; a pin after the call holds the
+// model to the code's figures. SAT shows the assert reached; UNSAT decides nothing.
 function mvHl12PinFullPoint(env e) {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -32,7 +32,7 @@ function mvHl12PinFullPoint(env e) {
         && ghostPoolManagerPositionLiquidity128[pm][pid][position] == 407584347098855110093601,
         "SCOPE: the core's full-range vpAMM position at the premium, holding the genesis legs");
     require(ghostMvOneCurrencyZF256 == 0 && ghostMvOneCurrencyZR256 == 0,
-        "SCOPE: nothing parked, as a registration whose hub moved into escrow leaves the books");
+        "SCOPE: nothing parked, a chosen start: a registration parks 49,173,000 FT");
     require(ghostERC20Balances128[ft][_MetaVifi] == 0 && ghostERC20Balances128[rt][_MetaVifi] == 0,
         "SCOPE: the core holds neither leg, nothing being parked");
     require(ghostERC20Balances128[rt][pm] == 50000000000000000000000
@@ -76,7 +76,9 @@ function mvHl12PinFullPoint(env e) {
         "SCOPE: the defend window and cap at the deployment's config");
 }
 
-// The expansion fee row's assert, reached at that point: an expansion with the OTC desk off.
+// MV-RC-274: at one point, an expansion of one USDC with the desk off can complete.
+// NOTE: The example's start is not real: the least theta is 1 wei, under the core's 0.01 floor, and the ssAMM hook and
+// the PoolManager hold more FT than exists. The claim needs neither.
 rule hlMvExpansionWithTheDeskOffBooksItsFeeRoundedUpAtTheDeploymentGenesis(env e, bytes32 id, int256 amount,
     address recipient, bytes data)
 {
@@ -102,8 +104,8 @@ rule hlMvExpansionWithTheDeskOffBooksItsFeeRoundedUpAtTheDeploymentGenesis(env e
     uint256 ftOut;
     usdcIn, ftOut = _MetaVifi.expansion(e, id, amount, recipient, data);
 
-    require(ghostERC20TotalSupply256[rt] - rtSupplyBefore == 1000000000000000000
-        && ghostERC20Balances128[ft][recipient] == ftHeldBefore + 1395448671026579468410,
-        "SCOPE: the code's redemption leg at lambda one, and the vpAMM's FT out at v4's value with the 1329e18 minted");
+    require(ghostERC20TotalSupply256[rt] - rtSupplyBefore == 998000000000000000
+        && ghostERC20Balances128[ft][recipient] == ftHeldBefore + 1392657776337104311397,
+        "SCOPE: the code's redemption leg, and the FT out: the FT minted and the vpAMM's own at v4's value");
     satisfy(true, "the expansion fee row's assert is reached");
 }

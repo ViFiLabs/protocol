@@ -7,13 +7,18 @@ import "../setup/termination/MetaVifi_theta_clock_slice_definitions.spec";
 
 // --- high_level ---
 
-// MV-HL-95b: a clock back above its floor with no termination due releases the gate a grace window after its last step.
+// MV-HL-95b: a recovered clock stops holding a termination pending one grace window after its last step.
 // NOTE: The gate as MetaVifi.terminationPending states it: the breach time times 2 at least the whole window.
+// UNSAFE: only the breach time part of terminationPending is checked, over two clock steps with no pause
+// UNSAFE: we assume an open breach record below the floor, no saved time with none; we lose clocks breaking either
+// UNSAFE: its example is a borrowed one second dip, an 8 second window, read, not run; we lose other dips
 rule hlMvARecoveredClockReleasesTheWholeWindowGateOneGraceWindowAfterItsLastStep(env e, bool b1, bool b2, uint256 t0,
     uint256 t1, uint256 t2, uint256 t3, uint256 grace)
 {
-    require(_ThetaClock.below() => _ThetaClock.breachedAt() != 0, "PROVED: belowFloorImpliesOpenBreach");
-    require(_ThetaClock.breachedAt() == 0 => _ThetaClock.belowFor() == 0, "PROVED: noBreachRecordHasNoTimeBelow");
+    require(_ThetaClock.below() => _ThetaClock.breachedAt() != 0,
+        "UNSAFE: a clock below its floor has an open breach record (MV-VS-28, undecided on the MetaVifi scene)");
+    require(_ThetaClock.breachedAt() == 0 => _ThetaClock.belowFor() == 0,
+        "UNSAFE: with no breach record a clock saves no time below (MV-VS-31, undecided on the MetaVifi scene)");
     require(_ThetaClock.belowFor() < grace,
         "SCOPE: a saved total under the window, so the clock's last lift did not end a due stretch");
     require(grace >= 2, "SCOPE: a grace window whose half is a positive breach time");
@@ -33,17 +38,28 @@ rule hlMvARecoveredClockReleasesTheWholeWindowGateOneGraceWindowAfterItsLastStep
 
 // --- reachability ---
 
-// MV-RC-113e: after a dip and a lift, a clock can be back above its floor a window past the lift, none ever due.
+// MV-RC-113e: a clock can be recovered a grace window past a lift, no termination ever due.
 // NOTE: The recovered clock rule's premise, reached after a dip and a lift: the first step dips, the second lifts.
+// UNSAFE: we assume an open breach record below the floor, no saved time with none; we lose clocks breaking either
 rule rcMvADipAndALiftCanRecoverTheClockOneGraceWindowPastTheLiftWithNoTerminationDue(env e, uint256 t0, uint256 t1,
     uint256 t2, uint256 t3, uint256 grace)
 {
-    require(_ThetaClock.below() => _ThetaClock.breachedAt() != 0, "PROVED: belowFloorImpliesOpenBreach");
-    require(_ThetaClock.breachedAt() == 0 => _ThetaClock.belowFor() == 0, "PROVED: noBreachRecordHasNoTimeBelow");
+    require(_ThetaClock.below() => _ThetaClock.breachedAt() != 0,
+        "UNSAFE: a clock below its floor has an open breach record (MV-VS-28, undecided on the MetaVifi scene)");
+    require(_ThetaClock.breachedAt() == 0 => _ThetaClock.belowFor() == 0,
+        "UNSAFE: with no breach record a clock saves no time below (MV-VS-31, undecided on the MetaVifi scene)");
     require(_ThetaClock.belowFor() < grace,
         "SCOPE: a saved total under the window, so the clock's last lift did not end a due stretch");
     require(grace >= 2, "SCOPE: a grace window whose half is a positive breach time");
+    require(_ThetaClock.since() >= _ThetaClock.breachedAt()
+        && _ThetaClock.belowFor() <= _ThetaClock.since() - _ThetaClock.breachedAt(),
+        "SCOPE: ThetaClockLib's step keeps since at or past breachedAt, and the time below within that span");
+    require(!_ThetaClock.below() && _ThetaClock.clock.heldSince == 0,
+        "SCOPE: a clock above its floor, with no recovery start kept: ThetaClockLib's step zeroes it at a lift");
+    require(_ThetaClock.clock.pausedFor == 0 && _ThetaClock.pauseStartedAt() == 0,
+        "SCOPE: no paused time kept above the floor: ThetaClockLib's step zeroes it at a lift");
     require(_ThetaClock.since() <= t0 && t0 <= t1 && t1 <= t2 && t2 <= t3, "SAFE: the clock's time runs forward");
+    require(t1 < t2, "SCOPE: the dip lasts some time");
     require(_ThetaClock.breachTime(t0, 0, 0) * 2 >= grace && !_ThetaClock.due(t0, 0, 0, grace),
         "SCOPE: at t0 the breach total holds the gate shut and no termination is due");
 
