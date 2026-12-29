@@ -15,6 +15,27 @@ import check_storage_layout as layout
 from check_event_surface import strip_comments
 
 DECLARATION = re.compile(r"(abstract\s+)?\bcontract\s+(\w+)\s+is\s+([^{]*)\{")
+# The contracts that may define upgradeToAndCall: the core, and the zk verifier, which guards it against reentry.
+UPGRADE_ENTRY_OWNERS = {"MetaVifi", "OracleZk"}
+
+
+def upgrade_faults(files):
+    """What in files could replace or lose the upgrade entry or the closed initializer of an upgradeable contract.
+    files maps a path under src/ to its text."""
+    faults = []
+    for path, text in files.items():
+        code = strip_comments(text)
+        if "ERC1967Utils" in code:
+            faults.append(f"{path}: names ERC1967Utils, which sets an implementation with no check")
+        for function in ("_disableInitializers", "_checkProxy"):
+            if re.search(rf"\bfunction\s+{function}\b", code):
+                faults.append(f"{path}: replaces {function}")
+        if not path.startswith("interfaces/") and re.search(r"\bfunction\s+upgradeToAndCall\b", code):
+            if Path(path).stem not in UPGRADE_ENTRY_OWNERS:
+                faults.append(f"{path}: defines upgradeToAndCall")
+            elif "super.upgradeToAndCall(" not in code:
+                faults.append(f"{path}: replaces upgradeToAndCall without calling the base one")
+    return faults
 
 
 def declarations(sources):
@@ -38,10 +59,16 @@ def proxied_contracts(sources):
         marked |= more
 
 
+def src_files():
+    """The text of every first-party source, by its path under src/."""
+    src = ROOT / "src"
+    return {source.relative_to(src).as_posix(): source.read_text(encoding="utf-8") for source in src.rglob("*.sol")
+            if "mocks" not in source.parts}
+
+
 def sources():
     """The text of every first-party source."""
-    return [source.read_text(encoding="utf-8") for source in (ROOT / "src").rglob("*.sol")
-            if "mocks" not in source.parts]
+    return list(src_files().values())
 
 
 def word(label="uint256"):
@@ -158,6 +185,25 @@ class UpgradeBaseTest(unittest.TestCase):
     def test_only_the_core_and_the_shared_base_take_uups_upgrades_directly(self):
         direct = {name for name, (_, bases) in declarations(sources()).items() if "UUPSUpgradeable" in bases}
         self.assertEqual(sorted(direct), ["MetaVifi", "UUPSLogic"])
+
+    def test_no_source_can_replace_the_upgrade_entry_or_open_an_initializer(self):
+        self.assertEqual(upgrade_faults(src_files()), [])
+
+    def test_a_contract_that_defines_the_upgrade_entry_is_refused(self):
+        entry = "function upgradeToAndCall(address a, bytes memory d) public payable override "
+        good = entry + "{ super.upgradeToAndCall(a, d); }"
+        self.assertEqual(upgrade_faults({"oracle/OracleZk.sol": good, "MetaVifi.sol": good}), [])
+        self.assertEqual(upgrade_faults({"VifiKeeper.sol": good}), ["VifiKeeper.sol: defines upgradeToAndCall"])
+        self.assertEqual(upgrade_faults({"oracle/OracleZk.sol": entry + "{}"}),
+                         ["oracle/OracleZk.sol: replaces upgradeToAndCall without calling the base one"])
+        self.assertEqual(upgrade_faults({"interfaces/IUpgrade.sol": entry + ";", "A.sol": "// " + good}), [])
+
+    def test_the_other_ways_around_the_base_are_refused(self):
+        self.assertEqual(upgrade_faults({"A.sol": 'import {ERC1967Utils} from "x.sol";'}),
+                         ["A.sol: names ERC1967Utils, which sets an implementation with no check"])
+        for function in ("_disableInitializers", "_checkProxy"):
+            self.assertEqual(upgrade_faults({"A.sol": f"function {function}() internal override {{}}"}),
+                             [f"A.sol: replaces {function}"])
 
 
 class ProxiedContractsTest(unittest.TestCase):
