@@ -1,4 +1,4 @@
-// One real start of a second registration: NGN registered a day ago and never traded, ARS about to be registered.
+// One start of a second registration: NGN near its registration and never traded, ARS about to be registered.
 
 import "MetaVifi_currency_deployment_bounds_multi.spec";
 
@@ -289,10 +289,10 @@ function setupMvSecondRegistration(env e, bytes32 id, DataTypes.Currency c, Gene
     mvSecondRegistrationRoles(c);
 }
 
-// What the new vpAMM took of the two tokens. The scene answers the pool's mint freely, so the books that mint decides
-// are held to v4's own charge at ARS's opening price.
+// The books the registration writes for ARS. The new vpAMM takes both genesis legs in full: the pooled redemption
+// tokens are the whole mint, none is parked, and the parked fiat is the mint less the pooled leg and the Issuer's.
 function mvSecondRegistrationMintAsCharged(bytes32 id) {
-    require(ghostMvCurrencyXR256[id] == 49999999999999999979300 && ghostMvCurrencyZR256[id] == 20700
-        && ghostMvCurrencyZF256[id] == 58000000000000000000000001,
-        "SCOPE: the pool charges what v4's arithmetic gives, one raw unit of the fiat leg under the offer");
+    require(ghostMvCurrencyXR256[id] == 50000000000000000000000 && ghostMvCurrencyZR256[id] == 0
+        && ghostMvCurrencyZF256[id] == 58000000000000000000000000,
+        "SCOPE: the books the code writes from ARS's genesis amounts, the pooled legs taken in full");
 }
