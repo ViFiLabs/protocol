@@ -54,6 +54,34 @@ For a fix whose code would show a live bug, follow [Security fix](#security-fix-
    `python3 tooling/check_storage_layout.py --against /tmp/live_layout.json`
    A live release with no `tooling/storage_layout.json` needs the file first: record it from that tag.
 3. Deploy the logic contract. It cannot be initialized on its own.
+4. Say what old records read under the new logic: [New state](#new-state) and [Running clocks](#running-clocks).
+
+## New state
+
+A new variable reads zero for every currency, venue and clock from before the upgrade.
+
+1. For each new variable, write down what an old currency, an old venue and a running clock read. Say why zero is correct, if it is.
+2. If zero is wrong, fill the value in a `reinitializer(n)` function of the new logic. Send that call as the data of the SAME `upgradeToAndCall`. A later transaction leaves every block in between with zero.
+3. Gate the function on the upgrader. Without the gate, anyone can run it first.
+4. The function must not be `nonReentrant`, and it must not call back into the core: `upgradeToAndCall` holds the reentrancy guard.
+5. A loop over `currencyIds` also visits terminated currencies. The core limits live currencies only, so measure the gas of the call.
+6. `tooling/verify_deployment.py` accepts initialized version 1 only. It refuses a reinitialized core until it reads upgrade records.
+
+`test/CoreUpgradeState.t.sol` runs this shape.
+
+## Running clocks
+
+The core stores when a clock started and reads its length from the logic. Before you queue, and again before you execute, read each running clock and work out its state under the new limits. Do not shorten a window while its clock runs: a close cannot be undone.
+
+| Record | Read against | What a changed limit does |
+|---|---|---|
+| Theta breach | `graceWindow` | Shorter: a running breach can be over at once, and anyone can close the currency |
+| Pending loss | `pendingLossWindow` | Shorter: the next raise closes currencies |
+| Guardian co-sign | `COSIGN_LAPSE` | Longer: a lapsed co-sign is live again, because the record is never cleared |
+| Defend budget | `defendWindow` | Shorter: the budget resets early |
+| Theta floor | the floor range | A floor outside the new range stays. Only a new write is checked |
+
+`pausedUntil`, `depthNextAt` and each venue's `freezeWindow` are stored values. A changed limit does not move them. [Read core state](read-core-state.md) says how to read the records.
 
 ## Queue, watch, execute
 
