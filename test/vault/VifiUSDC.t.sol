@@ -1015,6 +1015,29 @@ contract VifiUSDCReceiverTest is VifiUSDCFixture {
         assertEq(usdc.balanceOf(bob), 1_000_000 * ONE_USDC, "nothing was taken");
     }
 
+    /// @dev The two limits do not read the receiver: for the vault itself they answer the same full limit as for
+    /// anyone else, and both entry points then refuse and take nothing
+    function test_fuzz_maxDepositAndMaxMint_reportTheFullLimitForTheVaultThatBothEntryPointsRefuse(uint256 assets)
+        public
+    {
+        _deposit(bob, 1_000 * ONE_USDC);
+        assets = bound(assets, ONE_USDC, usdc.balanceOf(alice));
+        assertEq(vault.maxDeposit(address(vault)), type(uint256).max);
+        assertEq(vault.maxMint(address(vault)), type(uint256).max);
+        uint256 shares = vault.previewDeposit(assets);
+        uint256 supply = vault.totalSupply();
+
+        vm.prank(alice);
+        vm.expectRevert(_refused());
+        vault.deposit(assets, address(vault));
+        vm.prank(alice);
+        vm.expectRevert(_refused());
+        vault.mint(shares, address(vault));
+
+        assertEq(vault.totalSupply(), supply);
+        assertEq(usdc.balanceOf(alice), 1_000_000 * ONE_USDC, "nothing was taken");
+    }
+
     /// @dev Another receiver, the controller's own or a third party's, still works on all four entry points
     function test_otherReceivers_stillWork() public {
         uint256 claim = _claimReady();
