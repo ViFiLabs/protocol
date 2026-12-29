@@ -11,10 +11,10 @@ override function setupOracleGateModels() {
     setupOracleGateNeighbours();
 }
 
-// OG-VS-29: a waiting print is signed by its deadline, and that deadline is at or above the minimum block time.
+// OG-VS-29: a waiting print's deadline is never before its signing or the minimum block time.
 use invariant pendingPrintSignedByItsDeadlineAboveTheFloor;
 
-// OG-VS-30: in its own window, a waiting print's charge is part of the moves spent in that window.
+// OG-VS-30: in its own window, a waiting print's charge is part of the spent moves.
 use invariant pendingChargeWithinTheSpentMovesOfItsWindow;
 
 // OG-VS-31: while no print waits, the pending row holds no charge.

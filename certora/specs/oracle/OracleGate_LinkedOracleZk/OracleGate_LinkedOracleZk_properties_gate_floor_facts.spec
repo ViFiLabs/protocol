@@ -9,8 +9,8 @@ using OracleZkProofIdentifierReader as _OracleZkProofIdentifierReader;
 
 // The gate floor's two reaches from a start that meets the gate's four proved facts, on a free proof the decoders read.
 
-// The scene's two JSON readers, each text capped as the proof is, word for word as the gate floor spec states them:
-// an override binds only in the spec a conf verifies.
+// The scene's two JSON readers, each text capped as the proof is, word for word as the dated gate floor spec states
+// them: an override binds only in the spec a conf verifies.
 
 // A top level string member, empty when missing or not a string, or a refusal of malformed JSON
 override function extractTopLevelFieldParserCVL() returns string {
@@ -40,7 +40,7 @@ override function extractNestedFieldParserCVL() returns string {
     return field;
 }
 
-// GZ-RC-06d: under the gate's facts a proof past its floor can be published over a stored print no older than it.
+// GZ-RC-06d: a proof past the gate's floor can replace a stored print no older than it.
 // NOTE: The control of the stored print's reach, from a start that meets the gate's four proved facts.
 rule rcGzANewerProofIsPublishedOverAStoredPrintAboveTheFloorUnderTheGatesFacts(env e, bytes proof) {
     setupOracleGateLinkedOracleZkValidState(e);
@@ -67,7 +67,7 @@ rule rcGzANewerProofIsPublishedOverAStoredPrintAboveTheFloorUnderTheGatesFacts(e
         "a newer proof is published over a stored print above the gate's floor");
 }
 
-// GZ-RC-09: under the gate's facts a parsed proof of the current epoch above its floor can be published.
+// GZ-RC-09: a parsed proof of the current epoch, past the gate's floor, can be published.
 // NOTE: The premise of the floor's publication rule met on a completed call, from a start that meets the four facts.
 rule rcGzAParsedProofOfTheCurrentEpochAboveTheFloorIsPublishedUnderTheGatesFacts(env e, bytes proof) {
     setupOracleGateLinkedOracleZkValidState(e);

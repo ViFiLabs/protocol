@@ -5,8 +5,8 @@ import "../setup/core/MetaVifi_solo.spec";
 import "../setup/core/MetaVifi_baseline_cuts.spec";
 import "../setup/core/MetaVifi_high_level_definitions.spec";
 
-// MV-UT-59: a contraction lowers the escrow, hub and fee books by exactly its payout, its fee rounded up.
-rule utMvContractionPaysOutOfTheBooksWithItsFeeRoundedUp(env e, bytes32 id, int256 amount, address recipient,
+// MV-HL-195: a contraction lowers its currency's books by exactly its payout, with the fee rounded up.
+rule hlMvContractionPaysOutOfTheBooksWithItsFeeRoundedUp(env e, bytes32 id, int256 amount, address recipient,
     bytes data)
 {
     setupMetaVifiValidState(e);

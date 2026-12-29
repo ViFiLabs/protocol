@@ -13,6 +13,7 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
     return false;
 }
 
+// MV-RC-278: at one point, a declared termination can complete.
 rule hlMvDeclaredTerminationClampsTheEscrowAtTheClaimAtTheDeclarePoint(env e, bytes32 id) {
     setupMetaVifiValidState(e);
     require(id == ghostMvCurrencyIdOne, "SCOPE: the call terminates the registered currency");

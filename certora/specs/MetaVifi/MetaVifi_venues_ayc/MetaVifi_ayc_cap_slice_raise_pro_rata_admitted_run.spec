@@ -36,4 +36,4 @@ override function setupMvAycCapOrderSlice(env e) {
 }
 
 // NOTE: The rule as written, over the setup above.
-use rule utMvARaiseOverTwoTrustedVenuesLowersEachByItsShareWithinOneUnit;
+use rule hlMvARaiseOverTwoTrustedVenuesLowersEachByItsShareWithinOneUnit;

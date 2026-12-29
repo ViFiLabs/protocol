@@ -6,7 +6,7 @@ methods {
 }
 
 // The invariants leaving out this door hold on every call but registerCurrency.
-// UNSAFE: the first registration is out of scene, the genesis lane runs a later one
+// UNSAFE: the first registration is out of scene; the genesis scene runs a later one for some of these rules only
 definition REGISTRATION_DOOR_MV(method f) returns bool =
     f.selector == sig:registerCurrency(bytes32, DataTypes.Currency, GenesisMath.Genesis, uint256).selector;
 
@@ -46,7 +46,7 @@ function requireMetaVifiInvariants(env e) {
     requireInvariant registeredCurrencyListed(e);
     requireInvariant otcRetentionFloorWithinOne(e);
     requireInvariant otcRedemptionFloorWithinOne(e);
-    requireInvariant registeredCurrencyHasThetaFloor(e);
+    requireInvariant registeredCurrencyHasThetaFloorWithFloorHeld(e);
     requireInvariant globalPauseCopiesAgree(e);
     requireInvariant globalPauseWithinLongestPause(e);
     requireInvariant currencyPauseWithinLongestPause(e);
@@ -69,7 +69,7 @@ function requireMetaVifiInvariants(env e) {
     requireInvariant pauseStartNotBeforeStretchStart(e);
     requireInvariant pauseStartNotAfterNow(e);
     requireInvariant breachRecordAboveEnvFloor(e);
-    requireInvariant pausedTimeWithinTimeBelow(e);
+    requireInvariant thetaClockPausedTimeWithinOpenStretch(e);
     requireInvariant listVenuesAreListed(e);
     requireInvariant listedVenueInList(e);
     requireInvariant venueListUnique(e);
@@ -96,7 +96,6 @@ function requireMetaVifiInvariants(env e) {
     requireInvariant rampCeilingAtLeastInitialCap(e);
     requireInvariant rampCeilingWithinCompiledMaximum(e);
     requireInvariant rampWindowAtLeastOneDay(e);
-    requireInvariant deprecatedAdapterUnset(e);
     requireInvariant unregisteredCurrencyNotPaused(e);
     requireInvariant unregisteredCurrencyNotCosigned(e);
     requireInvariant unregisteredCurrencyHasNoDefendSpend(e);

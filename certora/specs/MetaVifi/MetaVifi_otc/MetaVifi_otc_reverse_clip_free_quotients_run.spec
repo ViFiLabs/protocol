@@ -7,7 +7,7 @@ persistent ghost ghostOtcClipQuotient(uint256, uint256, uint256, bool) returns u
 
 // NOTE: The rule as written; the quotients cover every value the code returns, so a pass holds for the exact ones,
 // while a counterexample's quotients are checked against the exact integers before it is read.
-use rule utMvAReverseFillPastTheBandsTopIsCutIntoTheBand;
+use rule hlMvAReverseFillPastTheBandsTopIsCutIntoTheBand;
 
 // PROVER: mulDiv's refusals as the library has them, then one quotient per input, inside every quotient's brackets
 override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathint denominator, bool roundingUp)

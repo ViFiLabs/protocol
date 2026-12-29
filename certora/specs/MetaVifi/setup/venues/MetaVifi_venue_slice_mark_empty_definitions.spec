@@ -1,5 +1,7 @@
 // Whether a venue slice stand-in reads empty, for the empty venue mark rules that import this file with the stand-ins.
 
+import "MetaVifi_venue_slice_mark_principal_dispatch.spec";
+
 // The first stand-in at its state: principal read answers 0, and its value is 0 when its read is trusted.
 function mvVenueSliceFirstEmpty(env e) returns bool { uint256 s = _AycVenueA.stateCount();
     return !_AycVenueA.refusesPrincipalAt(s) && _AycVenueA.principalAt(s) == 0

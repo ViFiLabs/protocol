@@ -12,7 +12,6 @@ use invariant redemptionHeldOnlyByCoreAndPool;
 use invariant poolRedemptionIsPosition;
 
 // The retired group.
-use invariant deprecatedAdapterUnset;
 use invariant unregisteredCurrencyNotPaused;
 use invariant unregisteredCurrencyNotCosigned;
 use invariant unregisteredCurrencyHasNoDefendSpend;

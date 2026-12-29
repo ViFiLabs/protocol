@@ -60,11 +60,11 @@ function navExitGrossWad(bytes32 id) returns mathint {
     return (exitR + 999999999999) / 1000000000000 * 1000000000000;
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-211: with one live currency, nav is the float plus its escrow, hub and vault fee book less its exit value,
-// floored at zero.
-rule utMvTheNavOfOneLiveCurrencyIsItsBooksLessItsExitValue() {
+// MV-HL-293: with one live currency, nav is the float plus its books' excess over exit value.
+// NOTE: The books are its escrow, hub and vault fee book, and the excess is floored at zero.
+rule hlMvTheNavOfOneLiveCurrencyIsItsBooksLessItsExitValue() {
     bytes32 id = _NavExit.currencyAt(0);
     require(_NavExit.currencyCount() == 1 && !_NavExit.isTerminated(id), "SCOPE: one live currency on the registry");
     mathint books = (_NavExit.escrowOf(id) + _NavExit.hubOf(id) + _NavExit.vaultFeeOf(id)) * 1000000000000;

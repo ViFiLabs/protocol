@@ -1,4 +1,4 @@
-// Past twice par, a part the core needs can be refused while the pull of the whole counted value pays. Own file: its own definitions.
+// Past twice par, a needed part can be refused while the whole pull pays. Own file: its own definitions.
 
 import "setup/SusdsAdapter_base.spec";
 import "setup/SusdsAdapter_properties_rate_definitions.spec";
@@ -16,7 +16,7 @@ override function setupSusdsAdapterModels() {
 
 // --- reachability ---
 
-// SA-RC-09a: past twice par, a part the core needs can be refused while the pull of the whole counted value pays.
+// SA-RC-09a: past twice par, a needed part can be refused while the whole pull pays.
 rule rcAySusdsPastTwiceParAPartOfTheNeedCanBeRefusedWhileTheWholePullPays(env e, uint256 need) {
     setupBaseAYCAdapterValidState(e);
     require(ghostPSM3RateAt[e.block.timestamp] > 2 * PSM3_RATE_RAY(), "SCOPE: the witness is priced above twice par");

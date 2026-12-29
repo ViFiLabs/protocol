@@ -34,7 +34,7 @@ function mvHl13PinDeclarePoint(env e) {
         && ghostPoolManagerPositionLiquidity128[pm][pid][position] == 407584347098855110093601,
         "UNSAFE: the core's full-range vpAMM position at the premium, holding the genesis legs");
     require(ghostMvOneCurrencyZF256 == 0 && ghostMvOneCurrencyZR256 == 0,
-        "SCOPE: nothing parked, as a registration whose hub moved into escrow leaves the books");
+        "SCOPE: nothing parked, a chosen start: a registration parks 49,173,000 FT");
     require(ghostERC20Balances128[ft][_MetaVifi] == 0 && ghostERC20Balances128[rt][_MetaVifi] == 0,
         "SCOPE: the core holds neither leg, nothing being parked");
     require(ghostERC20Balances128[rt][pm] == 50000000000000000000000
@@ -55,7 +55,7 @@ function mvHl13PinDeclarePoint(env e) {
         && ghostMvOneThetaClockHeldSince40 == 0 && ghostMvOneThetaClockBelowFor40 == 0
         && ghostMvOneThetaClockPausedFor40 == 0 && ghostMvOneThetaClockPauseStartedAt40 == 0,
         "SCOPE: the theta clock empty, as registration leaves it");
-    require(ghostMvAycVenuesLength == 0, "SCOPE: no venue listed, as the Base deployment's approved list is empty");
+    require(ghostMvAycVenuesLength == 0, "UNSAFE: no venue listed, as the Base deployment's approved list is empty");
     require(!ghostMvAycListed[ghostMvVenueOne] && !ghostMvAycListed[ghostMvVenueTwo]
         && !ghostMvAycClosed[ghostMvVenueOne] && !ghostMvAycClosed[ghostMvVenueTwo]
         && ghostMvAycParamsExposureCap256[ghostMvVenueOne] == 0 && ghostMvAycParamsExposureCap256[ghostMvVenueTwo] == 0

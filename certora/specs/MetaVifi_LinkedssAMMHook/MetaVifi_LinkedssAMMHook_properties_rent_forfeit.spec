@@ -5,10 +5,12 @@ import "MetaVifi_LinkedssAMMHook_valid_state_rent_funding.spec";
 // --- reachability ---
 
 // MS-RC-16: a rent claim can pay out the whole Beta book.
+// NOTE: The example's start is not real: the terminated currency still has hub money, vault fees and parked tokens,
+// which termination sets to zero. The code cannot hold it.
 rule rcMsARentClaimCanPayTheWholeBetaBook(env e, bytes32 id, address holder) {
     setupMetaVifiLinkedssAMMHookValidState(e);
     requireInvariant rentClaimsStayWithinTheBetaBookAndTheDoorDrift(e);
-    requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e, holder);
+    requireInvariant rentDebtWithinEarnedAtTheCoreIndex(e);
     // Each other live row is at least 0 by rentDebtWithinEarnedAtTheCoreIndex; the hooks keep each sum to its rows.
     require(holder != 0 => MS_RENT_POTENTIAL() >= WAD_SS_CVL() * ghostSsRentPendingOf256[holder]
         + ghostMvOneRentPerShare256 * ghostSsShares256[holder] - WAD_SS_CVL() * ghostSsRentDebtOf256[holder],

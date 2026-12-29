@@ -169,7 +169,7 @@ rule convertToAssetsIsCallerAgnostic(env e, env eOther, uint256 shares) {
     assert(asked == askedByOther, "every caller is quoted the same assets");
 }
 
-// ERC4626-13: a redemption pays its receiver the assets it reports, less at most 10 smallest USDC units.
+// ERC4626-13: a redemption pays its receiver the reported assets, less at most 10 smallest USDC units.
 // "Burns exactly shares from owner and sends assets of underlying tokens to receiver."
 rule redeemPaysTheReceiverTheAssetsLessAtMostTheFriction(env e, uint256 shares, address receiver,
     address controller)
@@ -203,4 +203,35 @@ rule withdrawPaysTheReceiverTheAssetsLessAtMostTheFriction(env e, uint256 assets
 
     assert(ghostERC20Balances128[usdc][receiver] - receivedBefore >= assets - MAX_CLAIM_FRICTION_VU_CVL(),
         "a withdrawal loses at most ten units to venue rounding");
+}
+
+// ERC4626-25: while a request can pay, the redemption limit never passes what the next redemption accepts.
+// "MUST NOT be higher than the actual maximum that would be accepted (it should underestimate if necessary)."
+rule maxRedeemNeverPassesWhatTheClaimAccepts(env e, address controller) {
+    setupVifiUSDCValidState(e);
+
+    uint64 ep;
+    bool found;
+    ep, found = peekHeadExt(e, controller);
+    mathint available = claimableExt(e, ep, controller);
+
+    mathint limit = maxRedeem(e, controller);
+
+    assert(found => limit <= available, "the reported limit fits within what the claim takes");
+}
+
+// ERC4626-22: while a request can pay, the withdrawal limit never passes what the next withdrawal accepts.
+// "MUST NOT be higher than the actual maximum that would be accepted (it should underestimate if necessary)."
+rule maxWithdrawNeverPassesWhatTheClaimAccepts(env e, address controller) {
+    setupVifiUSDCValidState(e);
+
+    uint64 ep;
+    bool found;
+    ep, found = peekHeadExt(e, controller);
+    mathint available = claimableExt(e, ep, controller);
+
+    mathint limit = maxWithdraw(e, controller);
+
+    assert(found => limit * ghostVuEpochSharesRequested256[ep] <= available * ghostVuEpochObligation256[ep],
+        "the reported limit fits within what the claim takes");
 }

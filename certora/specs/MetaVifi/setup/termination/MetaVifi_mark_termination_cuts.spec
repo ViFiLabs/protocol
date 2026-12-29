@@ -22,10 +22,12 @@ methods {
     function _MetaVifi.setFactory(address) external => NONDET DELETE;
     function _MetaVifi.setKeeper(address) external => NONDET DELETE;
 
-    // UNSAFE: listAdapter, stepAdapterCap, delistAdapter, deployIdle, collectManagerFee leave; venues as found, two max
+    // UNSAFE: listAdapter, stepAdapterCap, delistAdapter, forceDelistAdapter, deployIdle, collectManagerFee leave;
+    // venues as found, two max
     function _MetaVifi.listAdapter(address, DataTypes.AdmissionParams) external => NONDET DELETE;
     function _MetaVifi.stepAdapterCap(address, uint256, uint256, uint256) external => NONDET DELETE;
     function _MetaVifi.delistAdapter(address) external => NONDET DELETE;
+    function _MetaVifi.forceDelistAdapter(address) external => NONDET DELETE;
     function _MetaVifi.deployIdle(address, uint256) external => NONDET DELETE;
     function _MetaVifi.collectManagerFee(address, uint256) external => NONDET DELETE;
 

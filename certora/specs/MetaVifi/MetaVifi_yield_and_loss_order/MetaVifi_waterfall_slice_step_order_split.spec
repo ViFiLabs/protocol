@@ -4,6 +4,21 @@ import "../../shared/env.spec";
 import "../../shared/math.spec";
 import "../setup/waterfall/MetaVifi_waterfall_slice_step_order_definitions.spec";
 
+methods {
+    // SAFE: a free allowance per call covers every value the real one takes; the rule reads the split, not the cap
+    function AycLib.gainAllowance(address, uint256, uint256, uint256, uint256) internal returns (uint256)
+        => wfGainAllowanceCVL();
+}
+
+// The gain allowance the step capped its gain with, one free value per call, kept for the rule to read.
+ghost uint256 ghostWfGainAllowance;
+
+function wfGainAllowanceCVL() returns uint256 {
+    uint256 allowance;
+    ghostWfGainAllowance = allowance;
+    return allowance;
+}
+
 // PROVER: the same integer as the floor's mulDivRoundingCVL, bracketed by products instead of / and %
 override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathint denominator, bool roundingUp)
     returns uint256
@@ -37,8 +52,8 @@ function mvStepLiveEscrow() returns mathint {
     return e0 + e1 + e2;
 }
 
-// MV-UT-69: each live currency gets its floored escrow share of a gain step, over distinct currencies.
-rule utMvTheGainStepSplitsInProportionToEscrow(env e, address venue, uint256 live, uint256 aU, uint256 tU,
+// MV-HL-201: each live currency gets its floored escrow share of a gain step, over distinct currencies.
+rule hlMvTheGainStepSplitsInProportionToEscrow(env e, address venue, uint256 live, uint256 aU, uint256 tU,
     uint256 gainBacking, uint256 k)
 {
     bool distinct = MV_STEP_IDS_DISTINCT();
@@ -55,7 +70,8 @@ rule utMvTheGainStepSplitsInProportionToEscrow(env e, address venue, uint256 liv
     y, newAU = _WaterfallMark.markGainStep(e, venue, live, aU, tU, gainBacking);
 
     mathint slack = gainBacking > booked ? gainBacking - booked : 0;
-    mathint gain = rise < slack ? rise : slack;
+    mathint uncapped = rise < slack ? rise : slack;
+    mathint gain = uncapped < ghostWfGainAllowance ? uncapped : ghostWfGainAllowance;
     mathint credited = _WaterfallMark.escrowOf(c) - escrowedBefore;
     assert(distinct && listedLive && liveTotal > 0
         => credited * liveTotal <= gain * escrow && gain * escrow < (credited + 1) * liveTotal,

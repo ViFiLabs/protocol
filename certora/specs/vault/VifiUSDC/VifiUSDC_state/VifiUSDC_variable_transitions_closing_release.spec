@@ -36,7 +36,7 @@ override function mvReleaseFloatCVL(uint256 amount) {
 
 // --- variable_transitions ---
 
-// VU-VT-26: a call closing a priced epoch with a remainder releases exactly that remainder to the core at once.
+// VU-VT-26: a call closing a priced epoch releases exactly its remainder to the core at once.
 rule vtVuAClosingCallReleasesTheEpochsRemainderAtOnce(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -56,7 +56,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
 
 // --- reachability ---
 
-// VU-RC-57: a redemption can close a priced epoch and release a remainder above zero to the core.
+// VU-RC-57: a redemption can close a priced epoch and release a positive remainder to the core.
 rule rcVuAClosingRedeemReleasesARemainderToTheCore(env e, uint256 shares, address receiver, address controller,
     uint64 ep) {
     setupVifiUSDCValidState(e);

@@ -3,10 +3,10 @@
 import "../../shared/env.spec";
 import "../../shared/math.spec";
 import "../../ayc/BaseAYCAdapter/setup/BaseAYCAdapter_cvl.spec";
-import "../setup/venues/MetaVifi_venue_status_definitions.spec";
+import "../setup/venues/MetaVifi_venue_status_read_dispatch.spec";
 
-// MV-UT-103: a silent venue counts in the frozen sum exactly while its positive window is open or unstamped.
-rule utMvASilentVenueCountsInTheFrozenSumExactlyInsideItsWindow(env e) {
+// MV-HL-226: a silent venue counts as frozen exactly while its window is open or unstamped.
+rule hlMvASilentVenueCountsInTheFrozenSumExactlyInsideItsWindow(env e) {
     setupMvVenueStatus(e);
     require(mvVenueStatusListsTheTwoStandIns(), "SCOPE: the registry lists the two stand-ins");
     uint256 valueA;
@@ -19,8 +19,8 @@ rule utMvASilentVenueCountsInTheFrozenSumExactlyInsideItsWindow(env e) {
     mathint sinceA = _AycStatus.silentSinceOf(_AycVenueA);
     mathint windowB = _AycStatus.freezeWindowOf(_AycVenueB);
     mathint sinceB = _AycStatus.silentSinceOf(_AycVenueB);
-    bool countsA = !trustedA && windowA > 0 && (sinceA == 0 || e.block.timestamp < sinceA + windowA);
-    bool countsB = !trustedB && windowB > 0 && (sinceB == 0 || e.block.timestamp < sinceB + windowB);
+    bool countsA = !trustedA && (sinceA == 0 || e.block.timestamp < sinceA + windowA);
+    bool countsB = !trustedB && (sinceB == 0 || e.block.timestamp < sinceB + windowB);
 
     uint256 total;
     address[] unreadable;

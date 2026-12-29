@@ -14,7 +14,7 @@ invariant pendingPrintSignedAfterTheLiveOne(env e)
     ghostOgPendingRate128 != 0 => ghostOgPendingPublishedAt64 > ghostOgAcceptedPublishedAt64
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
 
-// OG-VS-26: a print waiting to go live has its deadline after the moment the live rate went live.
+// OG-VS-26: a waiting print's deadline is later than the moment the live rate went live.
 invariant pendingDeadlineAfterTheLiveClock(env e)
     ghostOgPendingRate128 != 0 => ghostOgPendingDeadline64 > ghostOgAcceptedAt64
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) {

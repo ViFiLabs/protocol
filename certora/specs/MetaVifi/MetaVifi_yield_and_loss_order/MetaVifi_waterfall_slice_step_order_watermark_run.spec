@@ -21,4 +21,5 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
     return result;
 }
 
-use rule utMvTheGainStepRaisesAWatermarkNoHigherThanTheValueRead;
+use rule hlMvTheGainStepRaisesAWatermarkNoHigherThanTheValueRead;
+use rule hlMvTheGainStepLeavesEveryOtherWatermark;

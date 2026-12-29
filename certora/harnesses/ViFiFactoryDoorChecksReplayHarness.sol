@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {MAX_ALPHA_BPS} from "src/interfaces/core/IRent.sol";
 import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -18,20 +19,20 @@ contract ViFiFactoryDoorChecksReplayHarness is ViFiFactory {
 
     // The door's checks byte for byte, from its keeper check to its binding read; nothing is built.
     function replayCreateCurrencyChecks(CurrencyParams calldata p) external returns (bytes32 id) {
-        if (msg.sender != meta.keeper()) revert NotKeeper();
+        if (msg.sender != meta.keeper()) revert Errors.Factory__NotKeeper();
         require(p.rateSource == i_oracleGate, Errors.Factory__OracleGateRequired());
-        if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
-        if (p.ssammFee != 0) revert ssAMMFeeUnsupported(p.ssammFee);
-        if (p.vpammFee != 0) revert vpAMMFeeUnsupported(p.vpammFee);
-        if (p.gamma > i_maxGamma) revert FeeRateOutOfRange(p.gamma);
-        if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
+        if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert Errors.Factory__AmplificationOutOfRange(p.ssammA);
+        if (p.ssammFee != 0) revert Errors.Factory__ssAMMFeeUnsupported(p.ssammFee);
+        if (p.vpammFee != 0) revert Errors.Factory__vpAMMFeeUnsupported(p.vpammFee);
+        if (p.gamma > i_maxGamma) revert Errors.Factory__FeeRateOutOfRange(p.gamma);
+        if (p.alphaBps > MAX_ALPHA_BPS) revert Errors.Factory__AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
         _checkHookPermissions(p.varqHook, VARQ_HOOK_FLAGS);
-        _checkVARQHookCore(p.varqHook);
+        _checkVARQHookMetaVifi(p.varqHook);
         uint256 tau = ssAMMHook(p.ssammHook).commitmentLock();
         // The bounds are this build's constants, never read off the hook: a hook reporting its own
         // bounds could report any bounds.
-        if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert CommitmentLockTooShort(tau);
+        if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert Errors.Factory__CommitmentLockTooShort(tau);
         require(tau <= SSAMM_MAX_COMMITMENT_LOCK, Errors.Factory__CommitmentLockTooLong(tau));
         _checkHookAmplification(p.ssammHook, p.ssammA);
 

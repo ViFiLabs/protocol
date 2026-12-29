@@ -1,9 +1,9 @@
 // The fixed code's exit function, for the math slice's cut specs, which import this file: the size cut as the fixed
-// VARQLib._exit cuts it, to whole dollars one wei under ExitMath.optimalR's root.
+// VARQLib._exit cuts it, to whole raw USDC units one wei under ExitMath.optimalR's root.
 
 import "MetaVifi_math_slice_exit_dust_definitions.spec";
 
-// The fixed exit's size from a root: whole dollars one wei under it, zero from a zero root.
+// The fixed exit's size from a root: whole raw USDC units one wei under it, zero from a zero root.
 function mvSliceCutSizeCVL(mathint root) returns mathint {
     return root > 0 ? ((root - 1) / 10^12) * 10^12 : 0;
 }

@@ -13,7 +13,7 @@ function setupMetaVifiVarqNeighbours(address varqHook, address varq0, address va
     require((varq0 == ft && varq1 == usdc) || (varq0 == usdc && varq1 == ft),
         "TRUSTED: registerCurrency's _checkKeys keys the VARQ pool on the FT and the USDC (AirlockLib._checkKeys)");
     require(varqHook != _MetaVifi.poolManager(),
-        "TRUSTED: ViFiFactory._checkVARQHookCore calls VARQ hook getters the PoolManager lacks");
+        "TRUSTED: ViFiFactory._checkVARQHookMetaVifi calls VARQ hook getters the PoolManager lacks");
     setupVARQHookCVL(varqHook, _MetaVifi, varq0, varq1, varqFee, varqTickSpacing);
     require(!AYC_VENUE_STAND_IN(varqHook),
         "TRUSTED: the factory deploys the VARQ hook, which is not a listed venue");

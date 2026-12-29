@@ -14,7 +14,7 @@ rule rcMvTheMarkCanLowerTheFloat(env e, uint256 aU, uint256 tU) {
     satisfy(newAU < aU, "a mark can write the float down");
 }
 
-// MV-RC-09: a yield mark can return a loss larger than the vault's whole claim as a shortfall.
+// MV-RC-09: a yield mark can return a shortfall.
 rule rcMvTheMarkCanReturnAShortfall(env e, uint256 aU, uint256 tU) {
     uint256 y;
     uint256 newAU;
@@ -24,7 +24,7 @@ rule rcMvTheMarkCanReturnAShortfall(env e, uint256 aU, uint256 tU) {
     satisfy(shortfall > 0, "a mark can return a shortfall");
 }
 
-// MV-RC-10: a yield mark can book a venue's gain to the live currencies.
+// MV-RC-10: a yield mark can book a gain.
 rule rcMvTheMarkCanBookAGain(env e, uint256 aU, uint256 tU) {
     uint256 y;
     uint256 newAU;

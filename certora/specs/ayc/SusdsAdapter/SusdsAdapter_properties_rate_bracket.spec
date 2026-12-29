@@ -1,4 +1,4 @@
-// A deposit raises the sUSDS position's value by at least its USDC less the premium bound. Own file: its own quote and value overrides.
+// A deposit raises the sUSDS value by at least its USDC less the premium bound. Own file: its own overrides.
 
 import "setup/SusdsAdapter_base.spec";
 import "setup/SusdsAdapter_properties_rate_definitions.spec";
@@ -50,11 +50,11 @@ override function grossValueOfTheAdaptersSusds(env e) returns mathint {
     return held == 0 ? 0 : value;
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// SA-UT-11: a deposit raises the sUSDS position's value by at least its USDC less the premium bound.
+// SA-HL-14: a deposit raises the sUSDS value by at least its USDC less the premium bound.
 // NOTE: At free values, with PSM3's quote and the value's floors bracketed by products that bind the same integers.
-rule utAySusdsADepositRaisesTheValueByItsUsdcLessThePremiumBound(env e, uint256 usdcIn) {
+rule hlAySusdsADepositRaisesTheValueByItsUsdcLessThePremiumBound(env e, uint256 usdcIn) {
     setupBaseAYCAdapterValidState(e);
     mathint premium = _SusdsAdapter.getMaxPremiumBps();
     mathint grossBefore = grossValueOfTheAdaptersSusds(e);

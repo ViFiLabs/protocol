@@ -6,17 +6,17 @@ using AycVenueStandIn as _AycVenueA;
 using AycVenueStandInB as _AycVenueB;
 
 methods {
-    // SAFE: a venue refusal is a revert of the stand-in's code, seen by the core's catch and its plain reads
+    // SAFE: a venue refusal is a revert of the stand-in's code: no answer to AycLib.readWord, a revert to a plain call
     // UNSAFE: a venue's reads follow its own state; reads changing on their own within one transaction are out of scene
     function _.valuationInUSDC() external => DISPATCHER(true) UNRESOLVED;
 
-    // SAFE: the venue's refusal is a revert of the stand-in's code, which the core's catch observes (AycLib.readState)
+    // SAFE: a venue refusal is a revert of the stand-in's code, which AycLib.readWord takes as no answer
     function _.priceUpdatedAt() external => DISPATCHER(true) UNRESOLVED;
 
-    // SAFE: a venue refusal is a revert of the stand-in's code, which the core's catch sees (AycLib._withdrawableNow)
+    // SAFE: a venue refusal is a revert of the stand-in's code, which AycLib._withdrawableNow takes as unknown
     function _.withdrawableNow() external => DISPATCHER(true) UNRESOLVED;
 
-    // SAFE: the venue's refusal is a revert of the stand-in's code, which the core's catch observes (AycLib.fund)
+    // SAFE: a venue refusal is a revert of the stand-in's code: a failed pull to AycLib._pull, a revert to a plain call
     // UNSAFE: the venue runs no code that calls back into the core
     function _.withdrawExact(uint256 usdcOut, address to) external => DISPATCHER(true) UNRESOLVED;
 
@@ -24,11 +24,10 @@ methods {
     // UNSAFE: the venue runs no code that calls back into the core
     function _.deposit(uint256 usdcIn) external => DISPATCHER(true) UNRESOLVED;
 
-    // SAFE: a venue refusal reverts the plain call (delistAdapter, deployIdle) and, once it paid out, AycLib.fund; the
-    // principal read of an unreadable venue in delistAdapter is a capped low-level read, and a refusal there keeps the venue listed
+    // SAFE: a venue refusal is a revert of the stand-in's code: a revert to a plain call, no answer to AycLib.readWord
     function _.principal() external => DISPATCHER(true) UNRESOLVED;
 
-    // SAFE: the venue's refusal is a revert of the stand-in's code, which reverts the delisting (AycLib.delistAdapter)
+    // SAFE: a venue refusal is a revert of the stand-in's code: caught at a delisting, a revert to AycLib.redeemRetired
     // UNSAFE: the venue runs no code that calls back into the core
     function _.sweep(address to) external => DISPATCHER(true) UNRESOLVED;
 

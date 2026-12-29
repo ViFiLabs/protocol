@@ -1,23 +1,35 @@
-// WaterfallLib over the two currency keyed mirrors: storage views keyed, pool and venue reads free, mutators no writes.
+// WaterfallLib over the two currency keyed mirrors: storage views keyed, pool and venue reads free, mutators no writes
+// but absorbFriction, whose own body runs.
 
 import "../currency/MetaVifi_currency_multi.spec";
 
 methods {
-    // WaterfallLib, views. UNSAFE: the vpAMM positions, parked books, venues' value and exit values are free per call
+    // WaterfallLib, views.
+    // UNSAFE: the vpAMM positions, parked books, venues' value and exit values are free per call
     function WaterfallLib.impairmentResidual(mapping(bytes32 => DataTypes.Currency) storage, bytes32[] storage,
         uint256 aU, uint256 tU, address usdc, DataTypes.AycRegistry storage, mapping(address => uint256) storage)
         external returns (uint256, uint256) => libImpairmentResidualKeyedCVL(aU, tU, usdc);
+    // The same figures where drawFloat and collectManagerFee read them inside the library
+    function WaterfallLib._impairmentResidual(mapping(bytes32 => DataTypes.Currency) storage, bytes32[] storage,
+        uint256 aU, uint256 tU, address usdc, DataTypes.AycRegistry storage, mapping(address => uint256) storage)
+        internal returns (uint256, uint256) => libImpairmentResidualKeyedCVL(aU, tU, usdc);
     function WaterfallLib.navWad(mapping(bytes32 => DataTypes.Currency) storage, bytes32[] storage, uint256 aU,
         address, bool atExitValue) external returns (uint256) => libNavWadKeyedCVL(aU, atExitValue);
     function WaterfallLib.navLP(mapping(bytes32 => DataTypes.Currency) storage, address, bytes32) external
         returns (uint256) => NONDET;
+    // SAFE: a view of the books and the backing it is passed; the mirror takes the same sums as the code
+    function WaterfallLib.residualAgainst(mapping(bytes32 => DataTypes.Currency) storage, bytes32[] storage,
+        uint256 aU, uint256 tU, uint256 backing) external returns (uint256, uint256)
+        => libResidualAgainstKeyedCVL(aU, tU, backing);
 
-    // WaterfallLib, mutating. UNSAFE: the mark and the loss absorption write nothing and return free amounts
+    // WaterfallLib, mutating.
+    // UNSAFE: the mark and the loss absorption write nothing and return free amounts
     function WaterfallLib.markYield(mapping(bytes32 => DataTypes.Currency) storage, bytes32[] storage,
         mapping(address => uint256) storage, uint256, uint256, address, DataTypes.AycRegistry storage) external
-        returns (uint256, uint256, uint256) => NONDET;
+        returns (uint256, uint256, uint256, uint256) => NONDET;
     function WaterfallLib.absorbStage(mapping(bytes32 => DataTypes.Currency) storage, bytes32[] storage, uint256,
         MetaVifi.VaultStage) external returns (uint256) => NONDET;
+    // absorbFriction has no entry: its own body runs and cuts the live hubs, fee books and purses through the hooks
 }
 
 // The venues' value as the residual reads it: free per call.
@@ -71,6 +83,35 @@ function libImpairmentResidualKeyedCVL(uint256 aU, uint256 tU, address usdc) ret
     mathint booked = aU + tU + escrowFirst + escrowSecond;
     mathint claim = aU + claimFirst + claimSecond;
     require(backing <= max_uint256 && booked <= max_uint256 && claim <= max_uint256,
+        "ASSERT: the library's checked additions revert on an overflow");
+    mathint residual = booked > backing ? booked - backing : 0;
+    return (require_uint256(residual), require_uint256(claim));
+}
+
+// WaterfallLib.residualAgainst over the registered currencies, each from its row: the booked claims against the
+// backing the caller passes; vault claim: float plus each live currency's hub, vault fee book, headroom.
+function libResidualAgainstKeyedCVL(uint256 aU, uint256 tU, uint256 backing) returns (uint256, uint256) {
+    bytes32 first = ghostMvCurrencyIdsElements[0];
+    bytes32 second = ghostMvCurrencyIdsElements[1];
+    mathint escrowFirst = 0;
+    mathint claimFirst = 0;
+    if (ghostMvCurrencyIdsLength > 0) {
+        escrowFirst = libEscrowKeyedCVL(first);
+        if (!ghostMvCurrencyTerminated[first]) {
+            claimFirst = libClaimKeyedCVL(first);
+        }
+    }
+    mathint escrowSecond = 0;
+    mathint claimSecond = 0;
+    if (ghostMvCurrencyIdsLength > 1) {
+        escrowSecond = libEscrowKeyedCVL(second);
+        if (!ghostMvCurrencyTerminated[second]) {
+            claimSecond = libClaimKeyedCVL(second);
+        }
+    }
+    mathint booked = aU + tU + escrowFirst + escrowSecond;
+    mathint claim = aU + claimFirst + claimSecond;
+    require(booked <= max_uint256 && claim <= max_uint256,
         "ASSERT: the library's checked additions revert on an overflow");
     mathint residual = booked > backing ? booked - backing : 0;
     return (require_uint256(residual), require_uint256(claim));

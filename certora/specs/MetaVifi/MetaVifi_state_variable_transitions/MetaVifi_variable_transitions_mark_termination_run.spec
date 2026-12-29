@@ -12,12 +12,12 @@ override function pmCoreRemovalBeforeCVL(address caller, address currency0, addr
 }
 
 // UNSAFE: conf cuts addLiquidity from every property
-use rule vtMvTerminatedEscrowFallsOnlyByAFiatClaim;
+use rule vtMvTerminatedEscrowNeverRises;
 use rule vtMvTerminatedRentBookNeverRises;
 use rule vtMvTerminatedCurrencyIssuesNoTokens;
+use rule vtMvTerminatedRedemptionSupplyAndPositionHold;
 use rule vtMvReservationMovesOnlyThroughItsVaultCalls;
-use rule vtMvRentBookFallsOnlyByARentClaim;
 use rule vtMvManagerPurseMovesOnlyThroughItsFees;
-use rule vtMvLiveFeeBookFallsOnlyByTheMarkOrTermination;
 use rule vtMvRegisteredCurrencyKeepsItsTerms;
+use rule vtMvRegisteredCurrencyThetaFloorMovesOnlyThroughSetThetaMin;
 use rule vtMvTerminatedEscrowFallsAtMostByTheBurnedValue;

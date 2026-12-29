@@ -22,6 +22,15 @@ definition MS_SWAP_DOOR(method f) returns bool =
     f.selector == sig:expansion(bytes32, int256, address, bytes).selector
     || f.selector == sig:contraction(bytes32, int256, address, bytes).selector;
 
+// The conditions a Guarantor exit request through the core goes through on (MS-RV-02a), each with its own revert
+// rule, and the pause that is the claim's case.
+definition msPauseHolds(env e, bytes32 id) returns bool = e.block.timestamp < ghostMvPausedUntil256
+    || (id == ghostMvCurrencyIdOne && e.block.timestamp < ghostMvOnePausedUntilOf256);
+definition msCalledByTheKeeper(env e) returns bool = e.msg.sender == ghostMvKeeper;
+definition msNoEtherSent(env e) returns bool = e.msg.value == 0;
+definition msSharesWithinTheOwnersRow(address owner, uint256 shares) returns bool =
+    shares > 0 && to_mathint(shares) <= ghostSsShares256[owner];
+
 // The rent a holder can claim, in WAD dollars: what it has banked plus what its active shares earned since its debt
 // was last re based, read through the hook's own code at the index the hook reads from the core.
 function msClaimableRentWad(address h) returns mathint {

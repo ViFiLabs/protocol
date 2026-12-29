@@ -17,8 +17,8 @@ methods {
     function _AirlockDepthCapacity.isTerminated(bytes32) external returns (bool) envfree;
 }
 
-// MV-UT-80: a terminated currency's liquid capacity is zero.
-rule utMvALiquidCapacityIsZeroOnceTerminated(bytes32 id) {
+// MV-HL-210: a terminated currency's liquid capacity is zero.
+rule hlMvALiquidCapacityIsZeroOnceTerminated(bytes32 id) {
     bool terminated = _AirlockDepthCapacity.isTerminated(id);
 
     uint256 capacity = _AirlockDepthCapacity.liquidCapacity(id);

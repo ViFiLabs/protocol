@@ -1,4 +1,4 @@
-// What the core can still do: an expansion under the oracle rate, a claim or a conversion in a pause. Own file: by topic only.
+// Mints under the oracle rate, claims and conversions in a pause, conversions by any caller. Own file: by topic only.
 
 import "../MetaVifi_state/MetaVifi_valid_state.spec";
 import "../setup/core/MetaVifi_solo.spec";
@@ -24,19 +24,7 @@ rule rcMvExpansionBelowOracleRateRaisingHeadroomIsReachable(env e, bytes32 id, i
     satisfy(belowOracleRate && headroomAfter > headroomBefore, "a mint below oR can grow the headroom");
 }
 
-// MV-RC-21: a terminated currency's fiat claim can still pay out during a protocol or currency pause.
-rule rcMvClaimFiatPaysWhilePaused(env e, bytes32 id, uint256 fiatAmount) {
-    setupMetaVifiValidState(e);
-    require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");
-    bool paused = to_mathint(e.block.timestamp) < ghostMvPausedUntil256
-        || to_mathint(e.block.timestamp) < ghostMvOnePausedUntilOf256;
-
-    uint256 usdcOut = _MetaVifi.claimFiat(e, id, fiatAmount);
-
-    satisfy(paused && usdcOut > 0, "a fiat claim can pay its holder while the protocol or its currency is paused");
-}
-
-// MV-RC-32: converting excess headroom can still lower it during a pause of the protocol or of the currency.
+// MV-RC-32: excess headroom can still be converted during a pause of the protocol or the currency.
 rule rcMvConvertExcessHeadroomRunsWhilePaused(env e, bytes32 id) {
     setupMetaVifiValidState(e);
     require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");
@@ -51,4 +39,22 @@ rule rcMvConvertExcessHeadroomRunsWhilePaused(env e, bytes32 id) {
         - ghostERC20TotalSupply256[ghostMvOneCurrencyRt] / USDC_TO_WAD_MV_CVL();
     satisfy(paused && headroomAfter < headroomBefore,
         "an excess-headroom conversion can lower the headroom while the protocol or its currency is paused");
+}
+
+// MV-RC-49: a caller with no role can convert a currency's excess over a nonzero cap.
+rule rcMvAnyCallerCanConvertExcessOverANonzeroCap(env e, bytes32 id) {
+    setupMetaVifiValidState(e);
+    require(id == ghostMvCurrencyIdOne, "SCOPE: the currency the one-currency books mirror");
+    require(ghostERC20TotalSupply256[ghostMvOneCurrencyRt] >= 10^12,
+        "SCOPE: a redemption supply of one USDC unit or more");
+    bool noRole = e.msg.sender != ghostMvVault && e.msg.sender != ghostMvFactory && e.msg.sender != ghostMvKeeper
+        && !VIFI_GOVERNANCE_ALLOWS(e.msg.sender, _MetaVifi, to_bytes4(sig:convertExcessHeadroom(bytes32).selector));
+    mathint headroomBefore = ghostMvOneCurrencySU256
+        - ghostERC20TotalSupply256[ghostMvOneCurrencyRt] / USDC_TO_WAD_MV_CVL();
+
+    _MetaVifi.convertExcessHeadroom(e, id);
+
+    mathint headroomAfter = ghostMvOneCurrencySU256
+        - ghostERC20TotalSupply256[ghostMvOneCurrencyRt] / USDC_TO_WAD_MV_CVL();
+    satisfy(noRole && headroomAfter < headroomBefore, "a no-role caller converts the escrow above a nonzero cap");
 }

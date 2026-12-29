@@ -5,11 +5,11 @@ import "../../shared/tokens/erc20.spec";
 import "../../oracle/OracleGate/setup/OracleGate_cvl.spec";
 import "../setup/otc/MetaVifi_otc_slice_definitions.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-164: an exact-out reverse fill takes in at most the fiat its hub can pay for at the fill rate.
+// MV-HL-270: an exact-out reverse fill takes no more fiat than its hub can pay for.
 // NOTE: The fill rate is the reverse fill's clearing price, read after the fill, whose observer sets the block's.
-rule utMvAnExactOutReverseFillTakesNoMoreFiatThanItsHubCanPayFor(env e, bytes32 ccy, uint256 target) {
+rule hlMvAnExactOutReverseFillTakesNoMoreFiatThanItsHubCanPayFor(env e, bytes32 ccy, uint256 target) {
     mathint hubBefore = _OtcSlice.hUOf(ccy);
 
     uint256 filled;
@@ -20,9 +20,9 @@ rule utMvAnExactOutReverseFillTakesNoMoreFiatThanItsHubCanPayFor(env e, bytes32 
     assert(filled * 1000000 <= hubBefore * p, "the fiat taken in stays within what the hub's dollars buy");
 }
 
-// MV-UT-166: an exact-out reverse fill pays at most the gross dollars its fiat buys at the fill rate.
+// MV-HL-271: an exact-out reverse fill pays at most the gross dollars its fiat buys.
 // NOTE: The fill rate is the reverse fill's clearing price, read after the fill, whose observer sets the block's.
-rule utMvAnExactOutReverseFillPaysAtMostWhatItsFiatBuys(env e, bytes32 ccy, uint256 target) {
+rule hlMvAnExactOutReverseFillPaysAtMostWhatItsFiatBuys(env e, bytes32 ccy, uint256 target) {
     mathint feeBooksBefore = _OtcSlice.qUOf(ccy) + _OtcSlice.bUOf(ccy);
 
     uint256 filled;
@@ -34,8 +34,9 @@ rule utMvAnExactOutReverseFillPaysAtMostWhatItsFiatBuys(env e, bytes32 ccy, uint
     assert(gross * p <= filled * 1000000, "the payout plus its fee never tops the fiat taken at the fill rate");
 }
 
-// MV-UT-167: a forward fill gives the vault's fee book its share of the fee and the Guarantors' book the rest.
-rule utMvAForwardFillSplitsItsFeeBetweenTheVaultAndTheGuarantors(env e, method f, bytes32 ccy, uint256 amount)
+// MV-HL-272: a forward fill pays the vault its fee share and the Guarantors the rest.
+// NOTE: The example found at each forward fill fills zero: it shows that the call returns, not a fill above zero.
+rule hlMvAForwardFillSplitsItsFeeBetweenTheVaultAndTheGuarantors(env e, method f, bytes32 ccy, uint256 amount)
 filtered {
     f -> f.selector == sig:tryForward(bytes32, uint256).selector
         || f.selector == sig:tryForwardExactOut(bytes32, uint256).selector

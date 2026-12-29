@@ -20,7 +20,7 @@ use invariant boundCoreHasARecordedInitializer;
 
 // --- valid_state ---
 
-// SS-VS-17: an unbound stable pool hook holds no shares, no pending shares, no rent debt and no pending rent.
+// SS-VS-17: an unbound stable pool holds no shares, pending shares, rent debt or pending rent.
 invariant unboundHookHoldsNoSharesNoPendingSharesNoRentDebtAndNoPendingRent(env e)
     ghostSsCore == 0 => (ghostSsTotalShares256 == 0 && ghostSsTotalPending256 == 0
         && (forall address o. ghostSsShares256[o] == 0 && ghostSsPendingShares256[o] == 0
@@ -29,7 +29,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } { preserved with (env eFunc) { SETUP_
 
 // --- variable_transitions ---
 
-// SS-VT-06: once the stable pool is open, no call moves the scale frozen for its first currency.
+// SS-VT-06: once the stable pool is open, its first currency's frozen scale never moves.
 rule vtSsFirstScaleIsWrittenOnlyWhileThePoolIsUnset(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
@@ -42,7 +42,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     assert(opened => ghostSsWadScaleZero64 == scaleBefore, "currency0's decimal scale never changes after opening");
 }
 
-// SS-VT-07: once the stable pool is open, no call moves the scale frozen for its second currency.
+// SS-VT-07: once the stable pool is open, its second currency's frozen scale never moves.
 rule vtSsSecondScaleIsWrittenOnlyWhileThePoolIsUnset(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
@@ -68,7 +68,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     assert(opened => ghostSsInitializer == initializerBefore, "the opener of the pool is recorded once for good");
 }
 
-// SS-VT-09: once bound to the protocol, the stable pool's hook never changes the protocol it is bound to.
+// SS-VT-09: once bound, the stable pool never changes the protocol it is bound to.
 rule vtSsCoreIsWrittenOnlyWhileUnbound(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
@@ -80,7 +80,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     assert(coreBefore != 0 => ghostSsCore == coreBefore, "a bound hook keeps its core for good");
 }
 
-// SS-VT-10: once bound to the protocol, the stable pool's hook never changes the currency id it was bound to.
+// SS-VT-10: once bound, the stable pool never changes the currency id it was bound to.
 rule vtSsCurrencyIdIsWrittenOnlyWhileUnbound(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
@@ -93,10 +93,10 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     assert(bound => ghostSsCurrencyId == idBefore, "a bound hook serves one currency id for good");
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// SS-UT-09: the stable pool's hook answers a pool opening it admits with the reply the PoolManager accepts.
-rule utSsAdmittedInitializationGetsTheAnswerThePoolManagerAccepts(env e, address sender,
+// SS-HL-58: the stable pool answers an admitted opening with the reply the PoolManager accepts.
+rule hlSsAdmittedInitializationGetsTheAnswerThePoolManagerAccepts(env e, address sender,
     PoolIdLibrary.PoolKey key, uint160 sqrtPriceX96)
 {
     setupssAMMHook(e);
@@ -107,8 +107,8 @@ rule utSsAdmittedInitializationGetsTheAnswerThePoolManagerAccepts(env e, address
         "an opening the hook admits gets the answer the PoolManager expects");
 }
 
-// SS-UT-16: binding the stable pool's hook records exactly the currency id the binding names.
-rule utSsBindRecordsTheCurrencyIdItNames(env e, address core, bytes32 id) {
+// SS-HL-65: binding the stable pool's hook records exactly the currency id the binding names.
+rule hlSsBindRecordsTheCurrencyIdItNames(env e, address core, bytes32 id) {
     setupssAMMHook(e);
 
     _ssAMMHook.bindCurrency(e, core, id);
@@ -116,8 +116,8 @@ rule utSsBindRecordsTheCurrencyIdItNames(env e, address core, bytes32 id) {
     assert(ghostSsCurrencyId == id, "a bind keeps the currency id it was given");
 }
 
-// SS-UT-17: the stable pool's scale view reports the frozen scale of its first currency, then of its second.
-rule utSsWadScalesReportsTheFrozenScalesInOrder(env e) {
+// SS-HL-66: the scale view reports the first currency's frozen scale, then the second's.
+rule hlSsWadScalesReportsTheFrozenScalesInOrder(env e) {
     setupssAMMHook(e);
 
     uint256 scaleZero;
@@ -128,11 +128,11 @@ rule utSsWadScalesReportsTheFrozenScalesInOrder(env e) {
         "the hook reports its two scales in currency order");
 }
 
-// SS-UT-18: until the stable pool's hook is bound, a valueless read of its claimable rent returns zero.
-rule utSsUnboundHookShowsNoClaimableRent(env e, address holder) {
+// SS-HL-67: until the stable pool is bound, a valueless read of claimable rent returns zero.
+rule hlSsUnboundHookShowsNoClaimableRent(env e, address holder) {
     setupssAMMHook(e);
     require(ghostSsCore == 0, "SCOPE: a hook not yet bound to a core");
-    require(e.msg.value == 0, "SCOPE: a valueless call to a non-payable view");
+    require ssNoEtherSent(e);
 
     uint256 shown = _ssAMMHook.claimableRent@withrevert(e, holder);
     bool reverted = lastReverted;
@@ -142,7 +142,7 @@ rule utSsUnboundHookShowsNoClaimableRent(env e, address holder) {
 
 // --- reachability ---
 
-// SS-RC-10: the PoolManager can open the stable pool on two tokens, the hook recording the key and opener.
+// SS-RC-10: the PoolManager can open the stable pool on two tokens, recording its key and opener.
 rule rcSsThePoolManagerCanOpenThePool(env e, address sender, PoolIdLibrary.PoolKey key, uint160 sqrtPriceX96) {
     setupssAMMHook(e);
     requireSsPoolManagerOpensAPool(sender, key.currency0, key.currency1, key.hooks);
@@ -161,27 +161,28 @@ rule rcSsThePoolManagerCanOpenThePool(env e, address sender, PoolIdLibrary.PoolK
 
 // --- reverts ---
 
-// SS-RV-24: binding the stable pool's hook with no value fails exactly when bound or not called by its opener.
+// SS-RV-24: a valueless bind fails exactly if already bound, not the opener's, or to address zero.
 rule rvSsBindCurrencyRefusesIffAlreadyBoundOrNotTheInitializer(env e, address core, bytes32 id) {
     setupssAMMHook(e);
-    require(e.msg.value == 0, "SCOPE: the zero value call; bindCurrency is not payable");
+    require(ssNoEtherSent(e), "SCOPE: the zero value call; bindCurrency is not payable, as SS-RV-24a asserts");
 
     bool alreadyBound = ghostSsCore != 0;
     bool callerNotInitializer = e.msg.sender != ghostSsInitializer;
+    bool noCore = core == 0;
 
     _ssAMMHook.bindCurrency@withrevert(e, core, id);
     bool reverted = lastReverted;
 
-    assert(reverted <=> (alreadyBound || callerNotInitializer),
-        "only the pool's opener binds, and only an unbound hook");
+    assert(reverted <=> (alreadyBound || callerNotInitializer || noCore),
+        "only the pool's opener binds, only an unbound hook, and only to a nonzero core");
 }
 
-// SS-RV-29: the stable pool's hook admits the PoolManager's valueless first opening on tokens up to 18 decimals.
+// SS-RV-29: the stable pool admits the factory's valueless first opening on tokens up to 18 decimals.
 rule rvSsBeforeInitializeAdmitsTheFirstOpeningFromThePoolManager(env e, address sender,
     PoolIdLibrary.PoolKey key, uint160 sqrtPriceX96)
 {
     setupssAMMHook(e);
-    require(e.msg.value == 0, "SCOPE: the zero value call; callbacks are not payable");
+    require ssNoEtherSent(e);
     address poolManager = _ssAMMHook.poolManager();
     require(SS_IS_A_TOKEN_LEG(key.currency0, poolManager) && SS_IS_A_TOKEN_LEG(key.currency1, poolManager),
         "UNSAFE: two token legs; a non token leg refuses in decimals()");
@@ -192,6 +193,7 @@ rule rvSsBeforeInitializeAdmitsTheFirstOpeningFromThePoolManager(env e, address 
     bool alreadyOpen = ghostSsPoolKeyHooks != 0;
     require(!callerNotPoolManager, "SCOPE: the PoolManager forwards the opening");
     require(!alreadyOpen, "SCOPE: no pool is open yet");
+    require(sender == ghostMvCvlFactory, "SCOPE: the factory bound to the hook's core opens the pool");
 
     _ssAMMHook.beforeInitialize@withrevert(e, sender, key, sqrtPriceX96);
     bool reverted = lastReverted;
@@ -249,7 +251,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
 
 // --- reverts, continued ---
 
-// SS-RV-34: the stable pool's hook refuses a pool opening on a token of more than 18 decimals.
+// SS-RV-34: the stable pool refuses an opening on a token of more than 18 decimals.
 // NOTE: The token setup is left out, as its 18-decimal cap hides this refusal.
 rule rvSsBeforeInitializeRefusesALegAboveEighteenDecimals(env e, address sender, PoolIdLibrary.PoolKey key,
     uint160 sqrtPriceX96)

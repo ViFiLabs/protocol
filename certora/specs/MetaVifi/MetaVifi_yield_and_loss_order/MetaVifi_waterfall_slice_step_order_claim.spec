@@ -2,11 +2,11 @@
 
 import "MetaVifi_waterfall_slice_step_order.spec";
 
-// MV-UT-06a: when one venue's loss step returns a shortfall, the float and every live hub and fee share are zero.
-rule utMvTheLossStepReturnsAShortfallOnlyPastTheVaultClaim(env e, address venue, uint256 live, uint256 aU, uint256 tU,
+// MV-HL-153a: one venue's loss step returns a shortfall only past float, live hubs and fee shares.
+rule hlMvTheLossStepReturnsAShortfallOnlyPastTheVaultClaim(env e, address venue, uint256 live, uint256 aU, uint256 tU,
     uint256 backing, uint256 i)
 {
-    require(MV_MARKED_VENUE(venue), "UNSAFE: loop_iter 3: markYield marks only the first three venues");
+    require(MV_MARKED_VENUE(venue), "UNSAFE: only one of the first three venues on the list is checked");
     require(i < _WaterfallMark.currencyCount(), "SAFE: binds i to a registered currency");
     bytes32 other = _WaterfallMark.currencyAt(i);
     bool otherTerminated = _WaterfallMark.isTerminated(other);
@@ -21,11 +21,11 @@ rule utMvTheLossStepReturnsAShortfallOnlyPastTheVaultClaim(env e, address venue,
         "a loss step returns a shortfall only once every live hub and fee share is spent");
 }
 
-// MV-UT-07a: one venue's loss step never moves a terminated currency's hub, vault fee share or escrow.
-rule utMvTheLossStepLeavesATerminatedCurrencysBooksAlone(env e, address venue, uint256 live, uint256 aU, uint256 tU,
+// MV-HL-154a: one venue's loss step never moves a terminated currency's hub, vault fee share or escrow.
+rule hlMvTheLossStepLeavesATerminatedCurrencysBooksAlone(env e, address venue, uint256 live, uint256 aU, uint256 tU,
     uint256 backing, bytes32 id)
 {
-    require(MV_MARKED_VENUE(venue), "UNSAFE: loop_iter 3: markYield marks only the first three venues");
+    require(MV_MARKED_VENUE(venue), "UNSAFE: only one of the first three venues on the list is checked");
     bool terminated = _WaterfallMark.isTerminated(id);
     uint256 hubBefore = _WaterfallMark.hubOf(id);
     uint256 feeBefore = _WaterfallMark.vaultFeeOf(id);
@@ -38,11 +38,11 @@ rule utMvTheLossStepLeavesATerminatedCurrencysBooksAlone(env e, address venue, u
         "a loss step leaves a terminated currency's books as they were");
 }
 
-// MV-UT-07b: one venue's gain step never moves a terminated currency's escrow.
-rule utMvTheGainStepLeavesATerminatedCurrencysBooksAlone(env e, address venue, uint256 live, uint256 aU, uint256 tU,
+// MV-HL-154b: one venue's gain step never moves a terminated currency's escrow.
+rule hlMvTheGainStepLeavesATerminatedCurrencysBooksAlone(env e, address venue, uint256 live, uint256 aU, uint256 tU,
     uint256 gainBacking, bytes32 id)
 {
-    require(MV_MARKED_VENUE(venue), "UNSAFE: loop_iter 3: markYield marks only the first three venues");
+    require(MV_MARKED_VENUE(venue), "UNSAFE: only one of the first three venues on the list is checked");
     bool terminated = _WaterfallMark.isTerminated(id);
     uint256 escrowBefore = _WaterfallMark.escrowOf(id);
 

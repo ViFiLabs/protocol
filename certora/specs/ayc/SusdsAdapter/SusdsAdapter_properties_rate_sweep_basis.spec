@@ -25,7 +25,7 @@ rule rvAySusdsASweepOfAVenueWithABasisIsRefused(env e, address to) {
 
 // --- reachability ---
 
-// SA-RC-11: the core's sweep of the sUSDS venue can be refused while the venue carries a basis.
+// SA-RC-11: the core's sweep can be refused while the sUSDS venue carries a basis.
 rule rcAySusdsTheCoresSweepOfAVenueWithABasisCanBeRefused(env e) {
     setupBaseAYCAdapterValidState(e);
     address core = _SusdsAdapter.metaVifi();

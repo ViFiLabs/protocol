@@ -4,7 +4,11 @@ import "MetaVifi_currency_pair_valid_state.spec";
 import "../setup/currency/MetaVifi_currency_pair_solo.spec";
 import "../setup/currency/MetaVifi_currency_pair_narrow_zeroing.spec";
 import "../setup/core/MetaVifi_cw3_multi.spec";
+// TRUSTED: conf cuts setFactory, setKeeper, setVault from every property
 import "../setup/core/MetaVifi_baseline_cuts.spec";
+
+// UNSAFE: conf cuts addLiquidity, claimFiat, claimRent, drawFloat, collectManagerFee, delistAdapter from the USDC cover
+// UNSAFE: conf cuts contraction from the USDC cover
 
 // Every preserved block's start state keeps the lane's currency zeroing for the fiat token row only.
 override function setupMetaVifiCurrencyMode() {

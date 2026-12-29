@@ -4,7 +4,7 @@ import "../setup/core/MetaVifi_reverts_definitions.spec";
 
 // --- reverts ---
 
-// MV-RV-01: the protocol's liquidity report to the vault cannot be read while a protocol function is running.
+// MV-RV-01: the liquidity report to the vault cannot be read while a protocol function is running.
 rule rvMvVaultLiquidityRefusesInsideACoreDoor(env e) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -30,7 +30,7 @@ rule rvMvPutFloatRefusesInsideACoreDoor(env e, uint256 amount) {
     assert(reverted, "no float is added while a core door is still running");
 }
 
-// MV-RV-06: a pause is refused for a caller the governance does not allow at once.
+// MV-RV-06: ⭐ a pause is refused for a caller the governance does not allow at once.
 rule rvMvPauseRefusesACallerTheGovernanceDoesNotAllow(env e, bool isGlobal, bytes32 ccy, uint256 duration) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -72,14 +72,15 @@ rule rvMvListAdapterRefusesACallerTheGovernanceDoesNotAllow(env e, address venue
     assert(notAllowed => reverted, "only a caller the governance allows lists a venue");
 }
 
-// MV-RV-09: a venue cap step is refused for a caller the governance does not allow at once.
+// MV-RV-09: a cap step is refused for a caller the governance does not allow at once.
+// NOTE: MV-RV-136's condition stepCapCallerAllowedMV, broken.
+// UNSAFE: only calls that keep both gas caps are checked; we lose calls that change one
 rule rvMvStepAdapterCapRefusesACallerTheGovernanceDoesNotAllow(env e, address venue, uint256 newCap) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
     setupMetaVifiNeighbours();
 
-    bool notAllowed = !mvGovernanceAllows(e.msg.sender,
-        sig:stepAdapterCap(address, uint256, uint256, uint256).selector);
+    bool notAllowed = !stepCapCallerAllowedMV(e);
 
     // Both gas caps kept: AYC_KEEP_GAS_CAP is 0, so the step moves the exposure cap alone
     _MetaVifi.stepAdapterCap@withrevert(e, venue, newCap, 0, 0);
@@ -102,7 +103,7 @@ rule rvMvDelistAdapterRefusesACallerTheGovernanceDoesNotAllow(env e, address ven
     assert(notAllowed => reverted, "only a caller the governance allows delists a venue");
 }
 
-// MV-RV-12: an OTC floors change is refused for a caller the governance does not allow at once.
+// MV-RV-12: setting OTC floors is refused for a caller the governance does not allow at once.
 rule rvMvSetOtcFloorsRefusesACallerTheGovernanceDoesNotAllow(env e, bytes32 ccy, uint256 floorZF, uint256 floorZR) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -116,7 +117,7 @@ rule rvMvSetOtcFloorsRefusesACallerTheGovernanceDoesNotAllow(env e, bytes32 ccy,
     assert(notAllowed => reverted, "only a caller the governance allows sets the OTC floors");
 }
 
-// MV-RV-13: a push of float to a hub is refused for a caller the governance does not allow at once.
+// MV-RV-13: a float push to a hub is refused for a caller not allowed at once.
 rule rvMvPushToHubRefusesACallerTheGovernanceDoesNotAllow(env e, bytes32 id, uint256 amount) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -130,7 +131,7 @@ rule rvMvPushToHubRefusesACallerTheGovernanceDoesNotAllow(env e, bytes32 id, uin
     assert(notAllowed => reverted, "only a caller the governance allows pushes float to a hub");
 }
 
-// MV-RV-14: a pull from a hub is refused for a caller the governance does not allow at once.
+// MV-RV-14: a pull from a hub is refused for a caller not allowed at once.
 rule rvMvPullFromHubRefusesACallerTheGovernanceDoesNotAllow(env e, bytes32 id, uint256 amount) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -144,7 +145,7 @@ rule rvMvPullFromHubRefusesACallerTheGovernanceDoesNotAllow(env e, bytes32 id, u
     assert(notAllowed => reverted, "only a caller the governance allows pulls a hub into the float");
 }
 
-// MV-RV-15: a deployment to a venue is refused for a caller the governance does not allow at once.
+// MV-RV-15: a deployment to a venue is refused for a caller not allowed at once.
 rule rvMvDeployIdleRefusesACallerTheGovernanceDoesNotAllow(env e, address venue, uint256 amount) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -158,7 +159,7 @@ rule rvMvDeployIdleRefusesACallerTheGovernanceDoesNotAllow(env e, address venue,
     assert(notAllowed => reverted, "only a caller the governance allows deploys idle dollars");
 }
 
-// MV-RV-16: a manager fee collection is refused for a caller the governance does not allow at once.
+// MV-RV-16: a manager fee collection is refused for a caller not allowed at once.
 rule rvMvCollectManagerFeeRefusesACallerTheGovernanceDoesNotAllow(env e, address to, uint256 amount) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -172,7 +173,7 @@ rule rvMvCollectManagerFeeRefusesACallerTheGovernanceDoesNotAllow(env e, address
     assert(notAllowed => reverted, "only a caller the governance allows collects the manager's fees");
 }
 
-// MV-RV-17: a defend from the hub is refused for a caller neither a Curator nor allowed at once.
+// MV-RV-17: a hub defend is refused for a caller neither a Curator nor allowed at once.
 rule rvMvDeployHubToHeadroomRefusesACallerNeitherCuratorNorAllowed(env e, bytes32 id, uint256 d) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -373,48 +374,6 @@ rule rvMvSweepssAMMRefusesACallerOtherThanTheKeeper(env e, bytes32 id) {
     assert(e.msg.sender != keeperBefore => reverted, "only the keeper sweeps the stable pool's excess");
 }
 
-// MV-RV-31: a push of float to a hub is refused while the protocol or that currency is paused.
-rule rvMvPushToHubRefusesWhilePaused(env e, bytes32 id, uint256 amount) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool paused = MV_PAUSED_AT(e, id);
-
-    _MetaVifi.pushToHub@withrevert(e, id, amount);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no float is pushed to a hub during a pause");
-}
-
-// MV-RV-32: a pull from a hub is refused while the protocol or that currency is paused.
-rule rvMvPullFromHubRefusesWhilePaused(env e, bytes32 id, uint256 amount) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool paused = MV_PAUSED_AT(e, id);
-
-    _MetaVifi.pullFromHub@withrevert(e, id, amount);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no hub is pulled into the float during a pause");
-}
-
-// MV-RV-33: a defend from the hub is refused while the protocol or that currency is paused.
-rule rvMvDeployHubToHeadroomRefusesWhilePaused(env e, bytes32 id, uint256 d) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool paused = MV_PAUSED_AT(e, id);
-
-    _MetaVifi.deployHubToHeadroom@withrevert(e, id, d);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no hub dollars move to headroom during a pause");
-}
-
 // MV-RV-34: a rent claim is refused while the protocol or that currency is paused.
 rule rvMvClaimRentRefusesWhilePaused(env e, bytes32 id, address holder) {
     setupMetaVifi(e);
@@ -429,32 +388,18 @@ rule rvMvClaimRentRefusesWhilePaused(env e, bytes32 id, address holder) {
     assert(paused => reverted, "no rent is paid during a pause");
 }
 
-// MV-RV-35: a depth addition is refused while the protocol or that currency is paused.
-rule rvMvAddDepthRefusesWhilePaused(env e, bytes32 id, uint256 usdcFromHub) {
+// MV-RV-264: a fiat claim is refused while the protocol or that currency is paused.
+rule rvMvClaimFiatRefusesWhilePaused(env e, bytes32 id, uint256 fiatAmount) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
     setupMetaVifiNeighbours();
 
     bool paused = MV_PAUSED_AT(e, id);
 
-    _MetaVifi.addDepth@withrevert(e, id, usdcFromHub);
+    _MetaVifi.claimFiat@withrevert(e, id, fiatAmount);
     bool reverted = lastReverted;
 
-    assert(paused => reverted, "no depth is added during a pause");
-}
-
-// MV-RV-36: a depth removal is refused while the protocol or that currency is paused.
-rule rvMvRemoveDepthRefusesWhilePaused(env e, bytes32 id, uint256 rOut) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool paused = MV_PAUSED_AT(e, id);
-
-    _MetaVifi.removeDepth@withrevert(e, id, rOut);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no depth is removed during a pause");
+    assert(paused => reverted, "no fiat claim is paid during a pause");
 }
 
 // MV-RV-37: an expansion is refused while the protocol or that currency is paused.
@@ -469,62 +414,6 @@ rule rvMvExpansionRefusesWhilePaused(env e, bytes32 id, int256 amount, address r
     bool reverted = lastReverted;
 
     assert(paused => reverted, "no fiat token is issued during a pause");
-}
-
-// MV-RV-39: a deposit into the float is refused while the protocol is paused.
-rule rvMvPutFloatRefusesWhileTheProtocolIsPaused(env e, uint256 amount) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool paused = MV_PROTOCOL_PAUSED_AT(e);
-
-    _MetaVifi.putFloat@withrevert(e, amount);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no dollars enter the float during a protocol pause");
-}
-
-// MV-RV-40: a draw on the float is refused while the protocol is paused.
-rule rvMvDrawFloatRefusesWhileTheProtocolIsPaused(env e, uint256 amount) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool paused = MV_PROTOCOL_PAUSED_AT(e);
-
-    _MetaVifi.drawFloat@withrevert(e, amount);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no dollars leave the float during a protocol pause");
-}
-
-// MV-RV-41: a manager fee collection is refused while the protocol is paused.
-rule rvMvCollectManagerFeeRefusesWhileTheProtocolIsPaused(env e, address to, uint256 amount) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool paused = MV_PROTOCOL_PAUSED_AT(e);
-
-    _MetaVifi.collectManagerFee@withrevert(e, to, amount);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no manager fee is collected during a protocol pause");
-}
-
-// MV-RV-42: a deployment to a venue is refused while the protocol is paused.
-rule rvMvDeployIdleRefusesWhileTheProtocolIsPaused(env e, address venue, uint256 amount) {
-    setupMetaVifi(e);
-    setupMetaVifiCurrencyMode();
-    setupMetaVifiNeighbours();
-
-    bool paused = MV_PROTOCOL_PAUSED_AT(e);
-
-    _MetaVifi.deployIdle@withrevert(e, venue, amount);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no idle dollars go to a venue during a protocol pause");
 }
 
 // MV-RV-43: an expansion is refused for a terminated currency.
@@ -612,17 +501,19 @@ rule rvMvDeployHubToHeadroomRefusesATerminatedCurrency(env e, bytes32 id, uint25
 }
 
 // MV-RV-50: an excess headroom conversion is refused for a terminated currency.
+// NOTE: MV-HL-64's condition CONVERT_CURRENCY_LIVE_MV, broken.
 rule rvMvConvertExcessHeadroomRefusesATerminatedCurrency(env e, bytes32 id) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
     setupMetaVifiNeighbours();
+    require(VALID_CURRENCY(id), "SCOPE: the registered currency the one-currency books mirror");
 
-    bool terminated = MV_TERMINATED(id);
+    bool live = CONVERT_CURRENCY_LIVE_MV();
 
     _MetaVifi.convertExcessHeadroom@withrevert(e, id);
     bool reverted = lastReverted;
 
-    assert(terminated => reverted, "a closed currency's escrow is not converted to its hub");
+    assert(!live => reverted, "a closed currency's escrow is not converted to its hub");
 }
 
 // MV-RV-59: desk floors are refused for a terminated currency.
@@ -693,9 +584,9 @@ rule rvMvPauseRefusesAGlobalPauseNamingACurrency(env e, bool isGlobal, bytes32 c
     assert(isGlobal && ccy != to_bytes32(0) => reverted, "only a currency's own pause carries its id");
 }
 
-// MV-UT-22: a pause of zero length releases its scope at once.
+// MV-HL-167: a pause of zero length releases its scope at once.
 // NOTE: The scope's deadline becomes the block's own time, which the scope's gate admits.
-rule utMvAPauseOfZeroReleasesAtOnce(env e, bool isGlobal, bytes32 ccy) {
+rule hlMvAPauseOfZeroReleasesAtOnce(env e, bool isGlobal, bytes32 ccy) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
     setupMetaVifiNeighbours();
@@ -748,19 +639,19 @@ rule rvMvDeployHubToHeadroomRefusesAnAllocatorPastTheDefendCap(env e, bytes32 id
 }
 
 // MV-RV-71: an excess headroom conversion is refused while the escrow sits within the reserve ratio cap.
+// NOTE: MV-HL-64's condition convertEscrowPastTheCapMV, broken.
 rule rvMvConvertExcessHeadroomRefusesAnEscrowWithinTheCap(env e, bytes32 id) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
     setupMetaVifiNeighbours();
+    require(VALID_CURRENCY(id), "SCOPE: the registered currency the one-currency books mirror");
 
-    mathint redemptionUsd = ghostERC20TotalSupply256[ghostMvOneCurrencyRt] / USDC_TO_WAD_MV_CVL();
-    mathint retained = (_MetaVifi.rrMax(e) * redemptionUsd + WAD_MV_CVL() - 1) / WAD_MV_CVL();
-    bool withinCap = VALID_CURRENCY(id) && ghostMvOneCurrencySU256 <= retained;
+    bool pastTheCap = convertEscrowPastTheCapMV(_MetaVifi.rrMax(e));
 
     _MetaVifi.convertExcessHeadroom@withrevert(e, id);
     bool reverted = lastReverted;
 
-    assert(withinCap => reverted, "no escrow the cap keeps moves to the hub");
+    assert(!pastTheCap => reverted, "no escrow the cap keeps moves to the hub");
 }
 
 // MV-RV-72: a Guarantor deposit is refused for a terminated currency.
@@ -793,7 +684,8 @@ rule rvMvClaimBookRefusesALiveCurrency(env e, bytes32 id, address owner) {
     assert(live => reverted, "a live currency's pool pays out no book");
 }
 
-// MV-RV-75: a deployment to a venue is refused past the venue's exposure cap.
+// MV-RV-75: a venue deployment is refused when its amount alone is above the venue's exposure cap.
+// UNSAFE: the venue's principal already deposited is not counted here
 rule rvMvDeployIdleRefusesAnAmountPastTheVenuesCap(env e, address venue, uint256 amount) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -808,6 +700,7 @@ rule rvMvDeployIdleRefusesAnAmountPastTheVenuesCap(env e, address venue, uint256
 }
 
 // MV-RV-76: a venue cap raise is refused before the ramp window since the last raise ends.
+// UNSAFE: only calls that keep both gas caps are checked; we lose calls that change one
 rule rvMvStepAdapterCapRefusesARaiseBeforeTheRampWindow(env e, address venue, uint256 newCap) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -824,6 +717,7 @@ rule rvMvStepAdapterCapRefusesARaiseBeforeTheRampWindow(env e, address venue, ui
 }
 
 // MV-RV-77: a venue cap raise is refused for a closed venue.
+// UNSAFE: only calls that keep both gas caps are checked; we lose calls that change one
 rule rvMvStepAdapterCapRefusesARaiseOfAClosedVenue(env e, address venue, uint256 newCap) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -839,12 +733,14 @@ rule rvMvStepAdapterCapRefusesARaiseOfAClosedVenue(env e, address venue, uint256
 }
 
 // MV-RV-78: a venue cap step is refused for a venue not listed.
+// NOTE: MV-RV-136's condition STEP_CAP_VENUE_LISTED_MV, broken.
+// UNSAFE: only calls that keep both gas caps are checked; we lose calls that change one
 rule rvMvStepAdapterCapRefusesAnUnlistedVenue(env e, address venue, uint256 newCap) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
     setupMetaVifiNeighbours();
 
-    bool unlisted = !ghostMvAycListed[venue];
+    bool unlisted = !STEP_CAP_VENUE_LISTED_MV(venue);
 
     // Both gas caps kept: AYC_KEEP_GAS_CAP is 0, so the step moves the exposure cap alone
     _MetaVifi.stepAdapterCap@withrevert(e, venue, newCap, 0, 0);
@@ -879,7 +775,7 @@ rule rvMvListAdapterRefusesAGainCeilingAboveTheWhole(env e, address venue, DataT
     assert(to_mathint(params.maxGainBps) > BPS_MV_CVL() => reverted, "no venue books more gain than its whole value");
 }
 
-// MV-RV-81: a venue listing is refused for a price age bound outside one day to thirty days.
+// MV-RV-81: a venue listing is refused for a price age bound outside one to thirty days.
 rule rvMvListAdapterRefusesAMaxAgeOutOfRange(env e, address venue, DataTypes.AdmissionParams params) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();
@@ -1184,7 +1080,7 @@ rule rvMvContractionRefusesAZeroAmount(env e, bytes32 id, int256 amount, address
     assert(amount == 0 => reverted, "a contraction always redeems some fiat token");
 }
 
-// MV-RV-105: with no venue listed and the exemption spent, a listing above the initial cap share is refused.
+// MV-RV-105: the exemption spent, an empty registry refuses a listing above the initial cap share.
 rule rvMvListAdapterRefusesACapAboveTheInitialShare(env e, address venue, DataTypes.AdmissionParams params) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();

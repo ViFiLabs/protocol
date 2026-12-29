@@ -5,9 +5,10 @@ import "../setup/core/MetaVifi_solo.spec";
 import "../setup/core/MetaVifi_cw3.spec";
 import "../setup/core/MetaVifi_baseline_cuts.spec";
 
-// MV-HL-101: two fiat claims from one state pay each claimant the same in either order, up to one USDC unit.
+// MV-HL-101: two fiat claims pay the same in either order, up to one raw USDC unit.
 // NOTE: Both orders replay one stored state in one block. A floored payout leaves the escrow's share of what is owed as
 // it was or higher, by less than one unit over any later claim, so going second pays at most one unit more.
+// UNSAFE: both claims run in one block
 rule hlMvTwoFiatClaimsPayEachClaimantTheSameInEitherOrder(env e1, env e2, bytes32 id, uint256 fiatOne,
     uint256 fiatTwo)
 {

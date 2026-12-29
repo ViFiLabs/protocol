@@ -4,10 +4,10 @@ import "../../shared/env.spec";
 import "../../shared/math.spec";
 import "../setup/waterfall/MetaVifi_waterfall_slice_redemption_loss_step_headroom_definitions.spec";
 
-// --- unit_tests ---
+// --- high_level ---
 
-// MV-UT-173: one venue's loss step returns a shortfall only once every live currency's headroom is spent.
-rule utMvTheLossStepReturnsAShortfallOnlyPastEveryHeadroom(env e, address venue, uint256 live, uint256 aU,
+// MV-HL-278: one venue's loss step returns a shortfall only once every live currency's headroom is spent.
+rule hlMvTheLossStepReturnsAShortfallOnlyPastEveryHeadroom(env e, address venue, uint256 live, uint256 aU,
     uint256 tU, uint256 backing, uint256 i)
 {
     require(i < _WaterfallMark.currencyCount(), "SAFE: binds i to a registered currency");

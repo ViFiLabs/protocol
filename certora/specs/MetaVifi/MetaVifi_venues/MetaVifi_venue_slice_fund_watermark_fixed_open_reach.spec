@@ -7,7 +7,7 @@ import "../setup/venues/MetaVifi_venue_slice_definitions.spec";
 
 // --- reachability ---
 
-// MV-RC-222: a payout can book all it takes from an open venue, part of it in the pending gain.
+// MV-RC-222: a payout can book part of an open venue's pull as pending gain.
 // NOTE: The pull is venue A's alone, the venue open and not emptied: the pending gain is one total for every venue.
 rule rcMvAPayoutCanBookAnOpenVenuesPullWithPartInThePendingGain(env e, uint256 amount) {
     setupMvVenueSlice(e);

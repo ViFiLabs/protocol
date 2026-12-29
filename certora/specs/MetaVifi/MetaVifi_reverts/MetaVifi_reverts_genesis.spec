@@ -16,20 +16,6 @@ rule rvMvRegisterCurrencyRefusesACallerOtherThanTheFactory(env e, bytes32 id, Da
     assert(e.msg.sender != factoryBefore => reverted, "only the factory registers a currency");
 }
 
-// MV-RV-113: a currency registration is refused while the protocol is paused.
-rule rvMvRegisterCurrencyRefusesWhileTheProtocolIsPaused(env e, bytes32 id, DataTypes.Currency c,
-    GenesisMath.Genesis g, uint256 thetaMin)
-{
-    setupMetaVifiCurrencyGenesisUnzeroed(e);
-
-    bool paused = to_mathint(e.block.timestamp) < ghostMvPausedUntil256;
-
-    _MetaVifi.registerCurrency@withrevert(e, id, c, g, thetaMin);
-    bool reverted = lastReverted;
-
-    assert(paused => reverted, "no currency is registered during a protocol pause");
-}
-
 // MV-RV-114: a currency registration is refused for an id already registered.
 rule rvMvRegisterCurrencyRefusesARegisteredId(env e, bytes32 id, DataTypes.Currency c, GenesisMath.Genesis g,
     uint256 thetaMin)

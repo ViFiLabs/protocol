@@ -15,9 +15,9 @@ methods {
     function _AirlockDepthCapacityDonation.liquidCapacity(bytes32) external returns (uint256) envfree;
 }
 
-// MV-UT-230: a token balance moved by a donation leaves a currency's liquid capacity as it was.
+// MV-HL-299: a currency's liquid capacity reads no token balance, so a donation cannot move it.
 // NOTE: Every holder's balance of every token moves at once, the core's and the PoolManager's among them.
-rule utMvADonationLeavesACurrencysLiquidCapacity(bytes32 id) {
+rule hlMvADonationLeavesACurrencysLiquidCapacity(bytes32 id) {
     uint256 before = _AirlockDepthCapacityDonation.liquidCapacity(id);
 
     havoc ghostERC20Balances128;

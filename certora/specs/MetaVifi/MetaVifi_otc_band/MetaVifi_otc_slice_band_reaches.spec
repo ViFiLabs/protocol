@@ -10,7 +10,8 @@ import "../setup/otc/MetaVifi_otc_slice_definitions_band.spec";
 
 // --- reachability ---
 
-// MV-RC-212: a forward desk fill can be clipped by the band, stopping at its top with part of the ask unfilled.
+// MV-RC-212: a forward desk fill can be clipped by the band and stop at its top.
+// UNSAFE: the exit root is a free function here; we lose that the witness sits on a real root
 rule rcMvAForwardFillCanBeClippedByTheBand(env e, bytes32 ccy, uint256 usdIn) {
     otcBandScene(ccy);
     bool okBefore;

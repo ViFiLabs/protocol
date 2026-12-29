@@ -22,12 +22,12 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
     return result;
 }
 
-// MV-UT-36c: a gain step's returned sum is exactly how far its venue's watermark rises.
+// MV-HL-180c: a gain step's returned sum is exactly how far its venue's watermark rises.
 // NOTE: At loop bound 2 with mulDiv bracketed by its two products, which bind the quotient the shipped floor computes.
-rule utMvTheGainStepRaisesItsWatermarkByExactlyWhatItReturns(env e, address venue, uint256 live, uint256 aU,
+rule hlMvTheGainStepRaisesItsWatermarkByExactlyWhatItReturns(env e, address venue, uint256 live, uint256 aU,
     uint256 tU, uint256 gainBacking)
 {
-    require(MV_MARKED_VENUE(venue), "UNSAFE: loop_iter 3: markYield marks only the first three venues");
+    require(MV_MARKED_VENUE(venue), "UNSAFE: only one of the first three venues on the list is checked");
     require(MV_STEP_IDS_DISTINCT(), "SCOPE: distinct currency ids, the venue slice watermark rule's own premise");
     uint256 watermarkBefore = _WaterfallMark.watermarkOf(venue);
 

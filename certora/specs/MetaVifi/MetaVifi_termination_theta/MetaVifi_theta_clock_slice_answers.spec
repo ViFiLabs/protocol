@@ -7,7 +7,7 @@ import "../setup/termination/MetaVifi_theta_clock_answers_definitions.spec";
 
 // --- valid_state ---
 
-// MV-VS-120: a clock below its floor has an open record, and an open record's stretch start is never zero.
+// MV-VS-120: a below-floor clock has an open record; an open record's stretch start is never zero.
 invariant mvAnOpenRecordKeepsAStretchStart()
     (_ThetaClockAnswers.below() => _ThetaClockAnswers.breachedAt() != 0)
     && (_ThetaClockAnswers.breachedAt() != 0 => _ThetaClockAnswers.since() != 0)
@@ -17,7 +17,7 @@ invariant mvAnOpenRecordKeepsAStretchStart()
         }
     }
 
-// MV-VS-119: a theta clock keeps the times its breach time subtracts in order, its settled pause in its stretch.
+// MV-VS-119: a theta clock's times stay in order, its counted pause fitting inside its stretch below.
 // NOTE: Below its floor: the cut recovery's start, the stretch's and the pause start in order; above it, all three 0.
 invariant mvTheClockKeepsTheTimesItsBreachTimeSubtractsInOrder()
     (_ThetaClockAnswers.below() => _ThetaClockAnswers.heldSince() <= _ThetaClockAnswers.since()

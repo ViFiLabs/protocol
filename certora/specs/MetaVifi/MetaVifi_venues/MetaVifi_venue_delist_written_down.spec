@@ -7,7 +7,7 @@ import "../setup/core/MetaVifi_baseline_cuts.spec";
 
 // --- reachability ---
 
-// MV-RC-226: a venue that answers zero value, its watermark written down to zero and its basis kept, can be delisted.
+// MV-RC-226: a venue written down to zero can be delisted with its basis kept.
 // NOTE: A venue closed for withdrawals that reads zero retires with its basis (AycLib.delistAdapter, the closed flag left
 // free here); the rule below reaches the same call with no basis.
 rule rcMvAVenueWrittenDownToZeroWithItsBasisCanBeDelisted(env e) {
@@ -26,7 +26,7 @@ rule rcMvAVenueWrittenDownToZeroWithItsBasisCanBeDelisted(env e) {
     satisfy(true, "a written-down venue with its basis leaves the list");
 }
 
-// MV-RC-227: a venue that answers zero value, with a zero watermark and no basis, can be delisted.
+// MV-RC-227: a venue written down to zero with no basis left can be delisted.
 rule rcMvAVenueWrittenDownToZeroWithNoBasisCanBeDelisted(env e) {
     setupMetaVifi(e);
     setupMetaVifiCurrencyMode();

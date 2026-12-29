@@ -8,7 +8,10 @@ import "../setup/depth/MetaVifi_high_level_custody_exact_ask_definitions.spec";
 
 // --- high_level ---
 
-// MV-HL-99: an exactly paid payer function that writes off no watermark keeps the custody slack.
+// MV-HL-99: an exactly paid payout, zeroing no watermark early, leaves USDC and marks covering the books.
+// UNSAFE: a contraction's payout is not checked, only claimFiat, claimRent, collectManagerFee and drawFloat; we lose it
+// NOTE: The claim passed at all four payouts from any start the setup allows. The example comes from a narrower start,
+// at drawFloat: one venue pays exactly the 198,726.25 USDC it is asked for.
 rule hlMvAnExactlyPaidPayerDoorWithNoWriteOffKeepsTheCustodySlack(env e, method f, calldataarg args) filtered {
     f -> PAYER_FUNCTION_MV(f)
 } {
@@ -32,7 +35,8 @@ rule hlMvAnExactlyPaidPayerDoorWithNoWriteOffKeepsTheCustodySlack(env e, method 
         "the core's USDC and marks still cover its books after the payout");
 }
 
-// MV-HL-100: an exactly paid payer function writes off no venue's watermark above its pull.
+// MV-HL-100: an exactly paid payout zeroes no watermark above what the venue gave up.
+// UNSAFE: a contraction's payout is not checked, only claimFiat, claimRent, collectManagerFee and drawFloat; we lose it
 rule hlMvAnExactlyPaidPayerDoorWritesOffNoWatermark(env e, method f, calldataarg args) filtered {
     f -> PAYER_FUNCTION_MV(f)
 } {
@@ -57,7 +61,7 @@ rule hlMvAnExactlyPaidPayerDoorWritesOffNoWatermark(env e, method f, calldataarg
 
 // --- reachability ---
 
-// MV-RC-233: an exactly paid payout can pull a venue and write off no watermark.
+// MV-RC-233: payouts can pull an exactly paying venue, zeroing no watermark above what it gave up.
 rule rcMvAnExactlyPaidPayoutCanPullAVenueWithNoWriteOff(env e, method f, calldataarg args) filtered {
     f -> PAYER_FUNCTION_MV(f)
 } {

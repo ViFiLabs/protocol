@@ -1,0 +1,132 @@
+The Solidity the scenes compile beside the protocol: harnesses, stand-ins, and checked copies of its code.
+
+What the names mean:
+- A harness adds views to a contract, or runs one library over free storage with its real code.
+- A copy repeats lines of the protocol's code, so a rule can run them alone.
+- A stand-in or a stub answers for a contract the scene does not run.
+
+Folders:
+- `book_step/`: the core with one more entry: the book step of an exit, from a copy of its lines.
+- `contraction_doors/`: the core and the VARQ hook with a contraction by exact input and by exact output as entries of
+  their own.
+- `expansion_doors/`: the core and the VARQ hook with an expansion by exact input and by exact output as entries of
+  their own.
+- `mint_step/`: the core with one more entry: the two legs of a mint.
+- `otc_band/`: the desk's harness for the rules on its band around nav.
+- `otc_mint/`: the desk's harness with the mint price a forward fill is weighed against.
+- `otc_rate/`: the desk's harness with the mint price and the live street price.
+- `otc_rate_record/`: the desk's harness of `otc_rate/` with the desk's whole record of a currency.
+- `otc_record/`: the desk's harness with the desk's whole record of a currency, so a start can pin it.
+- `otc_totals/`: the core's harness with the desk's running totals of a currency, so a start can pin them.
+- `swapmath_step/`: Uniswap v4's one-step swap pricing on renamed copies of its two math libraries.
+- `sweep_bare/`: the venue stand-in whose refused sweep returns no data.
+- `theta_ceiling/`: the core with a view of the highest theta floor a registration may set.
+- `varq_curve_slice/`: an expansion and a contraction on one currency, so a round trip runs their real code.
+- `venue_one_state/`: the venue stand-in with a payable amount whose answers never change within a run.
+
+Files:
+- `AirlockLibDeltaHarness.sol`: AirlockLib's four PoolManager calls over one free registry.
+- `AirlockLibDepthCapacityHarness.sol`: the depth removal harness with a currency's liquid capacity.
+- `AirlockLibDepthCapacityHubHarness.sol`: the depth removal harness with liquid capacity, escrow and hub.
+- `AirlockLibDepthCapacityPriceHarness.sol`: the liquid capacity harness with the pool id, so a rule can move the pool's
+  price.
+- `AirlockLibDepthEscrowHarness.sol`: the depth removal harness with the currency's escrow.
+- `AirlockLibDepthHarness.sol`: AirlockLib's depth removal over free storage.
+- `AirlockLibDepthHubHarness.sol`: the depth removal harness with the currency's escrow and hub.
+- `AirlockLibKeysHarness.sol`: the pool key checks of a registration.
+- `AycLibCapHarness.sol`: AycLib's cap step and venue read over free storage.
+- `AycLibCapOrderHarness.sol`: the cap harness with a raise's watermark step and a swap of two listed venues.
+- `AycLibValueHarness.sol`: the cap harness with the venues' total value.
+- `AycStatusHarness.sol`: AycLib's status of the listed venues over one free registry.
+- `AycUsdcBalanceStub.sol`: code at the USDC address, so a balance read lands on the token model.
+- `AycVenueShortReturn.sol`: a venue whose value read returns too few bytes.
+- `AycVenueStandIn.sol`: the listed venues of the core's scenes: every answer and refusal is free.
+- `AycVenueStandInCapacity.sol`: the venue stand-in that refuses to pay more than its payable amount.
+- `AycVenueStandInExact.sol`: the venue stand-in whose payouts are exact.
+- `AycVenueStandInPayable.sol`: the venue stand-in that reports what it can pay.
+- `AycVenueStandInPocket.sol`: the venue stand-in of the payout rule on a venue's pocket.
+- `AycVenueStandInShortWithdrawal.sol`: the venue stand-in whose withdrawal answers short.
+- `AycWithdrawFrictionReader.sol`: reads the code's own bound on what a pull may cost.
+- `CoreLibLockRateHarness.sol`: the rate a termination locks, on one currency's record.
+- `CoreLibRateHarness.sol`: CoreLib's redemption token price over free storage.
+- `CoreLibRentHarness.sol`: CoreLib's rent accrual over a free rent index.
+- `CoreLibRhoHarness.sol`: CoreLib's protocol rate on one currency's record.
+- `ERC4626AdapterCtorStubs.sol`: the answers the two adapters' constructors ask of their tokens.
+- `ERC4626AdapterHarness.sol`: the ERC-4626 adapter with two reads of its reentrancy guard.
+- `ExitMathRootsHarness.sol`: ExitMath's two exit roots side by side.
+- `ExitMathShiftHarness.sol`: the rounded-up shift of the patched copy of ExitMath.
+- `FTHarness.sol`: the FT leg with a view of the contract that may mint and burn it.
+- `HelperCVL.sol`: unpacks and builds the packed v4 types the hook scenes read.
+- `MetaVifiHarness.sol`: the core with views of internal values no external getter returns.
+- `MetaVifiMathHarness.sol`: the core's three pure math libraries.
+- `MetaVifiRaiseCloseHarness.sol`: the raise harness whose termination closes a currency on the core's books.
+- `MetaVifiRaiseHarness.sol`: the raise and one forced termination as entries of their own.
+- `MetaVifiRecordStandIn.sol`: the core as the factory's seed view reads it: a store of currency records.
+- `MetaVifiRegistrationStandIn.sol`: the core as the factory's creation calls it, recording nothing.
+- `MintLibLegsHarness.sol`: the two legs of a mint over free storage.
+- `OracleZkPrefixReader.sol`: reads one word of a stored URL prefix.
+- `OracleZkPrefixWordReader.sol`: reads a stored URL prefix's length and one word of it in one call.
+- `OracleZkProofDecoder.sol`: reads the fields a publication decodes from a proof.
+- `OracleZkProofEncoder.sol`: builds the proof bytes a publication decodes.
+- `OracleZkProofIdentifierReader.sol`: reads the claim identifier from a proof.
+- `OtcLibHarness.sol`: the desk's four fills over the real code.
+- `OtcReverseClipHarness.sol`: how the desk clips a reverse fill, on a standing the rule chooses.
+- `RTHarness.sol`: the RT leg with a view of the contract that may mint and burn it.
+- `ReclaimProofUtilsCopyHarness.sol`: the URL prefix check of the patched copy of ReclaimProofUtils.
+- `ReclaimProofUtilsEmptyPrefixHarness.sol`: the URL prefix check on an empty prefix.
+- `ReclaimProofUtilsHarness.sol`: the URL prefix check, with the bytes it read.
+- `ReclaimProofUtilsParseDateHarness.sol`: the source date reader, called as a publication calls it.
+- `ReclaimProofUtilsParseRateHarness.sol`: the rate parser, with the text's length and bytes.
+- `ReclaimProofUtilsStartsWithHarness.sol`: startsWith on two strings, with their lengths and bytes.
+- `ReclaimProofUtilsStartsWithHeadHarness.sol`: startsWith on a value and on a head cut from it.
+- `ReclaimVerifierEpochStub.sol`: the Reclaim verifier stub that also reports an epoch.
+- `ReclaimVerifierStub.sol`: the Reclaim verifier: its verdict is free.
+- `SusdsAdapterHarness.sol`: the sUSDS adapter with a view of its premium bound.
+- `TerminationCloseHarness.sol`: a termination's close on one currency's books.
+- `TerminationExerciseHarness.sol`: a termination's exercise leg on one currency's books.
+- `TerminationLibCloseCopy.sol`: the lines of a termination's close, copied from TerminationLib.
+- `TerminationLibExerciseCopy.sol`: the lines of a termination's exercise leg, copied from TerminationLib.
+- `TerminationLibThetaDepthHarness.sol`: the liquid capacity harness with the core's theta read.
+- `ThetaClockLibAnswersHarness.sol`: the theta clock harness with its recovery start and paused seconds.
+- `ThetaClockLibHarness.sol`: the theta clock over one free record.
+- `ThetaClockLibRepauseHarness.sol`: the theta clock harness with a change of the pause.
+- `UnlockRelay.sol`: the PoolManager as the keeper unlocks it: it calls the keeper back.
+- `VARQCollectHarness.sol`: the contraction's collect step, paid by its caller's callback.
+- `VARQCoreStub.sol`: the core as the VARQ hook's own scene calls it.
+- `VARQHookHarness.sol`: the VARQ hook as deployed, imported by the path the factory uses.
+- `VARQLibCollectCopy.sol`: the collect step's lines, copied from VARQLib.
+- `VARQLibCollectHarness.sol`: the expansion's collect step over the library's own code.
+- `VARQLibContractionCopy.sol`: the contraction's two branches, copied from VARQLib.
+- `VARQLibDeltaHarness.sol`: VARQLib's two pool legs over a free registry and PoolManager.
+- `VARQLibDeltaKeyHarness.sol`: the pool legs' harness with the pool key a swap reads.
+- `VARQLibExitOutHarness.sol`: VARQLib's contraction over free storage, for exact-out exits.
+- `VARQLibExitOutPointHarness.sol`: the exact-out harness with every field an exit reads.
+- `VARQLibExitOutRootHarness.sol`: the exact-out harness with the parked RT and the exact-in exit's root.
+- `VARQLibExpansionCopy.sol`: the expansion's two branches, copied from VARQLib.
+- `ViFiFactoryDoorChecksReplayHarness.sol`: the checks of a currency's creation, line for line, in a function of their
+  own.
+- `ViFiFactoryHarness.sol`: the factory as deployed, imported by the path the core uses.
+- `VifiGovernanceHarness.sol`: the governance contract with a record of its constructor's inputs.
+- `VifiGovernanceOtcPricesHarness.sol`: the governance harness with the functions behind the desk's prices.
+- `VifiKeeperCreationStep.sol`: the keeper with a genesis step called without the PoolManager.
+- `VifiKeeperEntry.sol`: the keeper as deployed, the file its scene compiles.
+- `VifiKeeperPayloadEncoder.sol`: builds the bytes the keeper's unlock callback decodes.
+- `VifiKeeperWitnessHarness.sol`: the keeper with the Issuer's seed witness readable.
+- `VifiUSDCHarness.sol`: the vault with its internal claim and queue views readable.
+- `WaterfallLibAbsorbHarness.sol`: the loss waterfall's stages over one free registry.
+- `WaterfallLibBranchCopy.sol`: a mark's gain and loss steps, copied from WaterfallLib.
+- `WaterfallLibMarkBranchHarness.sol`: the mark harness with its gain step and its loss step as entries.
+- `WaterfallLibMarkBranchRedemptionHarness.sol`: the step harness with a currency's token supplies.
+- `WaterfallLibMarkHarness.sol`: the yield mark and the payout's funding over one free registry.
+- `WaterfallLibMarkOrderHarness.sol`: the mark harness with a swap of two listed venues.
+- `WaterfallLibMarkOrderPointHarness.sol`: the order harness with the reads one fixed start needs.
+- `WaterfallLibMarkPendingHarness.sol`: the mark harness with the credit of a pending gain.
+- `WaterfallLibMarkRedemptionHarness.sol`: the mark harness with a currency's token supplies.
+- `WaterfallLibNavExitBooksHarness.sol`: the exit value's nav harness with two writes of a currency's books.
+- `WaterfallLibNavExitHarness.sol`: the nav harness with the nav an exit value gives.
+- `WaterfallLibNavHarness.sol`: the protocol's nav over one free registry.
+- `WaterfallLibPendingCopy.sol`: the credit of a pending gain, copied from WaterfallLib.
+- `WaterfallLibResidualHarness.sol`: the backing comparison over one free registry.
+- `ssAMMHookHarness.sol`: the ssAMM hook with views of its rent and owner records.
+- `ssAMMMathHarness.sol`: the StableSwap solve on its own.
+- `vpAMMHookHarness.sol`: the vpAMM hook as deployed, imported by the path the core uses.

@@ -1,7 +1,7 @@
 // The setup of the venue status reads spec, which imports this file: the status scene's own setup, and mirrors of
 // the first stand-in's watermark, maximum price age and exposure cap, which the read takes from the registry.
 
-import "MetaVifi_venue_status_definitions.spec";
+import "MetaVifi_venue_status_read_dispatch.spec";
 
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mapping(address => mathint) ghostMvVenueStatusMarked256 {

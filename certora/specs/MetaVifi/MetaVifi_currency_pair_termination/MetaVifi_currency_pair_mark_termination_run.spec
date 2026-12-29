@@ -19,6 +19,9 @@ override function setupMetaVifiCurrencyMode() {
 
 // The ledger group.
 // UNSAFE: conf cuts addLiquidity from every property
+// UNSAFE: conf cuts the USDC cover to setOtcPrices
+// UNSAFE: markYield is outside the USDC cover; WaterfallLib says it may clear an empty venue's watermark unbooked
+// UNSAFE: writeDown is outside the USDC cover, see the rule's own limit on it
 use invariant reservationWithinFloatAcrossCurrencies;
 use invariant custodySlackNonNegativeAcrossCurrencies;
 use invariant liveHeadroomNonNegativeForEachCurrency;

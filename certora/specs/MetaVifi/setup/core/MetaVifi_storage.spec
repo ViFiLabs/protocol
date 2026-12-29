@@ -164,7 +164,7 @@ persistent ghost mapping(mathint => address) ghostMvAycVenuesElements {
 // No tail axiom, since a delisting shortens the list.
 persistent ghost mathint ghostMvAycVenuesLength {
     init_state axiom ghostMvAycVenuesLength == 0;
-    // UNSAFE: the registry lists at most MAX_AYC_VENUES() venues, a cap the core does not enforce
+    // UNSAFE: the registry lists at most MAX_AYC_VENUES() venues, two, while the core allows four
     axiom ghostMvAycVenuesLength >= 0 && ghostMvAycVenuesLength <= MAX_AYC_VENUES();
 }
 hook Sload uint256 val _MetaVifi.ayc.venues.length {

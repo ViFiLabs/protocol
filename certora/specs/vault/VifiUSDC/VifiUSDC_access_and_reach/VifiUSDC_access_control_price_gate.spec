@@ -21,7 +21,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- access_control ---
 
-// VU-AC-15: after a valuation update leaves an empty vault short of its debts and fees, no call sells it shares.
+// VU-AC-15: once a valuation leaves an empty vault short of its debts, no call sells shares.
 rule acVuAShortValuationSellsAnEmptyVaultNoShares(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);
@@ -35,7 +35,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         => ghostERC20TotalSupply256[_VifiUSDC] == 0, "a short marked NAV sells an empty vault no shares");
 }
 
-// VU-AC-16: after a valuation update leaves holders no equity over debts and fees, no call sells more shares.
+// VU-AC-16: once a valuation leaves holders no equity, no call sells more shares.
 rule acVuAValuationLeavingNoEquitySellsNoMoreShares(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);
@@ -51,7 +51,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
 
 // --- reachability ---
 
-// VU-RC-39: with no shares and a valuation short of debts and fees, an epoch can still be priced.
+// VU-RC-39: with no shares and a valuation short of debts, an epoch can still be priced.
 rule rcVuWithNoSharesAShortValuationStillLetsAnEpochBePriced(env e) {
     setupVifiUSDCValidState(e);
 
@@ -64,7 +64,7 @@ rule rcVuWithNoSharesAShortValuationStillLetsAnEpochBePriced(env e) {
         "an epoch is priced after a mark that leaves an empty vault short");
 }
 
-// VU-RC-40: with shares live and a valuation leaving holders no equity, an epoch can still be priced.
+// VU-RC-40: with shares live and a valuation leaving no equity, an epoch can still be priced.
 rule rcVuAValuationLeavingNoEquityStillLetsAnEpochBePriced(env e) {
     setupVifiUSDCValidState(e);
 

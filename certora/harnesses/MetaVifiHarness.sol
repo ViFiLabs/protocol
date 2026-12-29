@@ -49,19 +49,6 @@ contract MetaVifiHarness is MetaVifi {
         (xR,) = CoreLib.reserves(poolManager, c);
     }
 
-    // The liquid capacity reads left the core for the lens; the library answers them on the core's own storage, so a
-    // rule reads a currency's capacity, and the registry's sum, as the core's raise does.
-    function liquidCapacity(bytes32 id) public view returns (uint256) {
-        return AirlockLib.liquidCapacity(currencies, poolManager, id);
-    }
-
-    function liquidCapacityTotal() external view returns (uint256 total) {
-        uint256 n = currencyIds.length;
-        for (uint256 i = 0; i < n; i++) {
-            total += liquidCapacity(currencyIds[i]);
-        }
-    }
-
     // The funding rate is internal; rate is the reference rate the door would read.
     function lambdaOf(bytes32 id, uint256 rate) external view returns (uint256) {
         return CoreLib.lambda(_currency(id), rate); // FINALHEAD: MetaVifi._lambda removed, it forwarded here
@@ -84,6 +71,19 @@ contract MetaVifiHarness is MetaVifi {
     // The unbooked loss and the vault claim in front of it are internal.
     function impairmentResidual() external view returns (uint256 residual, uint256 vaultClaim) {
         return _impairmentResidual();
+    }
+
+    // The liquid capacity the raise splits a loss by, one currency and the registry's sum: the c79c3891 core's two
+    // views, kept here (09b858ed moved them to ViFiLens; the raise still reads AirlockLib.liquidCapacity itself).
+    function liquidCapacity(bytes32 id) public view returns (uint256) {
+        return AirlockLib.liquidCapacity(currencies, poolManager, id);
+    }
+
+    function liquidCapacityTotal() public view returns (uint256 total) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            total += liquidCapacity(currencyIds[i]);
+        }
     }
 
     // The theta clock map is internal; total, an unregistered id reads the zero clock.

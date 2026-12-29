@@ -17,8 +17,8 @@ methods {
 
 // NOTE: The two rules as written, every mulDiv, square root, base-2 log and _shiftUp answered by its exact integer,
 // bracketed by products or powers in place of / and %, the ghost's axioms and the bit steps.
-use rule utMvTheExitRootSizesEveryExitOfTheAdmittedWidths;
-use rule utMvTheExactOutNetIsComputedForEveryTargetOfTheAdmittedWidths;
+use rule hlMvTheExitRootSizesEveryExitOfTheAdmittedWidths;
+use rule hlMvTheExactOutNetIsComputedForEveryTargetOfTheAdmittedWidths;
 
 // PROVER: the same integer as the floor's mulDivRoundingCVL, bracketed by products instead of / and %
 override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathint denominator, bool roundingUp)

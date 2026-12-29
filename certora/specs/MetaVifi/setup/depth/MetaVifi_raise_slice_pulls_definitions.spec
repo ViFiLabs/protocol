@@ -11,7 +11,6 @@ methods {
     function _MetaVifiRaise.impairmentResidual() external returns (uint256, uint256);
     function _MetaVifiRaise.liquidCapacity(bytes32) external returns (uint256) envfree;
     function _MetaVifiRaise.liquidCapacityTotal() external returns (uint256) envfree;
-    function _MetaVifiRaise.realizationShare(bytes32) external returns (uint256);
     function _MetaVifiRaise.currencyAt(uint256) external returns (bytes32) envfree;
     function _MetaVifiRaise.isTerminated(bytes32) external returns (bool) envfree;
 
@@ -25,7 +24,7 @@ methods {
     function MetaVifi._runTermination(bytes32 id) internal returns (uint256) => raiseSliceCloseCVL(id);
     function TerminationLib.runTermination(mapping(bytes32 => DataTypes.Currency) storage, bytes32[] storage,
         DataTypes.AycRegistry storage, mapping(address => uint256) storage, DataTypes.CoreContext memory ctx,
-        bytes32 id) internal returns (uint256, uint256) => raiseSliceLibCloseCVL(ctx, id);
+        bytes32 id) internal returns (uint256, uint256, uint256) => raiseSliceLibCloseCVL(ctx, id);
 }
 
 // The call's pulls in order, numbered from a count a rule zeroes before its call: each pull's currency, its ask in
@@ -67,10 +66,11 @@ function raiseSliceCloseCVL(bytes32 id) returns uint256 {
 }
 
 // The same run where the raise's closing loop meets it, inside TerminationLib: the same record, and the float handed
-// back as it came, since the run writes nothing.
-function raiseSliceLibCloseCVL(DataTypes.CoreContext ctx, bytes32 id) returns (uint256, uint256) {
+// back as it came, since the run writes nothing; the loss past the claim free, as the raise ignores it.
+function raiseSliceLibCloseCVL(DataTypes.CoreContext ctx, bytes32 id) returns (uint256, uint256, uint256) {
     uint256 vaultTake = raiseSliceCloseCVL(id);
-    return (vaultTake, ctx.aU);
+    uint256 pastClaim;
+    return (vaultTake, ctx.aU, pastClaim);
 }
 
 // A terminated currency's capacity reads zero, as AirlockLib.liquidCapacity answers it, for the first three registry

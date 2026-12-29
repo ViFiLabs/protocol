@@ -8,7 +8,7 @@ override function setupssAMMHookModels() {
     setupssAMMHookNeighbours();
 }
 
-// SS-ST-01: a call that leaves the stable pool's share supply unchanged never raises both reserves at once.
+// SS-ST-01: a call keeping the stable pool's share supply never raises both reserves at once.
 rule stSsCallKeepingTheShareSupplyNeverRaisesBothReserves(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHookValidState(e);
@@ -24,7 +24,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         "the pool takes in both currencies only for shares it mints");
 }
 
-// SS-ST-02: a call that leaves the stable pool's share supply unchanged never lowers both reserves at once.
+// SS-ST-02: a call keeping the stable pool's share supply never lowers both reserves at once.
 rule stSsCallKeepingTheShareSupplyNeverLowersBothReserves(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHookValidState(e);
@@ -96,7 +96,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         "retiring shares never adds currency1 to the pool");
 }
 
-// SS-ST-07: an owner's pending shares drop before its commitment lock ends only when its book is closed.
+// SS-ST-07: an owner's pending shares drop before their lock ends only through a book closure.
 rule stSsPendingSharesLeaveBeforeTheLockEndsOnlyThroughTheBook(env e, method f, calldataarg args, address owner)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHookValidState(e);
@@ -111,7 +111,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         "only a book closure lets locked pending shares out early");
 }
 
-// SS-ST-08: outside the locked minimum, active shares move only with a rent debt re-based at the rent index.
+// SS-ST-08: outside the locked minimum, active shares move only with rent debt re-based at the index.
 rule stSsActiveRowMovesOnlyWithItsRentDebtRebased(env e, method f, calldataarg args, address owner)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHookValidState(e);
@@ -127,7 +127,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         "a holder's rent debt follows every move of their active shares");
 }
 
-// SS-ST-09: a call that retires stable pool shares never lowers the pool's first reserve per remaining share.
+// SS-ST-09: a call retiring pool shares never lowers the first reserve per remaining share.
 rule stSsExitNeverLowersTheFirstReservePerShare(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHookValidState(e);
@@ -142,7 +142,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         "an exit leaves every remaining share at least its slice of currency0");
 }
 
-// SS-ST-10: a call that retires stable pool shares never lowers the pool's second reserve per remaining share.
+// SS-ST-10: a call retiring pool shares never lowers the second reserve per remaining share.
 rule stSsExitNeverLowersTheSecondReservePerShare(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHookValidState(e);

@@ -41,7 +41,7 @@ function mvReportsPrincipal(address venue) returns bool {
     return false;
 }
 
-// MV-RV-135: a delisting is refused while the venue reports a live value, or a principal it cannot retire with.
+// MV-RV-135: a venue with live value, or principal it cannot retire with, cannot be delisted.
 // NOTE: A venue leaves with its principal, and is retired, only when it reads zero, is closed and its watermark is
 // within the rounding reserve (AycLib.delistAdapter).
 rule rvMvDelistAdapterRefusesAVenueHoldingValue(env e, address venue) {

@@ -9,7 +9,7 @@ override function setupssAMMHookModels() {
     setupssAMMHookNeighbours();
 }
 
-// SS-HL-01: a fixed-input swap never lowers the stable pool's invariant.
+// SS-HL-01: ⭐ a fixed-input swap never lowers the stable pool's invariant.
 // NOTE: Both invariants are read in the swap's own order, the input's reserve first.
 rule hlSsExactInputSwapNeverLowersTheInvariantInSwapOrder(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.SwapParams params, bytes hookData)
@@ -55,7 +55,7 @@ rule hlSsExactOutputSwapNeverLowersTheInvariantInTheHooksCheckOrder(env e, addre
         "a trade sized by its output restores the invariant the hook checks");
 }
 
-// SS-HL-03: a swap raises the stable pool's reserve of the currency taken in by exactly the input charged.
+// SS-HL-03: a swap raises the input currency's reserve by exactly the input it charges.
 rule hlSsSwapRaisesTheInputReserveByWhatItCharges(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.SwapParams params, bytes hookData)
 {
@@ -76,7 +76,7 @@ rule hlSsSwapRaisesTheInputReserveByWhatItCharges(env e, address sender, PoolIdL
     assert(inAfter - inBefore == charged, "the pool books exactly the input the swapper is charged");
 }
 
-// SS-HL-04: a swap lowers the stable pool's reserve of the currency paid out by exactly the output paid.
+// SS-HL-04: a swap lowers the output currency's reserve by exactly the output it pays.
 rule hlSsSwapLowersTheOutputReserveByWhatItPays(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.SwapParams params, bytes hookData)
 {
@@ -97,7 +97,7 @@ rule hlSsSwapLowersTheOutputReserveByWhatItPays(env e, address sender, PoolIdLib
     assert(outBefore - outAfter == paid, "the pool gives up exactly the output the swapper receives");
 }
 
-// SS-HL-05: a deposit in a funded stable pool mints at most the share supply times the relative invariant rise.
+// SS-HL-05: ⭐ a later deposit mints shares at most in proportion to the invariant's rise.
 rule hlSsLaterDepositMintsAtMostItsShareOfTheInvariantRise(env e, BaseCustomAccounting.AddLiquidityParams params) {
     setupssAMMHookValidState(e);
 
@@ -115,7 +115,7 @@ rule hlSsLaterDepositMintsAtMostItsShareOfTheInvariantRise(env e, BaseCustomAcco
         "a joiner gets no more of the pool than their deposit adds to it");
 }
 
-// SS-HL-06: the first deposit into an empty stable pool credits its owner the invariant less the locked minimum.
+// SS-HL-06: the first deposit credits its owner the pool's invariant less the locked minimum.
 rule hlSsFirstDepositCreditsTheInvariantLessTheLockedRow(env e, address owner,
     BaseCustomAccounting.AddLiquidityParams params)
 {
@@ -167,7 +167,7 @@ rule hlSsPayoutLowersTheSecondReserveByThePendingSlice(env e, address owner,
         "a payout takes the pending shares' pro rata slice of currency1");
 }
 
-// SS-HL-09: closing an owner's book lowers the pool's first reserve by all its shares' slice, rounded down.
+// SS-HL-09: closing an owner's book lowers the first reserve by their whole share, rounded down.
 rule hlSsBookClosureLowersTheFirstReserveByTheOwnersSlice(env e, address owner) {
     setupssAMMHookValidState(e);
 
@@ -181,7 +181,7 @@ rule hlSsBookClosureLowersTheFirstReserveByTheOwnersSlice(env e, address owner) 
         "a closed book takes its pro rata slice of currency0 and no more");
 }
 
-// SS-HL-10: closing an owner's book lowers the pool's second reserve by all its shares' slice, rounded down.
+// SS-HL-10: closing an owner's book lowers the second reserve by their whole share, rounded down.
 rule hlSsBookClosureLowersTheSecondReserveByTheOwnersSlice(env e, address owner) {
     setupssAMMHookValidState(e);
 
@@ -209,7 +209,7 @@ rule hlSsWithdrawalRequestBanksTheRentEarnedSoFar(env e, address owner, uint256 
         "shares leaving the active base keep the rent they already earned");
 }
 
-// SS-HL-12: settling rent splits a holder's owed rent exactly into the USDC paid and the rest kept banked.
+// SS-HL-12: settling rent splits the owed rent exactly into USDC paid and rent kept banked.
 rule hlSsSettleRentSplitsWhatIsOwedWithoutLoss(env e, address holder) {
     setupssAMMHookValidState(e);
 
@@ -248,7 +248,7 @@ rule hlSsSweepKeepsTheSecondReserveWhileAGuarantorShareRemains(env e, address to
         "a sweep takes no currency1 a Guarantor still owns");
 }
 
-// SS-HL-15: after a sweep, the stable pool's claims at the PoolManager on the first currency equal its reserve.
+// SS-HL-15: after a sweep, the pool's claims on its first currency equal its reserve plus escrow.
 rule hlSsSweepLeavesNoFirstCurrencyClaimAboveTheReserve(env e, address to0, address to1) {
     setupssAMMHookValidState(e);
 
@@ -257,11 +257,12 @@ rule hlSsSweepLeavesNoFirstCurrencyClaimAboveTheReserve(env e, address to0, addr
 
     _ssAMMHook.sweep(e, to0, to1);
 
-    assert(ghostERC6909Balances128[poolManager][_ssAMMHook][claimId] == ghostSsReserveZero128,
-        "a sweep pays out every currency0 claim no reserve stands behind");
+    assert(ghostERC6909Balances128[poolManager][_ssAMMHook][claimId]
+        == ghostSsReserveZero128 + ghostSsEscrowTotalZero128,
+        "a sweep pays out every currency0 claim no reserve or escrowed leg stands behind");
 }
 
-// SS-HL-16: after a sweep, the stable pool's claims at the PoolManager on the second currency equal its reserve.
+// SS-HL-16: after a sweep, the pool's claims on its second currency equal its reserve plus escrow.
 rule hlSsSweepLeavesNoSecondCurrencyClaimAboveTheReserve(env e, address to0, address to1) {
     setupssAMMHookValidState(e);
 
@@ -270,11 +271,12 @@ rule hlSsSweepLeavesNoSecondCurrencyClaimAboveTheReserve(env e, address to0, add
 
     _ssAMMHook.sweep(e, to0, to1);
 
-    assert(ghostERC6909Balances128[poolManager][_ssAMMHook][claimId] == ghostSsReserveOne128,
-        "a sweep pays out every currency1 claim no reserve stands behind");
+    assert(ghostERC6909Balances128[poolManager][_ssAMMHook][claimId]
+        == ghostSsReserveOne128 + ghostSsEscrowTotalOne128,
+        "a sweep pays out every currency1 claim no reserve or escrowed leg stands behind");
 }
 
-// SS-HL-17: a sweep empties the stable pool's share supply once only the locked minimum is left in it.
+// SS-HL-17: a sweep empties the pool's share supply once only the locked minimum is left.
 rule hlSsSweepResetsThePoolOnceOnlyTheLockedRowRemains(env e, address to0, address to1) {
     setupssAMMHookValidState(e);
 
@@ -294,7 +296,7 @@ rule hlSsSettleRentLeavesLessThanOneUsdcUnitBanked(env e, address holder) {
     assert(ghostSsRentPendingOf256[holder] < USDC_TO_WAD_SS_CVL(), "a settlement pays every whole USDC unit owed");
 }
 
-// SS-HL-28: a Guarantor round trip repays at most the first currency paid in, unless its deposit leaned second.
+// SS-HL-28: a deposit-withdrawal round trip repays at most the first currency paid, unless it leaned second.
 // NOTE: Proved per call in realistic blocks, the round trip by chaining their states, the chain checked by script.
 rule hlSsRoundTripNotLeaningAwayReturnsAtMostTheFirstCurrencyPaidIn(env eAdd, env eAsk, env eExit, address owner,
     BaseCustomAccounting.AddLiquidityParams addParams, BaseCustomAccounting.RemoveLiquidityParams exitParams)
@@ -329,7 +331,7 @@ rule hlSsRoundTripNotLeaningAwayReturnsAtMostTheFirstCurrencyPaidIn(env eAdd, en
         "a round trip pays back no more currency0 than it paid in");
 }
 
-// SS-HL-29: a Guarantor round trip repays at most the second currency paid in, unless its deposit leaned first.
+// SS-HL-29: a deposit-withdrawal round trip repays at most the second currency paid, unless it leaned first.
 // NOTE: Proved per call in realistic blocks, the round trip by chaining their states, the chain checked by script.
 rule hlSsRoundTripNotLeaningAwayReturnsAtMostTheSecondCurrencyPaidIn(env eAdd, env eAsk, env eExit, address owner,
     BaseCustomAccounting.AddLiquidityParams addParams, BaseCustomAccounting.RemoveLiquidityParams exitParams)
@@ -364,13 +366,14 @@ rule hlSsRoundTripNotLeaningAwayReturnsAtMostTheSecondCurrencyPaidIn(env eAdd, e
         "a round trip pays back no more currency1 than it paid in");
 }
 
-// SS-HL-30: no stable pool call but a deposit or sweep moves the protocol's tokens while it has no pool shares.
-// SCOPE: a core holding a share row of its own is not covered.
+// SS-HL-30: of pool calls, only deposits and sweeps move the protocol's tokens absent shares and escrow.
+// SCOPE: a core holding a share row or an escrowed leg of its own is not covered.
 rule hlSsCoreBalanceMovesOnlyByDepositOrSweep(env e, method f, calldataarg args, address token)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHookValidState(e);
 
-    bool coreOwnsNoShares = ghostSsShares256[ghostSsCore] == 0 && ghostSsPendingShares256[ghostSsCore] == 0;
+    bool coreOwnsNoShares = ghostSsShares256[ghostSsCore] == 0 && ghostSsPendingShares256[ghostSsCore] == 0
+        && ghostSsEscrowZeroOf256[ghostSsCore] == 0 && ghostSsEscrowOneOf256[ghostSsCore] == 0;
     mathint balanceBefore = ghostERC20Balances128[token][ghostSsCore];
 
     f(e, args);
@@ -381,7 +384,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
         "the core's tokens move through the hook only on a deposit or a sweep");
 }
 
-// SS-HL-31: a deposit in a funded stable pool mints the whole supply's share of the invariant's rise, floored.
+// SS-HL-31: a later deposit mints no fewer shares than the invariant's rise gives, rounded down.
 rule hlSsLaterDepositMintsTheWholeSupplysShareOfTheRise(env e, BaseCustomAccounting.AddLiquidityParams params) {
     setupssAMMHookValidState(e);
 
@@ -399,7 +402,7 @@ rule hlSsLaterDepositMintsTheWholeSupplysShareOfTheRise(env e, BaseCustomAccount
         "a joiner gets no less than its share of the rise, rounded down");
 }
 
-// SS-HL-32: with two 18-decimal tokens, a swap ends at the first reserve that restores the curve's invariant.
+// SS-HL-32: with 18-decimal tokens, paying swaps end at the solved or first reserve restoring the invariant.
 rule hlSsSwapSettlesWhereTheInvariantIsFirstRestored(env e, address sender, PoolIdLibrary.PoolKey key,
     Hooks.SwapParams params, bytes hookData)
 {

@@ -5,10 +5,10 @@ import "../setup/core/MetaVifi_solo.spec";
 import "../setup/core/MetaVifi_baseline_cuts.spec";
 import "../setup/core/MetaVifi_high_level_definitions.spec";
 
-// MV-UT-259: a hub or headroom move leaves the books nav sums, and the parked books, as they were.
+// MV-HL-325: a hub or headroom move changes neither the books' NAV sums nor the parked tokens.
 // NOTE: This scene models nav free per call, so the rule states the books nav reads, not nav itself: the float,
 // fee share, hub and headroom on the spot arm, the float, escrow, hub and fee share on the exit arm.
-rule utMvAHubOrHeadroomMoveLeavesTheBooksNavSums(env e, method f, calldataarg args)
+rule hlMvAHubOrHeadroomMoveLeavesTheBooksNavSums(env e, method f, calldataarg args)
 filtered { f -> f.selector == sig:pushToHub(bytes32, uint256).selector
     || f.selector == sig:pullFromHub(bytes32, uint256).selector
     || f.selector == sig:deployHubToHeadroom(bytes32, uint256).selector

@@ -31,23 +31,18 @@ function requireWfMarkListAsPushed(env e) {
     address v1 = _WaterfallMark.venueAt(1);
     address v2 = _WaterfallMark.venueAt(2);
     address v3 = _WaterfallMark.venueAt(3);
-    address v4 = _WaterfallMark.venueAt(4);
     require(n <= AYC_MAX_VENUES_CVL(), "SAFE: listAdapter lists at most four venues");
     requireWfMarkEntryAsPushed(e, n > 0, v0);
     requireWfMarkEntryAsPushed(e, n > 1, v1);
     requireWfMarkEntryAsPushed(e, n > 2, v2);
     requireWfMarkEntryAsPushed(e, n > 3, v3);
-    requireWfMarkEntryAsPushed(e, n > 4, v4);
     require(n > 1 => v1 != v0, "SAFE: listAdapter refuses a venue already listed");
     require(n > 2 => (v2 != v0 && v2 != v1), "SAFE: listAdapter refuses a venue already listed");
     require(n > 3 => (v3 != v0 && v3 != v1 && v3 != v2), "SAFE: listAdapter refuses a venue already listed");
-    require(n > 4 => (v4 != v0 && v4 != v1 && v4 != v2 && v4 != v3),
-        "SAFE: listAdapter refuses a venue already listed");
     mathint reads = (n > 0 ? to_mathint(currentContract.ayc.params[v0].readGas) : 0)
         + (n > 1 ? to_mathint(currentContract.ayc.params[v1].readGas) : 0)
         + (n > 2 ? to_mathint(currentContract.ayc.params[v2].readGas) : 0)
-        + (n > 3 ? to_mathint(currentContract.ayc.params[v3].readGas) : 0)
-        + (n > 4 ? to_mathint(currentContract.ayc.params[v4].readGas) : 0);
+        + (n > 3 ? to_mathint(currentContract.ayc.params[v3].readGas) : 0);
     require(AYC_NEEDED_GAS_N_CVL(n, reads) <= AYC_TX_GAS_CAP_CVL(),
         "SAFE: _requireFits keeps one mark within a transaction");
 }
@@ -64,13 +59,13 @@ function requireWfMarkEntryAsPushed(env e, bool onList, address v) {
     }
 }
 
-// Every gasleft() read is at least fund's floor for one ask at the caps' top: two reads of 1,200,000 and two writes
-// of 3,000,000 with the 1/64 reserve (AycLib._requireAsk, _withReserve), under the 2^24 the transaction is held to.
-hook GAS uint256 g {
-    require(g >= 8533334, "SCOPE: the call holds fund's gas floor at every ask");
-}
+// fund's gas floor is the skipped-venue payout's named condition (MV_GAS_COVERS_BOTH_ASKS), over its spec's gas hook.
 
-// NOTE: The rule as written, over the setup above, and the two reaches of its skip from the same start.
+// NOTE: The rule as written, over the setup above, the revert rule of each of its conditions, and the two reaches of
+// its skip from the same start.
 use rule rvMvFundSkipsAVenueThatRefusesToPay;
+use rule rvMvFundRefusesWhenTheSecondVenueHoldsLessThanItDelivers;
+use rule rvMvFundRefusesWhenIdleAndTheSecondVenueFallShort;
+use rule rvMvFundRefusesWhenTheGasMissesAVenuesAsk;
 use rule rcMvFundCanDrawOnTheSecondVenueAfterTheFirstRefusesToPay;
 use rule rcMvFundCanDrawOnTheSecondVenueAfterTheFirstIsSilent;

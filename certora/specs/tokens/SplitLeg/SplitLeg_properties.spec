@@ -5,7 +5,7 @@ import "setup/SplitLeg_definitions.spec";
 
 // --- variable_transitions ---
 
-// SL-VT-01: a token balance falls only by its holder's transfer, an allowed transferFrom or a protocol burn.
+// SL-VT-01: ⭐ a balance falls only by its holder's transfer, an allowed transferFrom or a protocol burn.
 rule vtSlBalanceFallsOnlyByItsHoldersMoveASpendOrACoreBurn(env e, env eFunc, method f, calldataarg args,
     address holder)
 filtered { f -> !EXCLUDED_FUNCTION_SL(f) } {
@@ -29,7 +29,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SL(f) } {
         "no one but the holder, a spender or the core lowers a balance");
 }
 
-// SL-VT-02: a holder's token balance rises only by a transfer, a transferFrom or a mint by the protocol.
+// SL-VT-02: a balance rises only by a transfer, a transferFrom or a protocol mint.
 rule vtSlBalanceRisesOnlyByATransferOrACoreMint(env e, env eFunc, method f, calldataarg args, address holder)
 filtered { f -> !EXCLUDED_FUNCTION_SL(f) } {
     SETUP_SL(e, eFunc);
@@ -80,7 +80,7 @@ filtered { f -> !EXCLUDED_FUNCTION_SL(f) } {
         "no door but approve raises what a spender may take");
 }
 
-// SL-VT-05: an allowance on the token falls only by its owner's approve or by its spender's transferFrom.
+// SL-VT-05: an allowance falls only by its owner's approve or its spender's transferFrom.
 rule vtSlAllowanceFallsOnlyByItsOwnerOrItsSpender(env e, env eFunc, method f, calldataarg args, address owner,
     address spender)
 filtered { f -> !EXCLUDED_FUNCTION_SL(f) } {
@@ -100,17 +100,17 @@ filtered { f -> !EXCLUDED_FUNCTION_SL(f) } {
         "an allowance falls only by its owner or its spender");
 }
 
-// --- unit_tests ---
+// --- high_level ---
 
-// SL-UT-01: the token reports 18 decimals.
-rule utSlDecimalsAreEighteen(env e) {
+// SL-HL-01: the token reports 18 decimals.
+rule hlSlDecimalsAreEighteen(env e) {
     setupSplitLegValidState(e);
 
     assert(decimals(e) == 18, "a leg amount carries eighteen decimal places");
 }
 
-// SL-UT-02: a mint of the token credits the receiver with exactly the minted amount.
-rule utSlMintCreditsTheReceiverByTheAmount(env e, address to, uint256 amount) {
+// SL-HL-02: a mint of the token credits the receiver with exactly the minted amount.
+rule hlSlMintCreditsTheReceiverByTheAmount(env e, address to, uint256 amount) {
     setupSplitLegValidState(e);
 
     mathint receiverBefore = balanceOf(e, to);
@@ -122,8 +122,8 @@ rule utSlMintCreditsTheReceiverByTheAmount(env e, address to, uint256 amount) {
     assert(receiverAfter == receiverBefore + amount, "the receiver gains what the core mints, no more and no less");
 }
 
-// SL-UT-03: a mint of the token raises its total supply by exactly the minted amount.
-rule utSlMintRaisesTheSupplyByTheAmount(env e, address to, uint256 amount) {
+// SL-HL-03: a mint of the token raises its total supply by exactly the minted amount.
+rule hlSlMintRaisesTheSupplyByTheAmount(env e, address to, uint256 amount) {
     setupSplitLegValidState(e);
 
     mathint supplyBefore = totalSupply(e);
@@ -135,8 +135,8 @@ rule utSlMintRaisesTheSupplyByTheAmount(env e, address to, uint256 amount) {
     assert(supplyAfter == supplyBefore + amount, "the supply grows by what the core mints, no more and no less");
 }
 
-// SL-UT-04: a mint of the token moves no balance but the receiver's.
-rule utSlMintMovesNoOtherBalance(env e, address to, uint256 amount, address other) {
+// SL-HL-04: a mint of the token moves no balance but the receiver's.
+rule hlSlMintMovesNoOtherBalance(env e, address to, uint256 amount, address other) {
     setupSplitLegValidState(e);
 
     mathint otherBefore = balanceOf(e, other);
@@ -148,8 +148,8 @@ rule utSlMintMovesNoOtherBalance(env e, address to, uint256 amount, address othe
     assert(other != to => otherAfter == otherBefore, "every other holder keeps its balance through a mint");
 }
 
-// SL-UT-05: a burn of the token debits the holder by exactly the burnt amount.
-rule utSlBurnDebitsTheHolderByTheAmount(env e, address from, uint256 amount) {
+// SL-HL-05: a burn of the token debits the holder by exactly the burnt amount.
+rule hlSlBurnDebitsTheHolderByTheAmount(env e, address from, uint256 amount) {
     setupSplitLegValidState(e);
 
     mathint holderBefore = balanceOf(e, from);
@@ -161,8 +161,8 @@ rule utSlBurnDebitsTheHolderByTheAmount(env e, address from, uint256 amount) {
     assert(holderAfter == holderBefore - amount, "the holder loses what the core burns, no more and no less");
 }
 
-// SL-UT-06: a burn of the token lowers its total supply by exactly the burnt amount.
-rule utSlBurnLowersTheSupplyByTheAmount(env e, address from, uint256 amount) {
+// SL-HL-06: a burn of the token lowers its total supply by exactly the burnt amount.
+rule hlSlBurnLowersTheSupplyByTheAmount(env e, address from, uint256 amount) {
     setupSplitLegValidState(e);
 
     mathint supplyBefore = totalSupply(e);
@@ -174,8 +174,8 @@ rule utSlBurnLowersTheSupplyByTheAmount(env e, address from, uint256 amount) {
     assert(supplyAfter == supplyBefore - amount, "the supply shrinks by what the core burns, no more and no less");
 }
 
-// SL-UT-07: a burn of the token moves no balance but the holder's.
-rule utSlBurnMovesNoOtherBalance(env e, address from, uint256 amount, address other) {
+// SL-HL-07: a burn of the token moves no balance but the holder's.
+rule hlSlBurnMovesNoOtherBalance(env e, address from, uint256 amount, address other) {
     setupSplitLegValidState(e);
 
     mathint otherBefore = balanceOf(e, other);
@@ -187,8 +187,8 @@ rule utSlBurnMovesNoOtherBalance(env e, address from, uint256 amount, address ot
     assert(other != from => otherAfter == otherBefore, "every other holder keeps its balance through a burn");
 }
 
-// SL-UT-08: a burn of the token leaves every allowance as it was.
-rule utSlBurnLeavesEveryAllowanceUnchanged(env e, address from, uint256 amount, address owner, address spender) {
+// SL-HL-08: a burn of the token leaves every allowance as it was.
+rule hlSlBurnLeavesEveryAllowanceUnchanged(env e, address from, uint256 amount, address owner, address spender) {
     setupSplitLegValidState(e);
 
     mathint allowanceBefore = allowance(e, owner, spender);
@@ -200,8 +200,8 @@ rule utSlBurnLeavesEveryAllowanceUnchanged(env e, address from, uint256 amount, 
     assert(allowanceAfter == allowanceBefore, "a burn spends no allowance");
 }
 
-// SL-UT-09: a transfer of the token moves no balance but the sender's and the receiver's.
-rule utSlTransferMovesNoThirdPartyBalance(env e, address to, uint256 amount, address third) {
+// SL-HL-09: a transfer of the token moves no balance but the sender's and the receiver's.
+rule hlSlTransferMovesNoThirdPartyBalance(env e, address to, uint256 amount, address third) {
     setupSplitLegValidState(e);
 
     mathint thirdBefore = balanceOf(e, third);
@@ -214,8 +214,8 @@ rule utSlTransferMovesNoThirdPartyBalance(env e, address to, uint256 amount, add
         "a transfer moves no third party's balance");
 }
 
-// SL-UT-10: a transferFrom of the token moves no balance but the holder's and the receiver's.
-rule utSlTransferFromMovesNoThirdPartyBalance(env e, address from, address to, uint256 amount, address third) {
+// SL-HL-10: a transferFrom of the token moves no balance but the holder's and the receiver's.
+rule hlSlTransferFromMovesNoThirdPartyBalance(env e, address from, address to, uint256 amount, address third) {
     setupSplitLegValidState(e);
 
     mathint thirdBefore = balanceOf(e, third);
@@ -228,8 +228,8 @@ rule utSlTransferFromMovesNoThirdPartyBalance(env e, address from, address to, u
         "a transferFrom moves no third party's balance");
 }
 
-// SL-UT-11: a transferFrom of the token never spends an unlimited allowance.
-rule utSlTransferFromKeepsAnUnlimitedAllowance(env e, address from, address to, uint256 amount) {
+// SL-HL-11: a transferFrom of the token never spends an unlimited allowance.
+rule hlSlTransferFromKeepsAnUnlimitedAllowance(env e, address from, address to, uint256 amount) {
     setupSplitLegValidState(e);
 
     mathint allowanceBefore = allowance(e, from, e.msg.sender);
@@ -244,7 +244,7 @@ rule utSlTransferFromKeepsAnUnlimitedAllowance(env e, address from, address to, 
 
 // --- reverts ---
 
-// SL-RV-01: only a non-protocol caller, a zero receiver, an overflowing supply or sent ether makes a mint fail.
+// SL-RV-01: a mint fails only for a non-protocol caller, zero receiver, supply overflow or ether.
 rule rvSlMintFailsOnlyForAStrangerAZeroReceiverAnOverflowOrEther(env e, env eCall, address to, uint256 amount) {
     setupSplitLegValidState(e);
 
@@ -262,7 +262,31 @@ rule rvSlMintFailsOnlyForAStrangerAZeroReceiverAnOverflowOrEther(env e, env eCal
         "mint fails only for a stranger, zero receiver, overflow or ether");
 }
 
-// SL-RV-02: a burn fails only for a non-protocol caller, a zero holder, a short balance or ether.
+// SL-RV-01a: a mint of the token to the zero address is refused.
+rule rvSlMintRefusesAZeroReceiver(env e, env eCall, address to, uint256 amount) {
+    setupSplitLegValidState(e);
+
+    bool zeroReceiver = to == 0;
+
+    mint@withrevert(eCall, to, amount);
+    bool reverted = lastReverted;
+
+    assert(zeroReceiver => reverted, "a mint to the zero address is turned away");
+}
+
+// SL-RV-01b: a mint of the token that sends ether is refused.
+rule rvSlMintRefusesEther(env e, env eCall, address to, uint256 amount) {
+    setupSplitLegValidState(e);
+
+    bool withEther = eCall.msg.value != 0;
+
+    mint@withrevert(eCall, to, amount);
+    bool reverted = lastReverted;
+
+    assert(withEther => reverted, "a mint that sends ether is turned away");
+}
+
+// SL-RV-02: a burn fails only for a non-protocol caller, zero holder, short balance or ether.
 rule rvSlBurnFailsOnlyForAStrangerAZeroHolderAShortBalanceOrEther(env e, env eCall, address from, uint256 amount) {
     setupSplitLegValidState(e);
 
@@ -278,6 +302,44 @@ rule rvSlBurnFailsOnlyForAStrangerAZeroHolderAShortBalanceOrEther(env e, env eCa
 
     assert(reverted => stranger || zeroHolder || shortBalance || withEther,
         "a core burn of a funded nonzero holder without ether goes through");
+}
+
+// SL-RV-02a: a burn of the token from the zero address is refused.
+rule rvSlBurnRefusesAZeroHolder(env e, env eCall, address from, uint256 amount) {
+    setupSplitLegValidState(e);
+
+    bool zeroHolder = from == 0;
+
+    burn@withrevert(eCall, from, amount);
+    bool reverted = lastReverted;
+
+    assert(zeroHolder => reverted, "a burn from the zero address is turned away");
+}
+
+// SL-RV-02b: a burn of the token above the holder's balance is refused.
+rule rvSlBurnRefusesAShortBalance(env e, env eCall, address from, uint256 amount) {
+    setupSplitLegValidState(e);
+
+    mathint holderBefore = balanceOf(e, from);
+
+    bool shortBalance = holderBefore < to_mathint(amount);
+
+    burn@withrevert(eCall, from, amount);
+    bool reverted = lastReverted;
+
+    assert(shortBalance => reverted, "a burn above the holder's balance is turned away");
+}
+
+// SL-RV-02c: a burn of the token that sends ether is refused.
+rule rvSlBurnRefusesEther(env e, env eCall, address from, uint256 amount) {
+    setupSplitLegValidState(e);
+
+    bool withEther = eCall.msg.value != 0;
+
+    burn@withrevert(eCall, from, amount);
+    bool reverted = lastReverted;
+
+    assert(withEther => reverted, "a burn that sends ether is turned away");
 }
 
 // SL-RV-03: a mint of the token refuses every caller but the protocol.
@@ -306,10 +368,10 @@ rule rvSlBurnRefusesAStranger(env e, address from, uint256 amount) {
 
 // --- access_control ---
 
-// SL-AC-01: the token's total supply moves only when the protocol calls.
+// SL-AC-01: ⭐ the token's total supply moves only when the protocol calls.
 rule acSlSupplyMovesOnlyWhenTheCoreCalls(env e, env eFunc, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SL(f) } {
-    SETUP_SL(e, eFunc);
+    SETUP_FULL_SL(e, eFunc);
 
     mathint supplyBefore = ghostSlTotalSupply256;
 
@@ -355,4 +417,110 @@ rule rvSlTransferFailsOnlyForAShortBalanceAZeroReceiverOrEther(env e, env eCall,
 
     assert(reverted => shortBalance || zeroReceiver || withEther,
         "a funded holder's transfer to a nonzero receiver without ether goes through");
+}
+
+// SL-RV-05a: a transfer of the token above the sender's balance is refused.
+rule rvSlTransferRefusesAShortBalance(env e, env eCall, address to, uint256 amount) {
+    setupSplitLegValidState(e);
+    require(eCall.msg.sender != 0, "SAFE: no call comes from the zero address");
+
+    mathint senderBefore = balanceOf(e, eCall.msg.sender);
+
+    bool shortBalance = senderBefore < to_mathint(amount);
+
+    transfer@withrevert(eCall, to, amount);
+    bool reverted = lastReverted;
+
+    assert(shortBalance => reverted, "a transfer above the sender's balance is turned away");
+}
+
+// SL-RV-05b: a transfer of the token to the zero address is refused.
+rule rvSlTransferRefusesAZeroReceiver(env e, env eCall, address to, uint256 amount) {
+    setupSplitLegValidState(e);
+    require(eCall.msg.sender != 0, "SAFE: no call comes from the zero address");
+
+    bool zeroReceiver = to == 0;
+
+    transfer@withrevert(eCall, to, amount);
+    bool reverted = lastReverted;
+
+    assert(zeroReceiver => reverted, "a transfer to the zero address is turned away");
+}
+
+// SL-RV-06: transferFrom fails only for a short balance or allowance, zero holder or receiver, or ether.
+rule rvSlTransferFromFailsOnlyForAShortBalanceAShortAllowanceAZeroAccountOrEther(env e, env eCall, address from,
+    address to, uint256 amount)
+{
+    setupSplitLegValidState(e);
+    require(eCall.msg.sender != 0, "SAFE: no call comes from the zero address");
+
+    mathint holderBefore = balanceOf(e, from);
+    mathint allowanceBefore = allowance(e, from, eCall.msg.sender);
+
+    bool shortBalance = holderBefore < to_mathint(amount);
+    bool shortAllowance = allowanceBefore < to_mathint(amount);
+    bool zeroAccount = from == 0 || to == 0;
+    bool withEther = eCall.msg.value != 0;
+
+    transferFrom@withrevert(eCall, from, to, amount);
+    bool reverted = lastReverted;
+
+    assert(reverted => shortBalance || shortAllowance || zeroAccount || withEther,
+        "a funded, allowed transferFrom without ether goes through");
+}
+
+// SL-RV-06a: a transferFrom of the token above the holder's balance is refused.
+rule rvSlTransferFromRefusesAShortBalance(env e, env eCall, address from, address to, uint256 amount) {
+    setupSplitLegValidState(e);
+    require(eCall.msg.sender != 0, "SAFE: no call comes from the zero address");
+
+    mathint holderBefore = balanceOf(e, from);
+
+    bool shortBalance = holderBefore < to_mathint(amount);
+
+    transferFrom@withrevert(eCall, from, to, amount);
+    bool reverted = lastReverted;
+
+    assert(shortBalance => reverted, "a transferFrom above the holder's balance is turned away");
+}
+
+// SL-RV-06b: a transferFrom of the token above the caller's allowance is refused.
+rule rvSlTransferFromRefusesAShortAllowance(env e, env eCall, address from, address to, uint256 amount) {
+    setupSplitLegValidState(e);
+    require(eCall.msg.sender != 0, "SAFE: no call comes from the zero address");
+
+    mathint allowanceBefore = allowance(e, from, eCall.msg.sender);
+
+    bool shortAllowance = allowanceBefore < to_mathint(amount);
+
+    transferFrom@withrevert(eCall, from, to, amount);
+    bool reverted = lastReverted;
+
+    assert(shortAllowance => reverted, "a transferFrom above the caller's allowance is turned away");
+}
+
+// SL-RV-06c: a transferFrom of the token from the zero address is refused.
+rule rvSlTransferFromRefusesAZeroHolder(env e, env eCall, address from, address to, uint256 amount) {
+    setupSplitLegValidState(e);
+    require(eCall.msg.sender != 0, "SAFE: no call comes from the zero address");
+
+    bool zeroHolder = from == 0;
+
+    transferFrom@withrevert(eCall, from, to, amount);
+    bool reverted = lastReverted;
+
+    assert(zeroHolder => reverted, "a transferFrom from the zero address is turned away");
+}
+
+// SL-RV-06d: a transferFrom of the token to the zero address is refused.
+rule rvSlTransferFromRefusesAZeroReceiver(env e, env eCall, address from, address to, uint256 amount) {
+    setupSplitLegValidState(e);
+    require(eCall.msg.sender != 0, "SAFE: no call comes from the zero address");
+
+    bool zeroReceiver = to == 0;
+
+    transferFrom@withrevert(eCall, from, to, amount);
+    bool reverted = lastReverted;
+
+    assert(zeroReceiver => reverted, "a transferFrom to the zero address is turned away");
 }

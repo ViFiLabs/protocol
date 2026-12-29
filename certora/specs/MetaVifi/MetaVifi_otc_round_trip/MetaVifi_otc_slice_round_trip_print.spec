@@ -5,9 +5,10 @@ import "../../shared/tokens/erc20.spec";
 import "../../oracle/OracleGate/setup/OracleGate_cvl.spec";
 import "../setup/otc/MetaVifi_otc_slice_definitions.spec";
 
-// MV-UT-141: an OTC round trip across one print in the same block pays out no more USDC than it took.
+// MV-HL-251: a full OTC round trip across one print within 25% never gains USDC.
 // NOTE: One print moves the model's rate within the widest band, in one block.
-rule utMvAnOtcRoundTripAcrossAPrintPaysOutNoMoreThanItTook(env e, bytes32 ccy, uint256 usdIn, uint256 printRate) {
+// UNSAFE: a print within 25%, all the FT sold back; we lose larger prints and part sales
+rule hlMvAnOtcRoundTripAcrossAPrintPaysOutNoMoreThanItTook(env e, bytes32 ccy, uint256 usdIn, uint256 printRate) {
     address gate = _OtcSlice.rateSourceOf(ccy);
     mathint rateBefore = ghostOgCvlRate256[gate][ccy];
 
@@ -26,7 +27,7 @@ rule utMvAnOtcRoundTripAcrossAPrintPaysOutNoMoreThanItTook(env e, bytes32 ccy, u
         "a round trip across one print pays out at most the USDC it took");
 }
 
-// MV-RC-218: a round trip across one print in the same block can sell back all the FT it bought.
+// MV-RC-218: a same-block round trip across one print can sell back all the FT it bought.
 rule rcMvAnOtcRoundTripAcrossAPrintCanSellBackAllItsFt(env e, bytes32 ccy, uint256 usdIn, uint256 printRate) {
     address gate = _OtcSlice.rateSourceOf(ccy);
     mathint rateBefore = ghostOgCvlRate256[gate][ccy];

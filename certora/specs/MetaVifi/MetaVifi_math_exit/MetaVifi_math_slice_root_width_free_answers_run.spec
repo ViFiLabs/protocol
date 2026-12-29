@@ -17,7 +17,7 @@ methods {
 
 // NOTE: The rule as written; the free answers cover every value the code returns, so a pass holds for the exact ones,
 // while a counterexample's answers are checked against the exact integers before it is read.
-use rule utMvTheExitRootSizesEveryExitOfTheAdmittedWidths;
+use rule hlMvTheExitRootSizesEveryExitOfTheAdmittedWidths;
 
 // PROVER: mulDiv's refusals as the library has them, a zero denominator and a quotient past 256 bits, then any quotient
 override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathint denominator, bool roundingUp)

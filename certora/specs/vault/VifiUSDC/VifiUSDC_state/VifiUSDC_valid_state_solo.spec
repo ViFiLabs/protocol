@@ -1,10 +1,10 @@
-// The core's reserve always matches the unpaid funding of priced epochs still open for claims. Own file: its own definitions.
+// The core's reserve matches the unpaid funding of the bound vault's priced epochs still open for claims. Own file: its own definitions.
 
 import "VifiUSDC_valid_state.spec";
 import "../setup/core/VifiUSDC_solo.spec";
 import "../setup/core/VifiUSDC_valid_state_solo_definitions.spec";
 
-// VU-VS-38: if each claimer's share fits (assumed), the reserve matches priced open epochs' unpaid funding.
+// VU-VS-38: if claimers' shares fit (assumed), the reserve matches the bound vault's open epochs' unpaid funding.
 // NOTE: Proved on the whole rule's run at every call but withdraw, decided by a run of its own with mulDiv bracketed.
 invariant reservationIsWhatOpenEpochsHoldFunded(env e)
     ghostMvCvlAResU256 == VU_OPEN_RESERVATION_USUM()

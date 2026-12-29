@@ -4,11 +4,11 @@ import "setup/ViFiFactory_create_currency_ngn_point_definitions.spec";
 // whose name sorts later.
 using OracleGate as _Gate;
 
-// --- unit_tests ---
+// --- reverts ---
 
-// VF-UT-03a: at the NGN point, a creation that names a rate source other than the OracleGate never completes.
+// VF-RV-04: ⭐ with the client's config, NGN's creation refuses any rate source but the OracleGate.
 // NOTE: The completed creation's rule turned around: the door checks the rate source before any pool opens.
-rule utVfACreationAtTheNgnPointWithAnotherRateSourceIsRefused(env e, ViFiFactory.CurrencyParams p) {
+rule rvVfACreationAtTheNgnPointWithAnotherRateSourceIsRefused(env e, ViFiFactory.CurrencyParams p) {
     requireTheNgnAdmission(e, p);
     require(p.rateSource != _Gate, "SCOPE: the creation names a rate source other than the gate");
 

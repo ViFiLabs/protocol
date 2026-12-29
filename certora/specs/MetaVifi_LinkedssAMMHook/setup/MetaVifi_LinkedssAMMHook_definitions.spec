@@ -7,7 +7,7 @@ methods {
 // The scene's parametric doors: the core's eight Guarantor, rent and swap doors and the hook's swap entry.
 // SCOPE: the hook's other entries admit only the core or unimplemented callbacks; syncTheta admits only the hook
 // SCOPE: the core's two swap doors run in confs of their own, every other door in valid_state.conf
-// UNSAFE: this delivery checks no invariant across the contraction swap door
+// UNSAFE: no contraction is checked for the rent debt, theta clock and rent book invariants
 // UNSAFE: expansion swaps with an OTC desk forward fill are unchecked; no path of this scene runs the fill's booking
 definition EXCLUDED_FUNCTION_MS(method f) returns bool =
     f.isView || f.isPure || f.isFallback

@@ -1,11 +1,12 @@
-// Entry file for the relist reach rules over the core's start. Own file: that premise.
+// Entry file for the relist reach rules from one start with two listed venues. Own file: that start.
 
 import "MetaVifi_reverts_relist_retired.spec";
 import "../MetaVifi_state/MetaVifi_valid_state.spec";
 import "../setup/core/MetaVifi_admitted_start_definitions.spec";
+import "../setup/venues/MetaVifi_relist_two_venues_point_definitions.spec";
 
-// The core's setup word for word, then the core's start, whose listing bounds hold a listed venue's gas caps inside
-// the bounds listAdapter and stepAdapterCap check, so a reach does not start from caps they refuse.
+// The core's setup word for word, then the core's start and in it one real state: a venue closed after it lost all its
+// USDC, a venue never funded, and a caller the governance lets delist and list.
 override function setupMetaVifi(env e) {
     setupEnv(e);
     setupBoundariesMetaVifi();
@@ -28,9 +29,16 @@ override function setupMetaVifi(env e) {
         && !ghostMvAycClosed[v]
         && ghostMvAycMarked256[v] == 0
     ), "UNSAFE: a venue outside the two pinned venues was never listed, so every row of it is empty");
-    requireMvAdmittedStart(e);
+    // the core's start without its two lists of invariants, all of which the fixed figures below meet
+    requireMvStartListingBounds();
+    requireMvStartVpammKeyAsBuilt();
+    requireMvStartUsdcAsWired();
+    requireMvStartStandInCounters();
+    mvRelistTwoVenuesStart(e);
 }
 
-// NOTE: The rules as written, over the setup above.
+// NOTE: The rules as written, over the setup above; their other run file takes any start.
+// NOTE: The new listing's values stay free, and so do the venue's answers to the listing's own questions, all but its
+// rounding bound.
 use rule rcMvAVenueDelistedWithoutAPrincipalCanBeListedAgain;
 use rule rcMvAVenueDelistedWithAPrincipalIsRefusedAListing;

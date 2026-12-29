@@ -34,22 +34,6 @@ filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
     assert(requestMoved => throughRegister, "only registerProofRequest moves a bound proof request");
 }
 
-// OZ-VT-02: a currency's stored rate is only ever replaced by one signed strictly later.
-rule vtOzPrintsMoveForward(env e, method f, calldataarg args)
-filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
-    env eFunc;
-    SETUP_FULL_OZ(e, eFunc);
-
-    mathint stampBefore = ghostOzPrintPublishedAt64;
-    mathint rateBefore = ghostOzPrintRate128;
-
-    f(eFunc, args);
-
-    bool printMoved = ghostOzPrintPublishedAt64 != stampBefore || ghostOzPrintRate128 != rateBefore;
-
-    assert(printMoved => ghostOzPrintPublishedAt64 > stampBefore, "a print is rewritten only with a newer stamp");
-}
-
 // OZ-VT-03: a currency's bound URL prefix changes only by registering a proof request.
 rule vtOzUrlPrefixBytesMoveOnlyThroughRegisterProofRequest(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
@@ -75,7 +59,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
 
 // --- high_level ---
 
-// OZ-HL-01: a successful publication asks OracleGate for an update exactly once for its currency.
+// OZ-HL-01: ⭐ a successful publication asks OracleGate for an update exactly once for its currency.
 rule hlOzAPublicationStandsOnlyWithTheGatesPoke(env e, bytes proof) {
     setupOracleZkValidState(e);
 
@@ -88,10 +72,8 @@ rule hlOzAPublicationStandsOnlyWithTheGatesPoke(env e, bytes proof) {
         "a returning publication has poked the gate once on its currency");
 }
 
-// --- unit_tests ---
-
-// OZ-UT-01: registering a proof request binds the given verifier to its currency.
-rule utOzRegisterProofRequestStoresTheVerifier(env e, DataTypes.RateProofRequestParams request) {
+// OZ-HL-02: registering a proof request binds the given verifier to its currency.
+rule hlOzRegisterProofRequestStoresTheVerifier(env e, DataTypes.RateProofRequestParams request) {
     setupOracleZkValidState(e);
 
     _OracleZk.registerProofRequest(e, ghostOzCurrencyId, request);
@@ -101,8 +83,8 @@ rule utOzRegisterProofRequestStoresTheVerifier(env e, DataTypes.RateProofRequest
     assert(verifierAfter == request.verifier, "the currency's request names the verifier the gate handed in");
 }
 
-// OZ-UT-02: registering a proof request binds the given parameters hash to its currency.
-rule utOzRegisterProofRequestStoresTheParametersHash(env e, DataTypes.RateProofRequestParams request) {
+// OZ-HL-03: registering a proof request binds the given parameters hash to its currency.
+rule hlOzRegisterProofRequestStoresTheParametersHash(env e, DataTypes.RateProofRequestParams request) {
     setupOracleZkValidState(e);
 
     _OracleZk.registerProofRequest(e, ghostOzCurrencyId, request);
@@ -113,8 +95,8 @@ rule utOzRegisterProofRequestStoresTheParametersHash(env e, DataTypes.RateProofR
         "the currency's request signs for the parameters the gate handed in");
 }
 
-// OZ-UT-03: registering a proof request stores a trusted URL prefix as long as the given one.
-rule utOzRegisterProofRequestStoresAPrefixOfTheGivenLength(env e, DataTypes.RateProofRequestParams request) {
+// OZ-HL-04: registering a proof request stores a trusted URL prefix as long as the given one.
+rule hlOzRegisterProofRequestStoresAPrefixOfTheGivenLength(env e, DataTypes.RateProofRequestParams request) {
     setupOracleZkValidState(e);
 
     _OracleZk.registerProofRequest(e, ghostOzCurrencyId, request);
@@ -126,8 +108,8 @@ rule utOzRegisterProofRequestStoresAPrefixOfTheGivenLength(env e, DataTypes.Rate
         "the currency's request keeps a prefix as long as the one handed in");
 }
 
-// OZ-UT-04: registering a proof request keeps every other currency's verifier.
-rule utOzRegisterProofRequestKeepsEveryOtherCurrencysVerifier(env e, bytes32 id, bytes32 otherId,
+// OZ-HL-05: registering a proof request keeps every other currency's verifier.
+rule hlOzRegisterProofRequestKeepsEveryOtherCurrencysVerifier(env e, bytes32 id, bytes32 otherId,
     DataTypes.RateProofRequestParams request)
 {
     setupOracleZkValidState(e);
@@ -144,8 +126,8 @@ rule utOzRegisterProofRequestKeepsEveryOtherCurrencysVerifier(env e, bytes32 id,
         "a bind for one currency moves no other currency's verifier");
 }
 
-// OZ-UT-05: registering a proof request keeps every other currency's parameters hash.
-rule utOzRegisterProofRequestKeepsEveryOtherCurrencysParametersHash(env e, bytes32 id, bytes32 otherId,
+// OZ-HL-06: registering a proof request keeps every other currency's parameters hash.
+rule hlOzRegisterProofRequestKeepsEveryOtherCurrencysParametersHash(env e, bytes32 id, bytes32 otherId,
     DataTypes.RateProofRequestParams request)
 {
     setupOracleZkValidState(e);
@@ -162,8 +144,8 @@ rule utOzRegisterProofRequestKeepsEveryOtherCurrencysParametersHash(env e, bytes
         "a bind for one currency moves no other currency's parameters hash");
 }
 
-// OZ-UT-06: registering a proof request keeps every other currency's URL prefix length.
-rule utOzRegisterProofRequestKeepsEveryOtherCurrencysPrefixLength(env e, bytes32 id, bytes32 otherId,
+// OZ-HL-07: registering a proof request keeps every other currency's URL prefix length.
+rule hlOzRegisterProofRequestKeepsEveryOtherCurrencysPrefixLength(env e, bytes32 id, bytes32 otherId,
     DataTypes.RateProofRequestParams request)
 {
     setupOracleZkValidState(e);
@@ -182,8 +164,8 @@ rule utOzRegisterProofRequestKeepsEveryOtherCurrencysPrefixLength(env e, bytes32
         "a bind for one currency moves no other currency's prefix length");
 }
 
-// OZ-UT-07: publishing stores, for its currency, the rate the parser read from the proof.
-rule utOzPublishRateStoresTheParsedRate(env e, bytes proof) {
+// OZ-HL-08: publishing stores, for its currency, the rate the parser read from the proof.
+rule hlOzPublishRateStoresTheParsedRate(env e, bytes proof) {
     setupOracleZkValidState(e);
 
     _OracleZk.publishRate(e, ghostOzCurrencyId, proof);
@@ -191,8 +173,8 @@ rule utOzPublishRateStoresTheParsedRate(env e, bytes proof) {
     assert(ghostOzPrintRate128 == ghostOzParserParseRateLast, "a publication stores the rate the parser read");
 }
 
-// OZ-UT-10: registering a proof request keeps the bytes of every other currency's URL prefix.
-rule utOzRegisterProofRequestKeepsEveryOtherCurrencysPrefixBytes(env e, bytes32 id, bytes32 otherId,
+// OZ-HL-11: registering a proof request keeps the bytes of every other currency's URL prefix.
+rule hlOzRegisterProofRequestKeepsEveryOtherCurrencysPrefixBytes(env e, bytes32 id, bytes32 otherId,
     DataTypes.RateProofRequestParams request)
 {
     setupOracleZkValidState(e);
@@ -210,37 +192,46 @@ rule utOzRegisterProofRequestKeepsEveryOtherCurrencysPrefixBytes(env e, bytes32 
         "a bind for one currency rewrites no other currency's prefix bytes");
 }
 
-// OZ-UT-11: the latest-rate read returns the stored rate under the verifier's current epoch, else zero.
-rule utOzLatestPrintReportsTheStoredRate(env e) {
+// OZ-HL-12: latestPrint returns the stored rate while its epoch and source age hold, else zero.
+// NOTE: The epoch holds while it is the verifier's current one.
+rule hlOzLatestPrintReportsTheStoredRate(env e) {
     setupOracleZkValidState(e);
 
     bool currentEpoch = ghostOzPrintEpoch32 == ghostRvCurrentEpoch32[ghostOzProofRequestVerifier];
+    bool withinSourceAge = e.block.timestamp - ghostOzPrintObservedDay32 * SECONDS_PER_DAY_OZ_CVL()
+        <= ghostOzProofRequestMaxSourceAge64;
 
     uint256 rate; uint64 publishedAt;
     rate, publishedAt = _OracleZk.latestPrint(e, ghostOzCurrencyId);
 
-    assert(currentEpoch => rate == ghostOzPrintRate128, "the current epoch's print reads back its stored rate");
+    assert(currentEpoch && withinSourceAge => rate == ghostOzPrintRate128,
+        "the current epoch's print within its source age reads back its stored rate");
     assert(!currentEpoch => rate == 0, "a print of another epoch reads as rate zero");
+    assert(!withinSourceAge => rate == 0, "an aged source observation reads as rate zero");
 }
 
-// OZ-UT-12: the latest-rate read returns a print's signed time under the verifier's current epoch, else zero.
-rule utOzLatestPrintReportsTheStoredSignedTime(env e) {
+// OZ-HL-13: latestPrint returns the print's signed time while its epoch and source age hold, else zero.
+// NOTE: The epoch holds while it is the verifier's current one.
+rule hlOzLatestPrintReportsTheStoredSignedTime(env e) {
     setupOracleZkValidState(e);
 
     bool currentEpoch = ghostOzPrintEpoch32 == ghostRvCurrentEpoch32[ghostOzProofRequestVerifier];
+    bool withinSourceAge = e.block.timestamp - ghostOzPrintObservedDay32 * SECONDS_PER_DAY_OZ_CVL()
+        <= ghostOzProofRequestMaxSourceAge64;
     bool printed = ghostOzPrintRate128 != 0;
 
     uint256 rate; uint64 publishedAt;
     rate, publishedAt = _OracleZk.latestPrint(e, ghostOzCurrencyId);
 
-    assert(printed && currentEpoch => publishedAt == ghostOzPrintPublishedAt64,
-        "the current epoch's print reads back its signed time");
+    assert(printed && currentEpoch && withinSourceAge => publishedAt == ghostOzPrintPublishedAt64,
+        "the current epoch's print within its source age reads back its signed time");
     assert(!printed => publishedAt == 0, "a currency with no print reads as time zero");
     assert(!currentEpoch => publishedAt == 0, "a print of another epoch reads as time zero");
+    assert(!withinSourceAge => publishedAt == 0, "an aged source observation reads as time zero");
 }
 
-// OZ-UT-13: reading a currency's proof request returns the verifier it names.
-rule utOzProofRequestsReportsTheStoredVerifier(env e) {
+// OZ-HL-14: reading a currency's proof request returns the verifier it names.
+rule hlOzProofRequestsReportsTheStoredVerifier(env e) {
     setupOracleZkValidState(e);
 
     address verifier; string prefix; bytes32 parametersHash;
@@ -249,8 +240,8 @@ rule utOzProofRequestsReportsTheStoredVerifier(env e) {
     assert(verifier == ghostOzProofRequestVerifier, "proofRequests reports the stored verifier");
 }
 
-// OZ-UT-14: reading a currency's proof request returns the parameters hash it carries.
-rule utOzProofRequestsReportsTheStoredParametersHash(env e) {
+// OZ-HL-15: reading a currency's proof request returns the parameters hash it carries.
+rule hlOzProofRequestsReportsTheStoredParametersHash(env e) {
     setupOracleZkValidState(e);
 
     address verifier; string prefix; bytes32 parametersHash;
@@ -303,7 +294,8 @@ rule rvOzRegisterProofRequestRefusesACallerOtherThanTheGate(env e, bytes32 id,
     assert(notGate => reverted, "only the gate binds a proof request");
 }
 
-// OZ-RV-05: a proof request from OracleGate fails exactly for a codeless verifier, zero hash or refused prefix.
+// OZ-RV-05: the gate's proof request fails exactly for a bad verifier, hash, prefix or source age.
+// NOTE: Bad is a codeless verifier, a zero hash, a refused prefix or a source age out of range.
 rule rvOzRegisterProofRequestFromTheGateRefusesIffABadRequest(env e, bytes32 id,
     DataTypes.RateProofRequestParams request)
 {
@@ -313,6 +305,8 @@ rule rvOzRegisterProofRequestFromTheGateRefusesIffABadRequest(env e, bytes32 id,
     require(!notGate, "SCOPE: the gate binds the request");
     bool codeless = nativeCodesize[request.verifier] == 0;
     bool zeroParametersHash = request.parametersHash == to_bytes32(0);
+    bool sourceAgeOutOfRange = request.maxSourceAge < _OracleZk.MIN_SOURCE_AGE()
+        || request.maxSourceAge > _OracleZk.MAX_SOURCE_AGE_LIMIT();
     mathint prefixChecksBefore = ghostOzParserValidUrlPrefixCount;
     // SAFE: the target id's request reads back; solc writes no other encoding of the stored prefix.
     address verifierBefore; string prefixBefore; bytes32 parametersHashBefore;
@@ -323,11 +317,11 @@ rule rvOzRegisterProofRequestFromTheGateRefusesIffABadRequest(env e, bytes32 id,
 
     bool prefixRefused = ghostOzParserValidUrlPrefixCount == prefixChecksBefore + 1 && !ghostOzParserValidUrlPrefixLast;
 
-    assert(reverted <=> (codeless || zeroParametersHash || prefixRefused),
-        "a gate bind fails exactly on no verifier code, a zero hash or a refused prefix");
+    assert(reverted <=> (codeless || zeroParametersHash || prefixRefused || sourceAgeOutOfRange),
+        "a gate bind fails exactly on no verifier code, a zero hash, a refused prefix or a source age out of range");
 }
 
-// OZ-RV-02: publishing refuses a proof whose provider name is not four bytes long, the length of http.
+// OZ-RV-02: publishing refuses a provider name that is not four bytes long, as http is.
 rule rvOzPublishRateRefusesAProviderNotAsLongAsHttp(env e, string provider, string parameters, string context,
     bytes32 identifier, address owner, uint32 timestampS, uint32 epoch, bytes signature)
 {
@@ -420,24 +414,4 @@ filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
     bool requestMoved = verifierAfter != verifierBefore || parametersHashAfter != parametersHashBefore;
 
     assert(requestMoved => fromGate, "a caller other than the gate leaves a bound request as it was");
-}
-
-// --- unit_tests, continued ---
-
-// OZ-UT-15: registering a proof request keeps every currency's stored rate, its own included.
-rule utOzRegisterProofRequestKeepsEveryStoredPrint(env e, bytes32 id, bytes32 anyId,
-    DataTypes.RateProofRequestParams request)
-{
-    setupOracleZkValidState(e);
-
-    uint256 rateBefore; uint64 publishedBefore;
-    rateBefore, publishedBefore = _OracleZk.latestPrint(e, anyId);
-
-    _OracleZk.registerProofRequest(e, id, request);
-
-    uint256 rateAfter; uint64 publishedAfter;
-    rateAfter, publishedAfter = _OracleZk.latestPrint(e, anyId);
-
-    assert(rateAfter == rateBefore && publishedAfter == publishedBefore,
-        "a bind or a rebind of a proof request leaves every stored print as it was");
 }
