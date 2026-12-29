@@ -13,7 +13,7 @@ Files:
 - `Permit2_cvl.spec`: canonical Permit2 as VifiKeeper calls it at genesis: its gates kept, the signature a free verdict
   per owner.
 - `PoolManager_cvl.spec`: no scene compiles the v4 PoolManager: its callers meet it through these answers, keyed by the
-  PoolManager address.
+  PoolManager address. Its one swap is the vpAMM hook's.
 - `PoolManager_removal_tie_none.spec`: the removal tie for a scene that compiles no core: no position of the core, so
   nothing to tie.
 - `ReclaimVerifier_cvl.spec`: the Reclaim verifiers: a free verdict, and an epoch only a rotation moves.
@@ -26,3 +26,5 @@ Files:
 - `VifiGovernance_cvl.spec`: VifiGovernance's canCall and isCurator as ghost answers keyed by the full question.
 - `VifiKeeper_cvl.spec`: VifiKeeper's markYield as the vault calls it before a price: recorded, may refuse, moves
   nothing here.
+- `vpAMMHook_cvl.spec`: the vpAMM hook's reserve ledger and stored price as ghosts, with its deposit, withdraw and swap
+  pricing restated. The hook's claim balance is not modelled.
