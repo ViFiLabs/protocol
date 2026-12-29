@@ -17,19 +17,31 @@ from check_event_surface import strip_comments
 DECLARATION = re.compile(r"(abstract\s+)?\bcontract\s+(\w+)\s+is\s+([^{]*)\{")
 
 
-def proxied_contracts(sources):
-    """The deployable contracts in sources that take OpenZeppelin's initializer, themselves or through a base declared
-    in sources. Each of them runs behind a proxy."""
+def declarations(sources):
+    """Each contract in sources that names a base: whether it can be deployed, and the names in its base list."""
     declared = {}
     for source in sources:
         for abstract, name, bases in DECLARATION.findall(strip_comments(source)):
             declared[name] = (not abstract, set(re.findall(r"\w+", bases)))
-    marked = {"Initializable", "UUPSUpgradeable"}
+    return declared
+
+
+def proxied_contracts(sources):
+    """The deployable contracts in sources that take OpenZeppelin's initializer or a logic identity, themselves or
+    through a base declared in sources. Each of them runs behind a proxy."""
+    declared = declarations(sources)
+    marked = {"Initializable", "UUPSUpgradeable", "LogicId"}
     while True:
         more = {name for name, (_, bases) in declared.items() if bases & marked} - marked
         if not more:
             return {name for name, (deployable, _) in declared.items() if deployable and name in marked}
         marked |= more
+
+
+def sources():
+    """The text of every first-party source."""
+    return [source.read_text(encoding="utf-8") for source in (ROOT / "src").rglob("*.sol")
+            if "mocks" not in source.parts]
 
 
 def word(label="uint256"):
@@ -92,9 +104,12 @@ class BaselineTest(unittest.TestCase):
     def test_the_baseline_holds_one_entry_for_each_named_contract(self):
         self.assertEqual(sorted(self.baseline), sorted(layout.CONTRACTS))
 
+    def test_every_registry_target_ends_with_its_key(self):
+        for name, (target, _) in layout.CONTRACTS.items():
+            self.assertTrue(target.endswith(f".sol:{name}"), f"{name} is checked against {target}")
+
     def test_every_initializable_contract_under_src_is_named(self):
-        found = proxied_contracts(source.read_text(encoding="utf-8") for source in (ROOT / "src").rglob("*.sol")
-                                  if "mocks" not in source.parts)
+        found = proxied_contracts(sources())
         self.assertIn("MetaVifi", found)
         self.assertEqual(sorted(found - set(layout.CONTRACTS)), [])
 
@@ -139,12 +154,21 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(layout.compare(self.baseline, new), [])
 
 
+class UpgradeBaseTest(unittest.TestCase):
+    def test_only_the_core_and_the_shared_base_take_uups_upgrades_directly(self):
+        direct = {name for name, (_, bases) in declarations(sources()).items() if "UUPSUpgradeable" in bases}
+        self.assertEqual(sorted(direct), ["MetaVifi", "UUPSLogic"])
+
+
 class ProxiedContractsTest(unittest.TestCase):
     def test_a_contract_that_inherits_the_initializer_through_a_base_is_found(self):
         base = "abstract contract GateStorage is IGate, Initializable {}"
         middle = "abstract contract GateBase is GateStorage {}"
         leaves = "contract Gate is GateBase {} contract Plain is IGate {} // contract Note is Initializable {}"
         self.assertEqual(proxied_contracts([leaves, middle, base]), {"Gate"})
+
+    def test_a_contract_with_a_logic_identity_is_found(self):
+        self.assertEqual(proxied_contracts(["contract Hook is BaseHook, LogicId {}"]), {"Hook"})
 
 
 class CompareTest(unittest.TestCase):

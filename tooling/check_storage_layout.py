@@ -15,9 +15,10 @@ A new proxied contract adds its entry to CONTRACTS and records its first baselin
 
 Run with no argument to check the build against the baseline. Run with --write to record appended rows. --write refuses
 any change that is not an append, and it needs a baseline: add --init to record the first one, of the whole file or of a
-contract that CONTRACTS newly names. --init allows no other change. Run with --against FILE to check the build against
-the baseline of another release, the one the proxies run: appended rows pass, and a contract that FILE does not hold is
-reported and not checked.
+contract that CONTRACTS newly names. --init lets no other kind of change through, and rows appended to a recorded
+contract are recorded in the same run. Run with --against FILE to check the build against the baseline of another
+release, the one the proxies run: appended rows pass, and a contract that FILE does not hold is reported and not
+checked.
 """
 
 import argparse
