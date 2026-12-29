@@ -390,12 +390,13 @@ library Deploy {
         return toml.readAddress(key);
     }
 
-    /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them,
-    /// so they are expected to be timelock or multisig contracts. A key there is refused before the
-    /// broadcast; the Curator, Allocator and Guardian may be held by keys.
+    /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them, and
+    /// the Guardian runs every core upgrade. All three are expected to be timelock or multisig contracts.
+    /// A key there is refused before the broadcast; the Curator and Allocator may be held by keys.
     function checkGovernanceCode(VifiGovernance.Appointment memory a) internal view {
         require(a.admin.code.length != 0, "governance admin");
         require(a.owner.code.length != 0, "governance owner");
+        require(a.guardian.code.length != 0, "governance guardian");
     }
 
     /// @dev The deploy key must leave every seat when genesis closes.

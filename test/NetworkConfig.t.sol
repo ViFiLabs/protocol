@@ -550,12 +550,18 @@ contract NetworkConfigTest is Test {
         wrapper.checkGovernanceCode(a);
     }
 
-    /// @dev Only the Admin and the Owner are expected to be contracts; the other three may be keys.
-    function test_checkGovernanceCode_acceptsCodelessCuratorAllocatorGuardian() public view {
+    function test_checkGovernanceCode_refusesACodelessGuardian() public {
+        VifiGovernance.Appointment memory a = _codedAppointment();
+        a.guardian = makeAddr("eoa guardian");
+        vm.expectRevert(bytes("governance guardian"));
+        wrapper.checkGovernanceCode(a);
+    }
+
+    /// @dev The Curator and the Allocator may be keys.
+    function test_checkGovernanceCode_acceptsCodelessCuratorAllocator() public view {
         VifiGovernance.Appointment memory a = _codedAppointment();
         a.curator = address(0xC0);
         a.allocator = address(0xA1);
-        a.guardian = address(0x6A);
         wrapper.checkGovernanceCode(a);
     }
 

@@ -50,10 +50,11 @@
 #
 # CAVEATS:
 #
-# - admin and owner must be CONTRACTS, and genesis refuses either with no code
-#   (Deploy.checkGovernanceCode). Both act with zero execution delay, and the
-#   Guardian cannot cancel them, because its veto covers only the Curator and
-#   the Allocator.
+# - admin, owner and guardian must be CONTRACTS, and genesis refuses any with
+#   no code (Deploy.checkGovernanceCode). Admin and owner act with zero
+#   execution delay, and the Guardian cannot cancel them, because its veto
+#   covers only the Curator and the Allocator. The Guardian runs every core
+#   upgrade, so a lost key there would end upgrades.
 # - NO ROLE IS FORCED ON ANOTHER'S HOLDER: the curator is not made an
 #   allocator. AccessManager still lets one principal hold several roles, and
 #   nothing prevents the owner appointing a curator as an allocator too.
