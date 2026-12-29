@@ -64,13 +64,13 @@ abstract contract ShortfallLogs is ForcedTerminationFixture {
     // so the next enforceTermination closes it
     function _breachUntilDue() internal {
         ssAMMHook hook = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
-        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 depth = hook.invariantD();
         uint256 standing = meta.theta(id);
         uint256 target = THETA_MIN / 2;
         vm.mockCall(
             address(hook),
-            abi.encodeWithSelector(ssAMMHook.reserves.selector),
-            abi.encode(Math.mulDiv(r0, target, standing), Math.mulDiv(r1, target, standing))
+            abi.encodeWithSelector(ssAMMHook.invariantD.selector),
+            abi.encode(Math.mulDiv(depth, target, standing))
         );
         assertLt(meta.theta(id), THETA_MIN, "theta is under its floor");
 

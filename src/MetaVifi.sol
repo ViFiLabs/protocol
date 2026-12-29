@@ -67,9 +67,14 @@ interface IssAMMHook {
     function totalShares() external view returns (uint256);
     function bindCurrency(address metaVifi, bytes32 id) external;
     function settleRent(address holder) external returns (uint256 owed);
-    function reserves() external view returns (uint256 r0, uint256 r1);
-    function wadScales() external view returns (uint256 s0, uint256 s1);
-    function amplification() external view returns (uint256);
+    /// @notice Returns the pool's invariant D, WAD. The core reads theta as this over the currency's genesis D
+    /// @dev A swap moves it, so it is not a price. Every ssAMM curve keeps these rules, or theta and every path that
+    /// reads theta go wrong. It never reverts and uses bounded gas, whatever the reserves hold. An empty or one-sided
+    /// pool reads zero. It is never above the sum of the two reserves in WAD. Wherever the curve can solve D, and to
+    /// within its rounding: two equal reserves of x WAD read 2x, k times both reserves reads k times D, and a swap
+    /// never lowers it
+    /// @return The invariant, WAD
+    function invariantD() external view returns (uint256);
 }
 
 // Converts USDC's 6 dp to the 18 dp of the token legs and every protocol quantity. File level so

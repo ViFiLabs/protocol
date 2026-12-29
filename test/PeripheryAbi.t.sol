@@ -84,7 +84,7 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         _read(hook, 0x3a98ef39, "", WORD); // totalShares()
         _read(hook, 0xce7c2ac2, abi.encode(issuer), WORD); // shares(address)
         _read(hook, 0x2d9d5336, abi.encode(issuer), WORD); // pendingShares(address)
-        _read(hook, 0x75172a8b, "", 2 * WORD); // reserves()
+        _read(hook, 0x47cd4fbe, "", WORD); // invariantD()
         _read(hook, 0x685150b8, "", 2 * WORD); // wadScales()
         _read(hook, 0x9d0ee77b, abi.encode(Addresses.CNGN), WORD); // wadScale(address)
         _read(hook, 0x455611f2, "", WORD); // amplification()

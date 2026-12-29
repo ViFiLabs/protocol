@@ -16,7 +16,6 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook, PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 
 /// @notice Termination and what follows it: the loss raise that can force it, the terminal unwind, holders'
@@ -311,15 +310,9 @@ library TerminationLib {
         return Math.mulDiv(_invariant(c), 1e18, genesisD);
     }
 
-    /// @dev The ssAMM pool's D over the hook's reserves scaled to WAD at its amplification, never reverting. D
-    /// is solved in key order, then in reverse order; a pool that settles neither way reads the sum of its
-    /// reserves. The invariant never exceeds that sum, so that fallback cannot read low, and a dust pool's sum
-    /// is dust. An empty or one-sided pool reads zero
+    /// @dev The ssAMM pool's D, as its hook's curve solves it. An empty or one-sided pool reads zero
     function _invariant(DataTypes.Currency storage c) private view returns (uint256) {
-        IssAMMHook hook = IssAMMHook(address(c.ssammKey.hooks));
-        (uint256 r0, uint256 r1) = hook.reserves();
-        (uint256 s0, uint256 s1) = hook.wadScales();
-        return ssAMMMath.readD(r0 * s0, r1 * s1, hook.amplification());
+        return IssAMMHook(address(c.ssammKey.hooks)).invariantD();
     }
 
     /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's

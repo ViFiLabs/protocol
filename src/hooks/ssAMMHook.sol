@@ -694,8 +694,8 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         // forge-lint: disable-next-line(unsafe-typecast) , rOut - amountOut is at most rOut, itself a uint128
         uint128 newOut = uint128(rOut - amountOut);
         (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
-        // The core's theta solves D on the stored reserves in key order first, so a swap whose stored state that
-        // solve cannot settle reverts here.
+        // invariantD solves D on the stored reserves in key order first, so a swap whose stored state that solve
+        // cannot settle reverts here.
         ssAMMMath.d(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
         // The core's theta reads this pool's invariant, so the core re-measures it after every swap.
         IThetaSync(metaVifi).syncTheta(currencyId);
@@ -830,5 +830,13 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// the pool's own frozen factor rather than a live decimals() read
     function wadScales() external view returns (uint256 scale0, uint256 scale1) {
         return (wadScale0, wadScale1);
+    }
+
+    /// @notice Returns the pool's invariant D over both reserves scaled to WAD, at the pool's amplification
+    /// @dev The core's theta read. Never reverts. D is solved in key order, then in reverse order, and a pool
+    /// that settles neither way reads the sum of its reserves. The invariant never exceeds that sum, so that
+    /// fallback cannot read low, and a dust pool's sum is dust. An empty or one-sided pool reads zero
+    function invariantD() external view returns (uint256) {
+        return ssAMMMath.readD(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
     }
 }

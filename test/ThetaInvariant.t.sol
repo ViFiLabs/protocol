@@ -16,6 +16,7 @@ import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+import {ssAMMSlots} from "test/utils/ssAMMSlots.sol";
 
 using CoreStateLib for MetaVifi;
 
@@ -451,7 +452,8 @@ contract ThetaInvariantTest is ForkFixture {
 
     /// @notice A pool the key order cannot settle but the reverse order can, here a skew of a billion to one, reads
     /// its true invariant and blocks nothing: a swap, a deposit, a withdrawal and the door all go through. The
-    /// core's reading of the pool is what is varied; the pool's own books are untouched
+    /// skew is stored in the hook for the read alone; the actions run on the pool's own books, with the hook
+    /// answering that invariant
     function test_theta_aPoolOnlyTheReverseOrderSettlesReadsItsInvariantAndBlocksNothing() public {
         (uint256 s0, uint256 s1) = hook.wadScales();
         uint256 r0 = 1e9 * 1e18 / s0;
@@ -461,11 +463,14 @@ contract ThetaInvariantTest is ForkFixture {
         assertFalse(keyOk, "not vacuous: the key order cannot settle this skew at the pool's amplification");
         assertTrue(reverseOk, "and the reverse order can");
         (uint256 depositFt, uint256 depositFiat) = _shareOfPool(100);
-        vm.mockCall(address(hook), abi.encodeWithSelector(ssAMMHook.reserves.selector), abi.encode(r0, r1));
+        (uint256 book0, uint256 book1) = hook.reserves();
+        ssAMMSlots.storeReserves(hook, uint128(r0), uint128(r1));
 
         uint256 expected = Math.mulDiv(dReverse, 1e18, meta.genesisDOf(id));
         assertGt(expected, THETA_MIN, "not vacuous: the pool is over the floor");
         assertEq(meta.theta(id), expected, "the read is the reverse order's invariant, not zero");
+        ssAMMSlots.storeReserves(hook, uint128(book0), uint128(book1));
+        vm.mockCall(address(hook), abi.encodeWithSelector(ssAMMHook.invariantD.selector), abi.encode(dReverse));
         _swapIn(PROVISION / 100);
         _depositB(depositFt, depositFiat);
         (DataTypes.ThetaOutcome outcome,) = keeper.enforceTermination(id);
@@ -477,12 +482,12 @@ contract ThetaInvariantTest is ForkFixture {
         assertEq(meta.thetaBreachedAtOf(id), 0, "a tenth of the book gone leaves no breach");
     }
 
-    /// @notice Whatever the pool reports, the core's reads never revert, and theta is the library's read of the
-    /// reserves: an empty or one-sided pool reads zero, any other the first order that settles or else the sum
+    /// @notice Whatever reserves the hook holds, the core's reads never revert, and theta is the library's read of
+    /// them: an empty or one-sided pool reads zero, any other the first order that settles or else the sum
     /// forge-config: pr.fuzz.runs = 256
     /// forge-config: ci.fuzz.runs = 512
     function test_fuzz_theta_neverRevertsWhateverThePoolReports(uint128 r0, uint128 r1) public {
-        vm.mockCall(address(hook), abi.encodeWithSelector(ssAMMHook.reserves.selector), abi.encode(r0, r1));
+        ssAMMSlots.storeReserves(hook, r0, r1);
 
         uint256 theta = meta.theta(id);
         meta.terminationPending();
