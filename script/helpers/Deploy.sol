@@ -390,12 +390,19 @@ library Deploy {
         return toml.readAddress(key);
     }
 
-    /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them,
-    /// so they are expected to be timelock or multisig contracts. A key there is refused before the
-    /// broadcast; the Curator, Allocator and Guardian may be held by keys.
+    /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them, and
+    /// the Guardian runs every core upgrade. All three are expected to be timelock or multisig contracts.
+    /// A key there is refused before the broadcast; the Curator and Allocator may be held by keys.
     function checkGovernanceCode(VifiGovernance.Appointment memory a) internal view {
-        require(a.admin.code.length != 0, "governance admin");
-        require(a.owner.code.length != 0, "governance owner");
+        require(_isContract(a.admin), "governance admin");
+        require(_isContract(a.owner), "governance owner");
+        require(_isContract(a.guardian), "governance guardian");
+    }
+
+    /// @dev A key with an EIP-7702 delegation holds 23 bytes of code that start with 0xef0100. It is still a key.
+    function _isContract(address account) private view returns (bool) {
+        bytes memory code = account.code;
+        return code.length != 0 && !(code.length == 23 && bytes3(code) == 0xef0100);
     }
 
     /// @dev The deploy key must leave every seat when genesis closes.
@@ -481,7 +488,7 @@ library Deploy {
     }
 
     /// @dev `[ayc.ramp]`, the exposure-cap ramp. Unguarded here for `resolveMaxGamma`'s reason:
-    /// `MetaVifi`'s constructor refuses zero and anything outside the compiled ramp by name
+    /// `MetaVifi.initialize` refuses zero and anything outside the compiled ramp by name
     /// (`AYC__RampOutOfRange`).
     function resolveRamp(string memory toml) internal pure returns (DataTypes.RampParams memory r) {
         r.initialBps = _tolerantUint(toml, ".ayc.ramp.initial_bps");
@@ -1081,7 +1088,7 @@ library Deploy {
     /*                     Upgrade authority                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The timelock that alone may upgrade the core or lock its upgrades.
+    /// @notice The timelock that alone may upgrade the core.
     /// @dev `proposer` queues an upgrade and may cancel it, `executor` runs it after `delay` and may also
     /// cancel it. `deployer` holds the timelock's admin only long enough to grant that second cancel right,
     /// then renounces it, which leaves the timelock as its own admin. A change of delay or of roles is
@@ -1119,8 +1126,9 @@ library Deploy {
     /// until `sweepRoles`.
     /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
-    /// whose whole privileged surface is bricked with no way back -- `Core__GovernanceHasNoCode` is
-    /// that refusal, and forge runs it in simulation before broadcasting anything.
+    /// whose whole privileged surface is bricked until an upgrade replaces the logic --
+    /// `Core__GovernanceHasNoCode` is that refusal, and forge runs it in simulation before
+    /// broadcasting anything.
     function metaVifi(
         uint256 rrMax,
         address usdc,

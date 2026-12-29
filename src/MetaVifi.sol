@@ -111,7 +111,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     IPoolManager public immutable poolManager;
 
     /// @notice VifiGovernance, which answers every role-gated call on this contract
-    /// @dev Immutable and with no setter: role holders rotate inside VifiGovernance, never this pointer
+    /// @dev No setter: role holders rotate inside VifiGovernance. Only an upgrade can change this pointer
     address internal immutable i_governance;
 
     /// @notice The longest single pause, seconds, at most MAX_PAUSE_DURATION
@@ -177,7 +177,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     /// @dev The reserve ratio above which convertExcessHeadroom moves headroom back to the hub, WAD
     uint256 internal immutable i_rrMax;
 
-    /// @dev The only address that may upgrade the core or lock upgrades: the upgrade timelock
+    /// @dev The only address that may upgrade the core: the upgrade timelock
     address internal immutable i_upgrader;
 
     /// @inheritdoc ICustodian
@@ -267,10 +267,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     /// @dev Appended after every earlier slot: the layout is append-only. Written only where the books are read: a
     /// raise that leaves a remainder sets it, and a raise or a mark that finds none clears it
     uint256 internal pendingLossSince;
-
-    /// @inheritdoc ICoreUpgrade
-    /// @dev Appended after every earlier slot: the layout is append-only. Set once and never cleared
-    bool public upgradesLocked;
 
     modifier onlyVault() {
         _onlyVault();
@@ -469,14 +465,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
         AycLib.initRamp(ayc, _ramp);
     }
 
-    /// @inheritdoc ICoreUpgrade
-    function lockUpgrades() external {
-        _onlyUpgrader();
-        if (upgradesLocked) revert Errors.Core__UpgradesLocked();
-        upgradesLocked = true;
-        emit ICoreUpgrade.UpgradesLocked();
-    }
-
     /// @dev Refused while a guarded call is running, and _authorizeUpgrade adds the other refusals
     function upgradeToAndCall(address newImplementation, bytes memory data) public payable override nonReentrant {
         super.upgradeToAndCall(newImplementation, data);
@@ -486,11 +474,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
         if (msg.sender != i_upgrader) revert Errors.Core__NotAuthorized(msg.sender, msg.sig);
     }
 
-    function _authorizeUpgrade(address) internal view override {
+    function _authorizeUpgrade(address newImplementation) internal view override {
         _onlyUpgrader();
-        if (upgradesLocked) revert Errors.Core__UpgradesLocked();
         // Inside an open v4 lock, new code would take over part way through an operation.
         if (TransientStateLibrary.isUnlocked(poolManager)) revert Errors.Core__UpgradeDuringLock();
+        // Logic built with another upgrader would hand it the proxy: no delay, or no upgrade ever again.
+        address next = ICoreUpgrade(newImplementation).upgrader();
+        if (next != i_upgrader) revert Errors.Core__UpgraderChanged(next);
     }
 
     /// @dev Brings id's theta breach clock up to now. Called at the end of every write that can move theta

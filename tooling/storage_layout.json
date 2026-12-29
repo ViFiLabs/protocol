@@ -1,0 +1,1386 @@
+{
+ "core": [
+  {
+   "label": "aU",
+   "slot": 0,
+   "offset": 0,
+   "type": {
+    "type": "uint256",
+    "encoding": "inplace",
+    "bytes": 32
+   }
+  },
+  {
+   "label": "tU",
+   "slot": 1,
+   "offset": 0,
+   "type": {
+    "type": "uint256",
+    "encoding": "inplace",
+    "bytes": 32
+   }
+  },
+  {
+   "label": "aResU",
+   "slot": 2,
+   "offset": 0,
+   "type": {
+    "type": "uint256",
+    "encoding": "inplace",
+    "bytes": 32
+   }
+  },
+  {
+   "label": "vault",
+   "slot": 3,
+   "offset": 0,
+   "type": {
+    "type": "address",
+    "encoding": "inplace",
+    "bytes": 20
+   }
+  },
+  {
+   "label": "currencies",
+   "slot": 4,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => struct DataTypes.Currency)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "struct DataTypes.Currency",
+     "encoding": "inplace",
+     "bytes": 1024,
+     "members": [
+      {
+       "label": "ft",
+       "slot": 0,
+       "offset": 0,
+       "type": {
+        "type": "contract FT",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "rt",
+       "slot": 1,
+       "offset": 0,
+       "type": {
+        "type": "contract RT",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "rateSource",
+       "slot": 2,
+       "offset": 0,
+       "type": {
+        "type": "contract IRateSource",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "vpammKey",
+       "slot": 3,
+       "offset": 0,
+       "type": {
+        "type": "struct PoolKey",
+        "encoding": "inplace",
+        "bytes": 96,
+        "members": [
+         {
+          "label": "currency0",
+          "slot": 0,
+          "offset": 0,
+          "type": {
+           "type": "Currency",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         },
+         {
+          "label": "currency1",
+          "slot": 1,
+          "offset": 0,
+          "type": {
+           "type": "Currency",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         },
+         {
+          "label": "fee",
+          "slot": 1,
+          "offset": 20,
+          "type": {
+           "type": "uint24",
+           "encoding": "inplace",
+           "bytes": 3
+          }
+         },
+         {
+          "label": "tickSpacing",
+          "slot": 1,
+          "offset": 23,
+          "type": {
+           "type": "int24",
+           "encoding": "inplace",
+           "bytes": 3
+          }
+         },
+         {
+          "label": "hooks",
+          "slot": 2,
+          "offset": 0,
+          "type": {
+           "type": "contract IHooks",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         }
+        ]
+       }
+      },
+      {
+       "label": "ftIsCurrency0",
+       "slot": 6,
+       "offset": 0,
+       "type": {
+        "type": "bool",
+        "encoding": "inplace",
+        "bytes": 1
+       }
+      },
+      {
+       "label": "ssammKey",
+       "slot": 7,
+       "offset": 0,
+       "type": {
+        "type": "struct PoolKey",
+        "encoding": "inplace",
+        "bytes": 96,
+        "members": [
+         {
+          "label": "currency0",
+          "slot": 0,
+          "offset": 0,
+          "type": {
+           "type": "Currency",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         },
+         {
+          "label": "currency1",
+          "slot": 1,
+          "offset": 0,
+          "type": {
+           "type": "Currency",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         },
+         {
+          "label": "fee",
+          "slot": 1,
+          "offset": 20,
+          "type": {
+           "type": "uint24",
+           "encoding": "inplace",
+           "bytes": 3
+          }
+         },
+         {
+          "label": "tickSpacing",
+          "slot": 1,
+          "offset": 23,
+          "type": {
+           "type": "int24",
+           "encoding": "inplace",
+           "bytes": 3
+          }
+         },
+         {
+          "label": "hooks",
+          "slot": 2,
+          "offset": 0,
+          "type": {
+           "type": "contract IHooks",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         }
+        ]
+       }
+      },
+      {
+       "label": "rwaFiat",
+       "slot": 10,
+       "offset": 0,
+       "type": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "issuer",
+       "slot": 11,
+       "offset": 0,
+       "type": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "provision",
+       "slot": 12,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "premium",
+       "slot": 13,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "buffer",
+       "slot": 14,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "gamma",
+       "slot": 15,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "alphaBps",
+       "slot": 16,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "genesisOr",
+       "slot": 17,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "sU",
+       "slot": 18,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "zF",
+       "slot": 19,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "zR",
+       "slot": 20,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "hU",
+       "slot": 21,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "qU",
+       "slot": 22,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "bU",
+       "slot": 23,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "terminated",
+       "slot": 24,
+       "offset": 0,
+       "type": {
+        "type": "bool",
+        "encoding": "inplace",
+        "bytes": 1
+       }
+      },
+      {
+       "label": "lockedD",
+       "slot": 25,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "varqKey",
+       "slot": 26,
+       "offset": 0,
+       "type": {
+        "type": "struct PoolKey",
+        "encoding": "inplace",
+        "bytes": 96,
+        "members": [
+         {
+          "label": "currency0",
+          "slot": 0,
+          "offset": 0,
+          "type": {
+           "type": "Currency",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         },
+         {
+          "label": "currency1",
+          "slot": 1,
+          "offset": 0,
+          "type": {
+           "type": "Currency",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         },
+         {
+          "label": "fee",
+          "slot": 1,
+          "offset": 20,
+          "type": {
+           "type": "uint24",
+           "encoding": "inplace",
+           "bytes": 3
+          }
+         },
+         {
+          "label": "tickSpacing",
+          "slot": 1,
+          "offset": 23,
+          "type": {
+           "type": "int24",
+           "encoding": "inplace",
+           "bytes": 3
+          }
+         },
+         {
+          "label": "hooks",
+          "slot": 2,
+          "offset": 0,
+          "type": {
+           "type": "contract IHooks",
+           "encoding": "inplace",
+           "bytes": 20
+          }
+         }
+        ]
+       }
+      },
+      {
+       "label": "xR",
+       "slot": 29,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "bLossU",
+       "slot": 30,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      },
+      {
+       "label": "sLossU",
+       "slot": 31,
+       "offset": 0,
+       "type": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "label": "currencyIds",
+   "slot": 5,
+   "offset": 0,
+   "type": {
+    "type": "bytes32[]",
+    "encoding": "dynamic_array",
+    "bytes": 32,
+    "base": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "factory",
+   "slot": 6,
+   "offset": 0,
+   "type": {
+    "type": "address",
+    "encoding": "inplace",
+    "bytes": 20
+   }
+  },
+  {
+   "label": "adapter",
+   "slot": 7,
+   "offset": 0,
+   "type": {
+    "type": "contract BaseAYCAdapter",
+    "encoding": "inplace",
+    "bytes": 20
+   }
+  },
+  {
+   "label": "aycMarked",
+   "slot": 8,
+   "offset": 0,
+   "type": {
+    "type": "mapping(address => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "address",
+     "encoding": "inplace",
+     "bytes": 20
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "pausedUntil",
+   "slot": 9,
+   "offset": 0,
+   "type": {
+    "type": "uint256",
+    "encoding": "inplace",
+    "bytes": 32
+   }
+  },
+  {
+   "label": "pausedUntilOf",
+   "slot": 10,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "cosignedAtOf",
+   "slot": 11,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "defendSpentOf",
+   "slot": 12,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "defendWindowStartOf",
+   "slot": 13,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "otcOf",
+   "slot": 14,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => struct DataTypes.OtcState)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "struct DataTypes.OtcState",
+     "encoding": "inplace",
+     "bytes": 64,
+     "members": [
+      {
+       "label": "pFwd",
+       "slot": 0,
+       "offset": 0,
+       "type": {
+        "type": "uint128",
+        "encoding": "inplace",
+        "bytes": 16
+       }
+      },
+      {
+       "label": "floorZF",
+       "slot": 0,
+       "offset": 16,
+       "type": {
+        "type": "uint128",
+        "encoding": "inplace",
+        "bytes": 16
+       }
+      },
+      {
+       "label": "floorZR",
+       "slot": 1,
+       "offset": 0,
+       "type": {
+        "type": "uint128",
+        "encoding": "inplace",
+        "bytes": 16
+       }
+      },
+      {
+       "label": "pRev",
+       "slot": 1,
+       "offset": 16,
+       "type": {
+        "type": "uint128",
+        "encoding": "inplace",
+        "bytes": 16
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "label": "rentPerShare",
+   "slot": 15,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "thetaMinOf",
+   "slot": 16,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "retiredThetaBreachedAtOf",
+   "slot": 17,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "pausedForOf",
+   "slot": 18,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "pauseStartedAtOf",
+   "slot": 19,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "keeper",
+   "slot": 20,
+   "offset": 0,
+   "type": {
+    "type": "address",
+    "encoding": "inplace",
+    "bytes": 20
+   }
+  },
+  {
+   "label": "ayc",
+   "slot": 21,
+   "offset": 0,
+   "type": {
+    "type": "struct DataTypes.AycRegistry",
+    "encoding": "inplace",
+    "bytes": 512,
+    "members": [
+     {
+      "label": "venues",
+      "slot": 0,
+      "offset": 0,
+      "type": {
+       "type": "address[]",
+       "encoding": "dynamic_array",
+       "bytes": 32,
+       "base": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      }
+     },
+     {
+      "label": "listed",
+      "slot": 1,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => bool)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "bool",
+        "encoding": "inplace",
+        "bytes": 1
+       }
+      }
+     },
+     {
+      "label": "params",
+      "slot": 2,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => struct DataTypes.AdmissionParams)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "struct DataTypes.AdmissionParams",
+        "encoding": "inplace",
+        "bytes": 224,
+        "members": [
+         {
+          "label": "exposureCap",
+          "slot": 0,
+          "offset": 0,
+          "type": {
+           "type": "uint256",
+           "encoding": "inplace",
+           "bytes": 32
+          }
+         },
+         {
+          "label": "maxGainBps",
+          "slot": 1,
+          "offset": 0,
+          "type": {
+           "type": "uint256",
+           "encoding": "inplace",
+           "bytes": 32
+          }
+         },
+         {
+          "label": "maxGainRateBps",
+          "slot": 2,
+          "offset": 0,
+          "type": {
+           "type": "uint256",
+           "encoding": "inplace",
+           "bytes": 32
+          }
+         },
+         {
+          "label": "maxAge",
+          "slot": 3,
+          "offset": 0,
+          "type": {
+           "type": "uint256",
+           "encoding": "inplace",
+           "bytes": 32
+          }
+         },
+         {
+          "label": "freezeWindow",
+          "slot": 4,
+          "offset": 0,
+          "type": {
+           "type": "uint256",
+           "encoding": "inplace",
+           "bytes": 32
+          }
+         },
+         {
+          "label": "readGas",
+          "slot": 5,
+          "offset": 0,
+          "type": {
+           "type": "uint256",
+           "encoding": "inplace",
+           "bytes": 32
+          }
+         },
+         {
+          "label": "writeGas",
+          "slot": 6,
+          "offset": 0,
+          "type": {
+           "type": "uint256",
+           "encoding": "inplace",
+           "bytes": 32
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "label": "silentSince",
+      "slot": 3,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => uint256)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      }
+     },
+     {
+      "label": "ramp",
+      "slot": 4,
+      "offset": 0,
+      "type": {
+       "type": "struct DataTypes.RampParams",
+       "encoding": "inplace",
+       "bytes": 128,
+       "members": [
+        {
+         "label": "initialBps",
+         "slot": 0,
+         "offset": 0,
+         "type": {
+          "type": "uint256",
+          "encoding": "inplace",
+          "bytes": 32
+         }
+        },
+        {
+         "label": "stepBps",
+         "slot": 1,
+         "offset": 0,
+         "type": {
+          "type": "uint256",
+          "encoding": "inplace",
+          "bytes": 32
+         }
+        },
+        {
+         "label": "ceilingBps",
+         "slot": 2,
+         "offset": 0,
+         "type": {
+          "type": "uint256",
+          "encoding": "inplace",
+          "bytes": 32
+         }
+        },
+        {
+         "label": "window",
+         "slot": 3,
+         "offset": 0,
+         "type": {
+          "type": "uint256",
+          "encoding": "inplace",
+          "bytes": 32
+         }
+        }
+       ]
+      }
+     },
+     {
+      "label": "capRaisedAt",
+      "slot": 8,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => uint256)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      }
+     },
+     {
+      "label": "exemptionSpent",
+      "slot": 9,
+      "offset": 0,
+      "type": {
+       "type": "bool",
+       "encoding": "inplace",
+       "bytes": 1
+      }
+     },
+     {
+      "label": "closed",
+      "slot": 10,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => bool)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "bool",
+        "encoding": "inplace",
+        "bytes": 1
+       }
+      }
+     },
+     {
+      "label": "pendingGain",
+      "slot": 11,
+      "offset": 0,
+      "type": {
+       "type": "uint256",
+       "encoding": "inplace",
+       "bytes": 32
+      }
+     },
+     {
+      "label": "roundingBound",
+      "slot": 12,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => uint256)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      }
+     },
+     {
+      "label": "roundingCovered",
+      "slot": 13,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => bool)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "bool",
+        "encoding": "inplace",
+        "bytes": 1
+       }
+      }
+     },
+     {
+      "label": "roundingLiability",
+      "slot": 14,
+      "offset": 0,
+      "type": {
+       "type": "uint256",
+       "encoding": "inplace",
+       "bytes": 32
+      }
+     },
+     {
+      "label": "roundingReserve",
+      "slot": 15,
+      "offset": 0,
+      "type": {
+       "type": "uint256",
+       "encoding": "inplace",
+       "bytes": 32
+      }
+     }
+    ]
+   }
+  },
+  {
+   "label": "thetaClockOf",
+   "slot": 37,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => struct DataTypes.ThetaClock)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "struct DataTypes.ThetaClock",
+     "encoding": "inplace",
+     "bytes": 32,
+     "members": [
+      {
+       "label": "breachedAt",
+       "slot": 0,
+       "offset": 0,
+       "type": {
+        "type": "uint40",
+        "encoding": "inplace",
+        "bytes": 5
+       }
+      },
+      {
+       "label": "since",
+       "slot": 0,
+       "offset": 5,
+       "type": {
+        "type": "uint40",
+        "encoding": "inplace",
+        "bytes": 5
+       }
+      },
+      {
+       "label": "heldSince",
+       "slot": 0,
+       "offset": 10,
+       "type": {
+        "type": "uint40",
+        "encoding": "inplace",
+        "bytes": 5
+       }
+      },
+      {
+       "label": "belowFor",
+       "slot": 0,
+       "offset": 15,
+       "type": {
+        "type": "uint40",
+        "encoding": "inplace",
+        "bytes": 5
+       }
+      },
+      {
+       "label": "pausedFor",
+       "slot": 0,
+       "offset": 20,
+       "type": {
+        "type": "uint40",
+        "encoding": "inplace",
+        "bytes": 5
+       }
+      },
+      {
+       "label": "pauseStartedAt",
+       "slot": 0,
+       "offset": 25,
+       "type": {
+        "type": "uint40",
+        "encoding": "inplace",
+        "bytes": 5
+       }
+      },
+      {
+       "label": "below",
+       "slot": 0,
+       "offset": 30,
+       "type": {
+        "type": "bool",
+        "encoding": "inplace",
+        "bytes": 1
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "label": "depthNextAt",
+   "slot": 38,
+   "offset": 0,
+   "type": {
+    "type": "uint256",
+    "encoding": "inplace",
+    "bytes": 32
+   }
+  },
+  {
+   "label": "genesisDOf",
+   "slot": 39,
+   "offset": 0,
+   "type": {
+    "type": "mapping(bytes32 => uint256)",
+    "encoding": "mapping",
+    "bytes": 32,
+    "key": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    },
+    "value": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  },
+  {
+   "label": "pendingLossSince",
+   "slot": 40,
+   "offset": 0,
+   "type": {
+    "type": "uint256",
+    "encoding": "inplace",
+    "bytes": 32
+   }
+  }
+ ],
+ "namespaces": {
+  "vifi.storage.AycLib": {
+   "location": "0xae3e783c6dfcafec82203db0b844b9ab5176768ab4cfc0531347f54e475ecb00",
+   "struct": {
+    "type": "struct AycLib.AycStorage",
+    "encoding": "inplace",
+    "bytes": 64,
+    "members": [
+     {
+      "label": "retired",
+      "slot": 0,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => bool)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "bool",
+        "encoding": "inplace",
+        "bytes": 1
+       }
+      }
+     },
+     {
+      "label": "markedAt",
+      "slot": 1,
+      "offset": 0,
+      "type": {
+       "type": "mapping(address => uint256)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "address",
+        "encoding": "inplace",
+        "bytes": 20
+       },
+       "value": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      }
+     }
+    ]
+   }
+  },
+  "vifi.storage.OtcLib": {
+   "location": "keccak256(abi.encode(uint256(keccak256(\"vifi.storage.OtcLib\")) - 1)) & ~bytes32(uint256(0xff))",
+   "struct": {
+    "type": "struct OtcLib.OtcStorage",
+    "encoding": "inplace",
+    "bytes": 64,
+    "members": [
+     {
+      "label": "snapshotOf",
+      "slot": 0,
+      "offset": 0,
+      "type": {
+       "type": "mapping(bytes32 => uint256)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "bytes32",
+        "encoding": "inplace",
+        "bytes": 32
+       },
+       "value": {
+        "type": "uint256",
+        "encoding": "inplace",
+        "bytes": 32
+       }
+      }
+     },
+     {
+      "label": "netOf",
+      "slot": 1,
+      "offset": 0,
+      "type": {
+       "type": "mapping(bytes32 => struct DataTypes.OtcNet)",
+       "encoding": "mapping",
+       "bytes": 32,
+       "key": {
+        "type": "bytes32",
+        "encoding": "inplace",
+        "bytes": 32
+       },
+       "value": {
+        "type": "struct DataTypes.OtcNet",
+        "encoding": "inplace",
+        "bytes": 32,
+        "members": [
+         {
+          "label": "fiat",
+          "slot": 0,
+          "offset": 0,
+          "type": {
+           "type": "int128",
+           "encoding": "inplace",
+           "bytes": 16
+          }
+         },
+         {
+          "label": "usdc",
+          "slot": 0,
+          "offset": 16,
+          "type": {
+           "type": "int128",
+           "encoding": "inplace",
+           "bytes": 16
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ }
+}
