@@ -50,3 +50,6 @@ rule hlOgAWaitingPriceARebindDropsStaysRefused(env eStart, env eFirst, env eRebi
         && floorAfter == OG_REBIND_POINT_SIGNED(),
         "the dropped price is refused, nothing waits and its signed time stays the floor");
 }
+
+// NOTE: in OG-HL-29a and OG-HL-29b no print is stored for the second poke, so they test the floor view. OG-HL-05a,
+// OG-HL-05b test poke's own check, and OG-VT-19 covers any later rebind.

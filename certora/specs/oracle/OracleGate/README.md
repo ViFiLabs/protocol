@@ -40,7 +40,7 @@ Files:
   move window ends unless it has ended.
 - `OracleGate_valid_state_fixed_clocks_run.spec`: runs the waiting print's clock invariants, with OracleZk and the
   governance as models.
-- `OracleGate_valid_state_pending_order.spec`: a waiting print is signed after the live one, due after it went live,
+- `OracleGate_valid_state_pending_order.spec`: a waiting print is signed after the live and dropped ones, due after it went live,
   held only for registered currencies.
 - `OracleGate_valid_state_pending_row_run.spec`: runs the waiting print's invariants.
 - `OracleGate_valid_state_run.spec`: runs the gate's invariants, with OracleZk and the governance as models.

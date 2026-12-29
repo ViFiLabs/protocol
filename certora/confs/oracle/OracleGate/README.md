@@ -22,6 +22,6 @@ Files:
 - `valid_state.conf`: the gate's invariants, with OracleZk and the governance as models.
 - `valid_state_band_within_budget.conf`: the band within the move budget, and an in-band print refused for the budget.
 - `valid_state_fixed_clocks.conf`: a waiting print's deadline, its age going live, the window end.
-- `valid_state_pending_order.conf`: a waiting print: signed after the live one, due after it, never unregistered.
+- `valid_state_pending_order.conf`: a waiting print: signed after the live and dropped ones, due after it, never unregistered.
 - `valid_state_pending_row.conf`: the waiting print's four invariants.
 - `valid_state_unregistered_row.conf`: the empty row of a currency that is not registered.
