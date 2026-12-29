@@ -77,6 +77,7 @@ function msExampleRegistration(env e) {
 }
 
 // The core's books and tokens after a deposit of 1,000,000 USDC and the registration; the purchase moves none.
+// The pooled and parked figures keep v4's rounding and are not the code's.
 function msExampleBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -87,7 +88,7 @@ function msExampleBooks() {
     require(ghostMvOneCurrencySU256 == 100000000000 && ghostMvOneCurrencyHU256 == 0
         && ghostMvOneCurrencyXR256 == 49999999999999999978180
         && ghostMvOneCurrencyZF256 == MS_PARKED_FIAT() && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the escrow, the pooled redemption tokens and the parked books a registration leaves");
+        "SCOPE: the escrow a registration leaves; the pooled and parked books with v4's rounding kept");
     require(ghostERC20Balances128[ft][_MetaVifi] == MS_PARKED_FIAT() && ghostERC20Balances128[rt][_MetaVifi] == 21820
         && ghostERC20Balances128[rt][pm] == 49999999999999999978180,
         "SCOPE: the core holds the parked tokens, the PoolManager the vpAMM's redemption tokens");
@@ -101,7 +102,7 @@ function msExampleBooks() {
         "SCOPE: the core's idle USDC is the sum of its books");
 }
 
-// The vpAMM as the registration opens it, at the config's premium of 66.45.
+// The vpAMM near genesis at the config's premium of 66.45, v4's rounding kept in its legs.
 function msExampleVpamm() {
     address pm = _MetaVifi.poolManager();
     bytes32 pid = msExamplePoolId();

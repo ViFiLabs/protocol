@@ -1,4 +1,4 @@
-// NGN just after its registration with the desk open both ways: the start of a sale and a way back in one block.
+// NGN near its registration, v4's rounding kept, the desk open both ways: a sale and a way back in one block.
 
 import "MetaVifi_otc_slice_definitions.spec";
 import "../../../shared/libraries/TickMath.spec";
@@ -21,7 +21,7 @@ definition MV_DESK_TRIP_USDC_BACK() returns mathint = 996004000;
 // The two legs' fees, 3.996 USDC.
 definition MV_DESK_TRIP_FEES() returns mathint = 3996000;
 
-// The parked fiat tokens the registration leaves.
+// The parked fiat tokens near genesis: v4's figure, 4 raw units over what the code's registration parks.
 definition MV_DESK_TRIP_PARKED_FIAT() returns mathint = 49173000000000000000000004;
 
 // An address that is no precompile, no low test address, not the core's stand-in and not the desk's library.
@@ -58,7 +58,7 @@ function mvDeskTripBooks(bytes32 ccy) {
         && _OtcSlice.bUOf(ccy) == 0 && _OtcSlice.rentPerShareOf(ccy) == 0,
         "SCOPE: the escrow the registration fills, and no hub, fee or rent yet");
     require(to_mathint(_OtcSlice.zFOf(ccy)) == MV_DESK_TRIP_PARKED_FIAT() && !_OtcSlice.terminatedOf(ccy),
-        "SCOPE: the parked fiat tokens as registered, the currency live");
+        "SCOPE: the parked fiat tokens with v4's rounding kept, the currency live");
     require(_OtcSlice.floatOf() == 907500000000, "SCOPE: the vault float the deposit and the registration leave");
     require(ghostOtcSliceShares256[_OtcSlice.ssammHookOf(ccy)] == 27909000000000000000000000,
         "SCOPE: the stable pool's shares at the Issuer's genesis seed");
@@ -75,7 +75,7 @@ function mvDeskTripDesk(env e, bytes32 ccy) {
         "SCOPE: the desk's record empty, as no trade has touched the core, at a block number past zero");
 }
 
-// The vpAMM as the factory opened it: its key, its price and the core's full-range position, its only liquidity.
+// The vpAMM near genesis: its key, v4's price and position, and its two legs with v4's rounding kept.
 function mvDeskTripPool(bytes32 ccy) {
     address pm = _OtcSlice.poolManagerOf();
     address ft = _OtcSlice.fiatTokenOf(ccy);

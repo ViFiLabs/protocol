@@ -29,7 +29,7 @@ function mvClaimPauseBooks(bytes32 id) {
     require(ghostMvOneCurrencyLockedD256 == 1395449999999999999999 && ghostMvOneCurrencyZF256 == 0
         && ghostMvOneCurrencyZR256 == 0, "SCOPE: the rate the close locks, and nothing parked");
     require(ghostMvOneCurrencyXR256 == 2 && ghostERC20TotalSupply256[ghostMvOneCurrencyRt] == 2,
-        "SCOPE: the two raw redemption tokens the close's rounded pull leaves in the pool");
+        "SCOPE: two raw redemption tokens in the pool, v4's residue; a close leaves none");
     require(!ghostMvOneCurrencyFtIsCurrency0,
         "SCOPE: the fiat token is the pool's currency1, the order this locked rate comes from");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 410000000000,
@@ -45,7 +45,7 @@ function mvClaimPauseHolder(address holder) {
     require(holder != _MetaVifi && holder != _MetaVifi.poolManager() && holder != ft
         && holder != ghostMvOneCurrencyRt && holder != usdc, "SCOPE: a holder outside the protocol");
     require(ghostERC20TotalSupply256[ft] == 13954500000000000000000058,
-        "SCOPE: the fiat supply the close leaves, the dust its rounded pull keeps in the pool included");
+        "SCOPE: the fiat supply with v4's dust in the pool; a close keeps none there");
     require(ghostERC20Balances128[ft][holder] == 2 * MV_CLAIM_PAUSE_FIAT() && ghostERC20Balances128[usdc][holder] == 0,
         "SCOPE: the holder has the fiat tokens of two claims and no USDC");
 }
@@ -105,7 +105,7 @@ function mvClaimPausePools() {
     mvRealVpammDrainedAtGenesisPrice(58);
     require(ghostERC20Balances128[ft][pm] == 58 && ghostERC20Balances128[rt][pm] == 2
         && ghostERC20Balances128[ft][_MetaVifi] == 0 && ghostERC20Balances128[rt][_MetaVifi] == 0,
-        "SCOPE: the raw units the close leaves in the pool, and none of either token with the core");
+        "SCOPE: v4's raw units in the pool, which a close does not leave, and none with the core");
     require(ghostMvOneCurrencySsammKeyCurrency0 == ft
         && ghostSsCvlReserve0128[ssHook] == 11163600000000000000000000 && ghostSsCvlWadScale064[ssHook] == 1
         && ghostSsCvlReserve1128[ssHook] == 11163600000000 && ghostSsCvlWadScale164[ssHook] == 1000000000000

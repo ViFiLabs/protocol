@@ -83,7 +83,7 @@ function mvSameBlockDesk(env e, bytes32 id, uint256 deskPrice) {
         "SCOPE: the desk's highest street price, recorded at the purchase a day earlier");
 }
 
-// The books after the registration, a purchase of 500 USDC the day before and the sale for 399.2 USDC in this block.
+// The books after registration (v4's rounding kept), a 500 USDC purchase a day ago and this block's 399.2 USDC sale.
 function mvSameBlockBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -96,7 +96,7 @@ function mvSameBlockBooks() {
         "SCOPE: the escrow and the two trades' fees of 1.80 USDC, no hub");
     require(ghostMvOneCurrencyXR256 == MV_SAME_BLOCK_MANAGER_REDEMPTION()
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the pooled redemption tokens, and the parked books as registered");
+        "SCOPE: the pooled redemption tokens, and the parked books near genesis with v4's rounding");
     require(ghostERC20Balances128[ft][_MetaVifi] == 49173000000000000000000004
         && ghostERC20Balances128[rt][_MetaVifi] == 21820,
         "SCOPE: the core holds the parked fiat and the parked redemption tokens, no more");

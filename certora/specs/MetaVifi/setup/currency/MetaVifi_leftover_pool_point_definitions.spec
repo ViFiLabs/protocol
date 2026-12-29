@@ -1,4 +1,5 @@
 // NGN a week after its last holder sold back and the keeper took all the depth: 8 units of liquidity are left.
+// The units and the raw legs left are v4's residue, not figures shown to follow from the code's removal.
 
 import "../core/MetaVifi_deployment_bounds.spec";
 import "../core/MetaVifi_real_registration_definitions.spec";

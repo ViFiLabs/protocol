@@ -13,7 +13,7 @@ definition MV_LIFT_HUB_AFTER_FILL() returns mathint = 19283385288;
 definition MV_LIFT_USDC_FROM_DESK() returns mathint = 715181482;
 definition MV_LIFT_USDC_FROM_EXIT() returns mathint = 714665556;
 
-// The parked fiat tokens as the registration leaves them.
+// The parked fiat tokens near genesis: v4's figure, 4 raw units over what the code's registration parks.
 definition MV_LIFT_PARKED_FIAT() returns mathint = 49173000000000000000000004;
 
 // The PoolManager's fiat tokens after the sale leaves through the pool.

@@ -1,4 +1,4 @@
-// A currency just after its registration and one rate update 5% up, one caller holding 1,000 USDC, and v4's answers.
+// A currency near its registration, v4's rounding kept, one rate update 5% up, a caller with 1,000 USDC, v4's answers.
 
 import "../../MetaVifi_state/MetaVifi_valid_state.spec";
 import "../core/MetaVifi_solo.spec";
@@ -12,7 +12,7 @@ definition MV_TRIP_USDC_IN() returns mathint = 1000000000;
 // The USDC the caller gets back, 1,039.273789 USDC, both 0.2% fees taken.
 definition MV_TRIP_USDC_OUT() returns mathint = 1039273789;
 
-// The fiat tokens the vpAMM holds after the registration.
+// The fiat tokens in the vpAMM near genesis: v4's figure, 4 raw units under the 3,322,500e18 the code pools.
 definition MV_TRIP_POOL_FIAT() returns mathint = 3322499999999999999999996;
 
 // The fiat tokens v4 gives for the redemption tokens the purchase mints.
@@ -52,7 +52,7 @@ function mvTripParameters(env e, bytes32 id) {
         "SCOPE: a rate 5% above the genesis rate, inside the config's 10% band, live one second before the trades");
 }
 
-// The books and token balances a registration paid from two vault deposits of 50,000 USDC leaves.
+// The books near what a registration paid from two vault deposits of 50,000 USDC leaves, v4's rounding kept.
 function mvTripBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -62,15 +62,15 @@ function mvTripBooks() {
         "UNSAFE: the supplies the genesis set mints, a supply ratio of 1329");
     require(ghostMvOneCurrencySU256 == 100000000000 && ghostMvOneCurrencyHU256 == 0
         && ghostMvOneCurrencyXR256 == 49999999999999999978180,
-        "UNSAFE: the escrow, hub and pooled redemption books a registration leaves, its hub moved into escrow");
+        "UNSAFE: the escrow and hub a registration leaves; the pooled redemption book with v4's rounding");
     require(ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "UNSAFE: the parked books a registration leaves: the fiat neither pooled nor issued, and the RT dust");
+        "UNSAFE: the parked books with v4's rounding kept; the code's registration parks no RT");
     require(ghostERC20Balances128[ft][_MetaVifi] == 49173000000000000000000004
         && ghostERC20Balances128[rt][_MetaVifi] == 21820,
         "SCOPE: the core holds the parked fiat and the parked RT, no more");
     require(ghostERC20Balances128[rt][pm] == 49999999999999999978180
         && ghostERC20Balances128[ft][pm] == MV_TRIP_POOL_FIAT(),
-        "SCOPE: the PoolManager holds the two legs the core's full-range position paid in");
+        "SCOPE: the PoolManager holds the two vpAMM legs at v4's residue, not the code's genesis legs");
     require(MV_HELD_ONLY_BY(rt, _MetaVifi, pm),
         "SCOPE: no holder of the redemption token but the core and the PoolManager, as registration mints it");
     require(ghostMvAU256 == 9750000000 && ghostMvTU256 == 250000000 && ghostMvAResU256 == 0,
@@ -79,7 +79,7 @@ function mvTripBooks() {
         "SCOPE: the core's idle USDC is the escrow, the float and the manager's fees");
 }
 
-// The vpAMM pool at the premium and the ssAMM at the Issuer's seed, both as the registration opens them.
+// The vpAMM pool at the premium, its legs with v4's rounding kept, and the ssAMM at the Issuer's seed.
 function mvTripPools() {
     address pm = _MetaVifi.poolManager();
     address ssHook = ghostMvOneCurrencySsammKeyHooks;

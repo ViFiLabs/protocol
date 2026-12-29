@@ -100,7 +100,7 @@ function mvUnspentCapBooks() {
         "SCOPE: the supplies the registration mints, a supply ratio of 1329");
     require(ghostMvOneCurrencyXR256 == 49999999999999999978180
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the pooled and parked books a registration leaves, which nobody has traded since");
+        "SCOPE: untraded pooled and parked books near genesis, v4's rounding kept, not the code's");
     require(ghostERC20Balances128[ft][_MetaVifi] == 49173000000000000000000004
         && ghostERC20Balances128[rt][_MetaVifi] == 21820
         && ghostERC20Balances128[ft][pm] == 3322499999999999999999996

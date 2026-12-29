@@ -10,7 +10,8 @@ definition MV_NAV_BEFORE_GENESIS_CLOSE() returns mathint = 998659663210000000000
 // nav after the close, 99,749.999999 USDC in WAD, the escrow keeping the holders' claim at the mark.
 definition MV_NAV_AFTER_GENESIS_CLOSE() returns mathint = 99749999999000000000000;
 
-// The books a registration with the deployment's genesis set leaves, each figure as the code computes it.
+// The books near what a registration with the deployment's genesis set leaves. The pooled and parked figures keep
+// v4's rounding and are not the code's.
 function mvPinNavGenesisBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -24,9 +25,9 @@ function mvPinNavGenesisBooks() {
         "UNSAFE: the supplies the genesis set mints, a supply ratio of 1329");
     require(ghostMvOneCurrencySU256 == 100000000000 && ghostMvOneCurrencyHU256 == 0
         && ghostMvOneCurrencyXR256 == 49999999999999999978180,
-        "UNSAFE: the escrow, hub and pooled redemption books a registration leaves, its hub moved into escrow");
+        "UNSAFE: the escrow and hub a registration leaves; the pooled redemption book with v4's rounding");
     require(ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "UNSAFE: the parked books a registration leaves: the fiat neither pooled nor issued, and the RT dust");
+        "UNSAFE: the parked books with v4's rounding kept; the code's registration parks no RT");
     bytes32 pid = ghostPoolManagerPoolId(ghostMvOneCurrencyVpammKeyCurrency0, ghostMvOneCurrencyVpammKeyCurrency1,
         require_uint24(ghostMvOneCurrencyVpammKeyFee24), require_int24(ghostMvOneCurrencyVpammKeyTickSpacing24),
         ghostMvOneCurrencyVpammKeyHooks);
@@ -39,7 +40,7 @@ function mvPinNavGenesisBooks() {
         "SCOPE: the core holds the parked fiat and the parked RT, no more");
     require(ghostERC20Balances128[rt][pm] == 49999999999999999978180
         && ghostERC20Balances128[ft][pm] == 3322499999999999999999996,
-        "SCOPE: the PoolManager holds the two legs the core's full-range position paid in");
+        "SCOPE: the PoolManager holds the two vpAMM legs at v4's residue, not the code's genesis legs");
     require(MV_HELD_ONLY_BY(rt, _MetaVifi, pm),
         "SCOPE: no holder of the redemption token but the core and the PoolManager, as registration mints it");
     vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 49999999999999999978180, 3322499999999999999999996);

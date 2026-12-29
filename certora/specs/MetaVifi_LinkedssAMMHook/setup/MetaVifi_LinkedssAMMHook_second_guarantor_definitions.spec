@@ -68,6 +68,7 @@ function msSecondReserves(env e) {
 // --- the deposit ---
 
 // The contraction example's books, with the two legs of the deposit already in the core, where the keeper pulls them.
+// The pooled and parked figures keep v4's rounding and are not the code's.
 function msSecondDepositBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -78,7 +79,7 @@ function msSecondDepositBooks() {
     require(ghostMvOneCurrencySU256 == 100000000000 && ghostMvOneCurrencyHU256 == 0
         && ghostMvOneCurrencyXR256 == 49999999999999999978180
         && ghostMvOneCurrencyZF256 == MS_PARKED_FIAT() && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the escrow, the pooled redemption tokens and the parked books a registration leaves");
+        "SCOPE: the escrow a registration leaves; the pooled and parked books with v4's rounding kept");
     require(ghostERC20Balances128[ft][_MetaVifi] == MS_PARKED_FIAT() + MS_SECOND_FT()
         && ghostERC20Balances128[ghostMvOneCurrencyRwaFiat][_MetaVifi] == MS_SECOND_RWA_FIAT(),
         "SCOPE: the core holds the parked tokens and both legs of the deposit, which the keeper has just pulled");
@@ -178,7 +179,8 @@ function msClosedRegistration(env e) {
     require(ghostMvAdapter == 0, "SCOPE: no deprecated adapter");
 }
 
-// The books and tokens the close leaves: the vpAMM pulled, the parked tokens burned, the holders' claim in the escrow.
+// The books and tokens after the close: the vpAMM pulled, the parked tokens burned, the holders' claim in escrow.
+// The raw units in the pool are v4's residue: a close leaves an empty ledger.
 function msClosedBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -193,17 +195,17 @@ function msClosedBooks() {
         && ghostMvOneCurrencyZR256 == 0, "SCOPE: the rate the close locks, and nothing parked");
     require(ghostMvOneCurrencyXR256 == 2 && ghostERC20TotalSupply256[rt] == 2 && ghostERC20Balances128[rt][pm] == 2
         && ghostERC20Balances128[rt][_MetaVifi] == 0,
-        "SCOPE: the two raw redemption tokens the close's rounded pull leaves in the pool");
+        "SCOPE: two raw redemption tokens in the pool, v4's residue; a close leaves none");
     require(ghostERC20TotalSupply256[ft] == 13954500000000000000000058
         && ghostERC20Balances128[ft][pm] == MS_SECOND_RESERVE_FT() + 58 && ghostERC20Balances128[ft][_MetaVifi] == 0,
-        "SCOPE: the PoolManager holds the stable pool's fiat tokens and the 58 raw units the pull leaves");
+        "SCOPE: the PoolManager holds the stable pool's fiat tokens and v4's 58 raw units of dust");
     require(ghostMvAU256 == 997499999999 && ghostMvTU256 == 2500000000 && ghostMvAResU256 == 0,
         "SCOPE: the float with what the close released to the vault, nothing reserved");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 1010000000000,
         "SCOPE: the core's idle USDC is the float, the fees and the escrow");
 }
 
-// The vpAMM the close leaves: its price unmoved, seven raw units of the core's liquidity in it.
+// v4's vpAMM after the close: price unmoved, seven raw units of liquidity. The ledger keeps that dust.
 function msClosedVpamm() {
     address pm = _MetaVifi.poolManager();
     bytes32 pid = msExamplePoolId();

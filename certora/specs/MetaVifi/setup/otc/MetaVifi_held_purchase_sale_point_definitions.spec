@@ -62,7 +62,7 @@ function mvHeldDesk(env e, bytes32 id) {
         "SCOPE: the desk's highest street price, recorded at that purchase");
 }
 
-// The books after a registration, an outside sale, a hub push of 20,000 USDC and the caller's purchase.
+// The books after a registration (v4's rounding kept), an outside sale, a 20,000 USDC hub push and the purchase.
 function mvHeldBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -75,7 +75,7 @@ function mvHeldBooks() {
         "SCOPE: the escrow, the hub and the two trades' fees of 27.39 USDC");
     require(ghostMvOneCurrencyXR256 == MV_HELD_MANAGER_REDEMPTION()
         && ghostMvOneCurrencyZF256 == MV_HELD_PARKED_FIAT() && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the pooled redemption tokens and the parked books the outside sale leaves");
+        "SCOPE: pooled redemption and parked books after the outside sale, v4's registration rounding kept");
     require(ghostERC20Balances128[ft][_MetaVifi] == MV_HELD_PARKED_FIAT()
         && ghostERC20Balances128[rt][_MetaVifi] == 21820,
         "SCOPE: the core holds the parked fiat and the parked redemption tokens, no more");

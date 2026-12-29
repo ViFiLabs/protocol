@@ -56,7 +56,7 @@ function mvSecondRegistrationCore(env e) {
     require(e.msg.sender == ghostMvFactory, "SCOPE: the factory calls, the only caller the code lets in");
 }
 
-// NGN's settings and its books on the day of its registration.
+// NGN's settings and its books after its registration, v4's rounding kept in the pooled and parked ones.
 function mvSecondRegistrationNgn(env e) {
     bytes32 ngn = ghostMvCurrencyIdOne;
     dbCurrencyDeploymentParametersOf(ngn);
@@ -69,7 +69,7 @@ function mvSecondRegistrationNgn(env e) {
     require(!ghostMvCurrencyTerminated[ngn] && ghostMvCurrencySU256[ngn] == 100000000000
         && ghostMvCurrencyHU256[ngn] == 0 && ghostMvCurrencyXR256[ngn] == 49999999999999999978180
         && ghostMvCurrencyZF256[ngn] == 49173000000000000000000004 && ghostMvCurrencyZR256[ngn] == 21820,
-        "SCOPE: NGN live, its escrow, pooled and parked books as its registration leaves them");
+        "SCOPE: NGN live, its escrow as registered, its pooled and parked books with v4's rounding, not the code's");
     require(ghostMvOtcFloorZF128[ngn] == 0 && ghostMvOtcFloorZR128[ngn] == 0 && ghostMvRentPerShare256[ngn] == 0
         && ghostMvDefendSpentOf256[ngn] == 0 && ghostMvDefendWindowStartOf256[ngn] == 0
         && ghostMvPausedUntilOf256[ngn] == 0 && ghostMvCosignedAtOf256[ngn] == 0,
@@ -87,7 +87,8 @@ function mvSecondRegistrationNgn(env e) {
         "SCOPE: the Issuer's token at 6 decimals, NGN's genesis rate of 1,329 accepted a day ago");
 }
 
-// NGN's tokens where its registration and the Issuer's seed left them, and its vpAMM at the opening premium.
+// NGN's tokens near where its registration and the Issuer's seed left them, and its vpAMM at the opening premium.
+// The vpAMM legs and the parked tokens keep v4's rounding, so this is not a state the code produces.
 function mvSecondRegistrationNgnTokens() {
     bytes32 ngn = ghostMvCurrencyIdOne;
     address pm = _MetaVifi.poolManager();

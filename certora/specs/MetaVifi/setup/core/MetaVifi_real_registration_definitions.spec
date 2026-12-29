@@ -95,13 +95,16 @@ function mvRealVpammAt(mathint sqrtPriceX96, mathint tick, mathint liquidity) {
         "SCOPE: the vpAMM at one price, the core's full-range position its only liquidity");
 }
 
-// The vpAMM as the registration opens it, at the config's premium of 66.45.
+// The vpAMM near genesis, at the config's premium of 66.45, with v4's rounding kept. Not a state the code produces:
+// a registration pools 50,000e18 redemption tokens and 3,322,500e18 fiat tokens and parks no redemption token.
 function mvRealVpammAtGenesis() {
     mvRealVpammAt(645843177804368339026270910302, 41966, 407584347098855110096319);
     mvRealVpammLedger(49999999999999999978180, 3322499999999999999999996);
 }
 
-// The ledger a close at the opening price drains to two raw redemption units, the genesis pair stored as its price.
+// Two raw redemption units with the genesis pair stored as their price. Not a state a close leaves: terminate
+// withdraws the whole reserve, so the ledger ends at (0, 0) with the pair from before stored. The units, the fiat
+// dust and the stored pair are v4's residue, kept with the books and supplies pinned beside them.
 function mvRealVpammDrainedAtGenesisPrice(mathint fiat) {
     vpammPinDrainedLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, mvRealVpammPid(), 2, fiat,
         49999999999999999978180, 3322499999999999999999996);
@@ -153,7 +156,8 @@ function mvRealCurrencySettings() {
         "SCOPE: the OTC desk never set, so no fill");
 }
 
-// The currency's books and tokens on the day of the registration, for a start before anyone has traded.
+// The books and tokens near genesis, for a start before anyone has traded. The pooled and parked figures keep v4's
+// rounding and are not what the code writes: xR 50,000e18, zR 0, zF 49,173,000e18.
 function mvRealGenesisBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -165,7 +169,7 @@ function mvRealGenesisBooks() {
         && ghostMvOneCurrencyQU256 == 0 && ghostMvOneCurrencyBU256 == 0
         && ghostMvOneCurrencyXR256 == 49999999999999999978180
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the escrow, the pooled redemption tokens and the parked books a registration leaves");
+        "SCOPE: the escrow a registration leaves; the pooled and parked books with v4's rounding kept");
     require(ghostERC20Balances128[ft][_MetaVifi] == 49173000000000000000000004
         && ghostERC20Balances128[rt][_MetaVifi] == 21820
         && ghostERC20Balances128[ft][pm] == 3322499999999999999999996

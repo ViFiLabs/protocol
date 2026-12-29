@@ -63,7 +63,7 @@ function mvRaisePinTheBooksBetweenTheLosses(env e) {
     DataTypes.Currency ca = _MetaVifiRaise.currency(e, _MetaVifiRaise.currencyAt(0));
     DataTypes.Currency cb = _MetaVifiRaise.currency(e, _MetaVifiRaise.currencyAt(1));
     require(ca.zR == 0 && ca.zF == 0 && ca.xR <= 10,
-        "SCOPE: a close parks nothing and pools nothing but the raw units the pool's rounding keeps");
+        "SCOPE: a close parks nothing and pools nothing; the bound of 10 raw units is slack");
     require(cb.xR == 112592740681000000000001 && cb.zR == 0 && cb.zF == 363771051978986 && cb.lockedD == 0,
         "SCOPE: the live currency's token books as at the start, no locked rate");
     address venue = _MetaVifiRaise.adapters(e, 0);

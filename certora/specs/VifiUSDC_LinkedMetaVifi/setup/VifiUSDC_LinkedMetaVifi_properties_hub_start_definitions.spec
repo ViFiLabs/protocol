@@ -87,14 +87,15 @@ function umPinNgnUntouched(bytes32 id) {
         "SCOPE: the theta clock empty, as the registration leaves it");
 }
 
-// NGN's books, tokens and pools after the registration and the Issuer's seed, which come in one transaction.
+// NGN's books, tokens and pools after the registration and the Issuer's seed, which come in one transaction. The
+// vpAMM legs and the parked tokens keep v4's rounding and are not the code's.
 function umPinNgnBooks(env e, bytes32 id) {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvCurrencyFt[id];
     address rt = ghostMvCurrencyRt[id];
     require(ghostMvCurrencySU256[id] == 100000000000 && ghostMvCurrencyXR256[id] == 49999999999999999978180
         && ghostMvCurrencyZF256[id] == 49173000000000000000000004 && ghostMvCurrencyZR256[id] == 21820,
-        "SCOPE: the escrow, the pooled redemption tokens and the parked books a registration leaves");
+        "SCOPE: the escrow a registration leaves; the pooled and parked books with v4's rounding kept");
     require(ghostMvCurrencyHU256[id] == 0, "SCOPE: the hub empty again, its 800,000 USDC moved back to the float");
     require(ghostERC20TotalSupply256[ft] == 66450000000000000000000000
         && ghostERC20TotalSupply256[rt] == 50000000000000000000000,
