@@ -13,6 +13,9 @@ import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The Curator's setter for a currency's theta floor, against a real core: the role and the delay it
 /// runs behind, the Guardian's cancel, the band, the refusals, the event, and the breach clock across a change.

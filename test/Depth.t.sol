@@ -17,6 +17,10 @@ import {Errors} from "src/utils/Errors.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {TestSwapper} from "test/TestSwapper.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
+using CoreStateLib for MetaVifiHarness;
 
 /// @notice The airlock's second boundary, canon `core-maths.md` §5.3/§5.4: `H_U <-> XYZ`,
 /// the two depth passages **P7** (`addDepth`) and **P8** (`removeDepth`).

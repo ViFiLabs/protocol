@@ -451,7 +451,7 @@ verify-genesis: check-inputs check-build check-rpc
 	@$(VERIFY) --replay-events
 
 check-core: check-inputs
-	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<core proxy address, the ERC1967Proxy entry> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@$(VERIFY) --core "$(CORE)"
 
 check-oracle-gate: check-inputs

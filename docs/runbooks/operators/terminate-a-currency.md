@@ -1,7 +1,7 @@
 # Terminate a currency
 
 **For:** proposers, and the signers on the Guardian and Curator Safes. The Curator and the Guardian decide any termination.
-**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi` and `VifiKeeper` addresses.
+**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi` and `VifiKeeper` addresses. `MetaVifi` is the proxy, never the logic contract.
 **Checked against:** the code at commit `be0b599d` (`origin/main`).
 
 Use this page for every termination that governance makes. A termination locks the claim rate at the live vpAMM price. Someone who buys vFiat just before the termination moves that price and claims at the better rate, and the vault pays the difference. The pause comes first so that nobody can buy between the decision and the termination. A termination is final.
@@ -21,7 +21,7 @@ Use this page for every termination that governance makes. A termination locks t
 
 An ssAMM theta breach termination has a deadline. When a currency's theta stays below its floor for one whole grace window (`grace_window` in `config.toml`, 7 days at `be0b599d`), anyone can call `enforceTermination`. From then on, one transaction can buy vFiat with a flash loan, terminate the currency and claim. The pause must land before that.
 
-1. Poll each live currency at least daily: `cast call <MetaVifi> "thetaBreachedAtOf(bytes32)(uint256)" <id>`. No event announces a breach.
+1. Poll each live currency at least daily: read `thetaBreachedAtOf` as [read-core-state](read-core-state.md) says. No event announces a breach.
 2. Alert when the value is not zero. Tell the Guardian and the Curator at once, with the currency id and the time the value names.
 3. If theta has not recovered, land the pause within 6 days of that time. The time below the floor never exceeds the time since the breach, so this leaves at least one day.
 

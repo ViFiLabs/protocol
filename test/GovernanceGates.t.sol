@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -56,16 +57,23 @@ contract GovernanceGatesTest is ForkFixture {
             VifiGovernance.Delays({curator: 0, grant: 0}),
             1 days
         );
-        metaVifi = new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            RR_MAX,
-            address(governance),
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams(),
-            _rampParams()
+        metaVifi = MetaVifi(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifi(
+                        Addresses.USDC,
+                        Addresses.POOL_MANAGER,
+                        RR_MAX,
+                        address(governance),
+                        PAUSE_MAX,
+                        DEFEND_WINDOW,
+                        DEFEND_CAP_BPS,
+                        _terminationParams(),
+                        address(this)
+                    )
+                ),
+                _rampParams()
+            )
         );
         factory = _deployFactory(metaVifi);
         vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 7 days, 14 days);
@@ -833,7 +841,7 @@ contract GovernanceGatesTest is ForkFixture {
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
             _terminationParams(),
-            _rampParams()
+            address(this)
         );
     }
 
@@ -844,16 +852,23 @@ contract GovernanceGatesTest is ForkFixture {
     /// @dev A second core on the same governance, with nothing bound. Its selectors are unmapped,
     /// so they sit at the `ADMIN_ROLE` default.
     function _unboundCore() internal returns (MetaVifi) {
-        return new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            RR_MAX,
-            address(governance),
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams(),
-            _rampParams()
+        return MetaVifi(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifi(
+                        Addresses.USDC,
+                        Addresses.POOL_MANAGER,
+                        RR_MAX,
+                        address(governance),
+                        PAUSE_MAX,
+                        DEFEND_WINDOW,
+                        DEFEND_CAP_BPS,
+                        _terminationParams(),
+                        address(this)
+                    )
+                ),
+                _rampParams()
+            )
         );
     }
 
@@ -923,7 +938,11 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector
             || selector == MetaVifi.sweepssAMM.selector || selector == MetaVifi.accrueManagerFee.selector
             || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector
-            || selector == MetaVifi.syncTheta.selector || selector == WRITE_DOWN;
+            || selector == MetaVifi.syncTheta.selector || selector == WRITE_DOWN
+            // The upgrade doors check the immutable upgrader themselves, and initialize is spent inside the
+            // proxy's construction. None is in the role table: test/CoreUpgrade.t.sol proves each gate.
+            || selector == MetaVifi.initialize.selector || selector == MetaVifi.lockUpgrades.selector
+            || selector == MetaVifi.upgradeToAndCall.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

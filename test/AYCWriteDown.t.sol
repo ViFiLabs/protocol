@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {Test} from "@forge-std/Test.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -56,23 +57,30 @@ contract AYCWriteDownTest is Test {
             VifiGovernance.Delays({curator: 0, grant: 0}),
             1 days
         );
-        metaVifi = new MetaVifi(
-            address(usdc),
-            address(this),
-            1.5e18,
-            address(governance),
-            7 days,
-            1 days,
-            2_500,
-            MetaVifi.TerminationParams({
-                thetaMinFloor: 0.01e18,
-                thetaMinCeiling: 0.5e18,
-                graceWindow: 7 days,
-                graceWindowFloor: 1 days,
-                graceWindowCeiling: 30 days,
-                pendingLossWindow: 7 days
-            }),
-            DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
+        metaVifi = MetaVifi(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifi(
+                        address(usdc),
+                        address(this),
+                        1.5e18,
+                        address(governance),
+                        7 days,
+                        1 days,
+                        2_500,
+                        MetaVifi.TerminationParams({
+                            thetaMinFloor: 0.01e18,
+                            thetaMinCeiling: 0.5e18,
+                            graceWindow: 7 days,
+                            graceWindowFloor: 1 days,
+                            graceWindowCeiling: 30 days,
+                            pendingLossWindow: 7 days
+                        }),
+                        address(this)
+                    )
+                ),
+                DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
+            )
         );
         governance.bindMetaVifi(address(metaVifi));
         metaVifi.setVault(address(this));

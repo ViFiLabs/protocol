@@ -1,7 +1,7 @@
 # Respond to a short struck epoch
 
 **For:** proposers, the engineers who watch the protocol. The Allocator, the Curator and the Guardian act on what you find.
-**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi`, `VifiKeeper`, `VifiUSDC` and `ViFiLens` addresses.
+**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi`, `VifiKeeper`, `VifiUSDC` and `ViFiLens` addresses. `MetaVifi` is the proxy, never the logic contract.
 **Checked against:** the code at commit `c130a622` (`origin/main`).
 
 A vault epoch is struck when `fulfillEpoch` prices it. The shares of the epoch burn at that moment, and the vault owes the claimants a fixed amount of USDC (the obligation). The claimants take only what the vault has reserved for the epoch from the float. When the float is smaller than the obligation, the epoch is short. It stays short until float reaches the vault. Nothing automatic and nothing permissionless frees the float, and no event announces a short epoch.

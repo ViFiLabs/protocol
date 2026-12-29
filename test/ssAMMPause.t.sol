@@ -16,6 +16,9 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The Guardian pause on the ssAMM: all six user doors (swap, deposit, request, removal, book claim and sweep)
 /// are refused while the protocol or the pool's currency is paused, and the genesis deposit is not.

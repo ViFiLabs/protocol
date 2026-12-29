@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {Test} from "@forge-std/Test.sol";
 import {VmSafe} from "@forge-std/Vm.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -279,33 +280,50 @@ abstract contract ForkFixture is Test {
 
     function _deployGovernedCore(uint256 rrMax, uint256 pauseMax) internal returns (MetaVifi metaVifi) {
         governance = _deployGovernance(address(this));
-        metaVifi = new MetaVifi(
+        address implementation = address(_newImplementation(address(governance), rrMax, pauseMax, DEFEND_CAP_BPS));
+        metaVifi = MetaVifi(CoreProxy.wrap(implementation, _rampParams()));
+        governance.bindMetaVifi(address(metaVifi));
+    }
+
+    /// @dev The constructor alone, with this contract as upgrader. A second `new MetaVifi` site in one test
+    /// contract can pass the via-IR stack limit, so a suite that varies these arguments calls this.
+    function _newImplementation(address gov, uint256 rrMax, uint256 pauseMax, uint256 capBps)
+        internal
+        returns (MetaVifi)
+    {
+        return new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
             rrMax,
-            address(governance),
+            gov,
             pauseMax,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
+            capBps,
             _terminationParams(),
-            _rampParams()
+            address(this)
         );
-        governance.bindMetaVifi(address(metaVifi));
     }
 
     /// @notice The same rung for the suites that drive `MetaVifiHarness`. Identical wiring; the
     /// harness only adds test-only reads of internals the production surface does not expose.
     function _deployGovernedHarness(uint256 rrMax) internal returns (MetaVifiHarness metaVifi) {
         governance = _deployGovernance(address(this));
-        metaVifi = new MetaVifiHarness(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            rrMax,
-            address(governance),
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams()
+        metaVifi = MetaVifiHarness(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifiHarness(
+                        Addresses.USDC,
+                        Addresses.POOL_MANAGER,
+                        rrMax,
+                        address(governance),
+                        PAUSE_MAX,
+                        DEFEND_WINDOW,
+                        DEFEND_CAP_BPS,
+                        _terminationParams()
+                    )
+                ),
+                _rampParams()
+            )
         );
         governance.bindMetaVifi(address(metaVifi));
     }

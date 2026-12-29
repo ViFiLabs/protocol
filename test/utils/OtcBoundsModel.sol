@@ -5,6 +5,9 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The setters' bounds on the OTC door prices and the desk's capacity, written out a second time from the
 /// ruled numbers, so a campaign can post through the real setter exactly when the bounds allow it

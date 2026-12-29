@@ -19,6 +19,9 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice Two live currencies over a Morpho venue that loses and recovers, driven through the real core, keeper and
 /// vault. Every action is bounded to what the core accepts, and any revert the design does not name counts as a
@@ -679,9 +682,8 @@ contract PendingLossWindowInvariantTest is PendingLossFixture {
         }
     }
 
-    /// @dev The window is fixed at deployment, and a record, when open, never lies in the future
-    function invariant_theWindowIsFixedAndTheRecordIsInThePast() public view {
-        assertEq(meta.pendingLossWindow(), 7 days, "the window moved");
+    /// @dev A record, when open, never lies in the future
+    function invariant_theRecordIsInThePast() public view {
         assertLe(meta.pendingLossSince(), block.timestamp, "the record lies in the future");
     }
 

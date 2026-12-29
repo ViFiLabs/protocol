@@ -17,6 +17,9 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {aycFrozenHeldOf} from "test/utils/AycViews.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @dev The sUSDS rate provider on Base: Sky's authorised oracle, which a relayer feeds by hand
 interface ISsrOracle {

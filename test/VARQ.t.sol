@@ -35,6 +35,9 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice A caller that holds a lock and pays the core in `varqCallback`, with three ways to get
 /// the payment wrong: short, in the wrong token, or by re-entering the core.

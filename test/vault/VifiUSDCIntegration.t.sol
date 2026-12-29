@@ -670,13 +670,6 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
         _assertEqualToTheCalls("with a funded Prime venue");
     }
 
-    /// @dev The preview reads the registry, never the retired singleton slot
-    function test_previews_neverReadTheRetiredAdapterSlot() public {
-        metaVifi.deployIdle(address(first), DEPLOYED);
-        vm.mockCallRevert(address(metaVifi), abi.encodeCall(IBindings.adapter, ()), "retired");
-        _assertEqualToTheCalls("without the retired slot");
-    }
-
     /// @dev A gain the call's own mark books is counted once, over the venue's watermark
     function test_previews_equalTheCallsWithAPendingGain() public {
         metaVifi.deployIdle(address(first), DEPLOYED);

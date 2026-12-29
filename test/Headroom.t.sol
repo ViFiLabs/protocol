@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -12,6 +13,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The airlock's third boundary, canon `core-maths.md` §5.4: `H_U <-> C_U`, the
 /// deploy and convert legs — **P6** `(+d, 0, 0, 0, -d | +d, 0)` and **P5**
@@ -173,7 +177,7 @@ contract HeadroomTest is ForkFixture {
     function test_rr_atGenesisIsOneOverOneMinusZeta() public {
         bytes32 id = _genesis();
         assertEq(_rr(meta, id), GENESIS_RR, "RR = S_U/S_R = 1/(1-zeta)");
-        assertGt(_rr(meta, id), meta.rrMax(), "and the genesis state opens above the cap");
+        assertGt(_rr(meta, id), RR_MAX, "and the genesis state opens above the cap");
     }
 
     /// @dev The cap is a constructor immutable and canon makes `RR = 1` a floor rather than a
@@ -188,7 +192,7 @@ contract HeadroomTest is ForkFixture {
     function test_constructor_refusesARrMaxBelowPar() public {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__RrMaxBelowPar.selector, 1e18 - 1));
-        _coreWith(gov, 1e18 - 1, DEFEND_CAP_BPS);
+        _implementationWith(gov, 1e18 - 1, DEFEND_CAP_BPS);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -786,7 +790,7 @@ contract HeadroomTest is ForkFixture {
     function test_constructor_refusesAZeroDefendCap() public {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapBpsOutOfRange.selector, uint256(0)));
-        _coreAtDefendCap(gov, 0);
+        _implementationWith(gov, RR_MAX, 0);
     }
 
     /// @dev Config may tighten canon's 25% and never loosen it (D77). The ceiling is compiled
@@ -796,14 +800,14 @@ contract HeadroomTest is ForkFixture {
         address gov = address(_deployGovernance(address(this)));
         uint256 tooLarge = DEFEND_CAP_BPS + 1;
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapBpsOutOfRange.selector, tooLarge));
-        _coreAtDefendCap(gov, tooLarge);
+        _implementationWith(gov, RR_MAX, tooLarge);
     }
 
     /// @dev The ceiling itself is admitted, so canon's own 25% is a legal deployment and not one
     /// wei under it.
     function test_constructor_admitsTheCompiledCeiling() public {
         MetaVifi metaVifi = _coreAtDefendCap(address(_deployGovernance(address(this))), DEFEND_CAP_BPS);
-        assertEq(metaVifi.defendCapBps(), DEFEND_CAP_BPS, "canon's 25% is deployable");
+        assertGt(address(metaVifi).code.length, 0, "canon's 25% is deployable");
     }
 
     /// @dev AND THE TIGHTENED VALUE ACTUALLY BINDS, which is the whole point of the knob: a core
@@ -822,9 +826,7 @@ contract HeadroomTest is ForkFixture {
         // `_defendCap` reads the suite's default core, which never held this currency.
         DataTypes.Currency memory c = tight.currency(id);
         uint256 eU = c.sU + c.qU + c.bU + c.hU;
-        uint256 halfCap = _defendCapOn(tight, id);
-        assertEq(tight.defendCapBps(), DEFEND_CAP_BPS / 2, "the core carries the tightened value");
-        assertEq(halfCap, (eU * (DEFEND_CAP_BPS / 2)) / 10_000, "and the cap is that share of E_U");
+        uint256 halfCap = _defendCapOn(tight, id, DEFEND_CAP_BPS / 2);
         assertLt(halfCap, (eU * DEFEND_CAP_BPS) / 10_000, "strictly under what canon's 25% would allow");
 
         vm.startPrank(allocator);
@@ -846,7 +848,7 @@ contract HeadroomTest is ForkFixture {
         governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
 
         vm.prank(curator);
-        tight.deployHubToHeadroom(id, _defendCapOn(tight, id) + 1);
+        tight.deployHubToHeadroom(id, _defendCapOn(tight, id, DEFEND_CAP_BPS / 2) + 1);
 
         assertEq(tight.defendSpentOf(id), 0, "the escalation consumed none of the Allocator's budget");
     }
@@ -860,17 +862,13 @@ contract HeadroomTest is ForkFixture {
     /// @dev The one place this suite constructs a core, with the committed termination and ramp values. Kept out of
     /// line so that each caller stays inside the compiler's stack limit.
     function _coreWith(address gov, uint256 rrMax, uint256 capBps) internal returns (MetaVifi) {
-        return new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            rrMax,
-            gov,
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            capBps,
-            _terminationParams(),
-            _rampParams()
-        );
+        address implementation = address(_implementationWith(gov, rrMax, capBps));
+        return MetaVifi(CoreProxy.wrap(implementation, _rampParams()));
+    }
+
+    /// @dev The constructor alone, which is where a bad value is refused
+    function _implementationWith(address gov, uint256 rrMax, uint256 capBps) internal returns (MetaVifi) {
+        return _newImplementation(gov, rrMax, PAUSE_MAX, capBps);
     }
 
     /// @dev A whole protocol at a chosen defend cap: core, governance, float strategy, factory.
@@ -890,8 +888,8 @@ contract HeadroomTest is ForkFixture {
     }
 
     /// @dev The cap on a NAMED core, since the tightened one is not `meta`.
-    function _defendCapOn(MetaVifi metaVifi, bytes32 id) internal view returns (uint256) {
+    function _defendCapOn(MetaVifi metaVifi, bytes32 id, uint256 capBps) internal view returns (uint256) {
         DataTypes.Currency memory c = metaVifi.currency(id);
-        return ((c.sU + c.qU + c.bU + c.hU) * metaVifi.defendCapBps()) / 10_000;
+        return ((c.sU + c.qU + c.bU + c.hU) * capBps) / 10_000;
     }
 }

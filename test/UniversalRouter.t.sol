@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
@@ -397,7 +398,7 @@ contract UniversalRouterTest is ForkFixture {
 
     function test_sizes() public {
         DataTypes.Currency memory c = metaVifi.currency(id);
-        vm.snapshotValue("MetaVifi bytecode size", address(metaVifi).code.length);
+        vm.snapshotValue("MetaVifi bytecode size", CoreProxy.implementationOf(address(metaVifi)).code.length);
         vm.snapshotValue("VifiKeeper bytecode size", address(keeper).code.length);
         vm.snapshotValue("VARQHook bytecode size", address(varqHook).code.length);
         vm.snapshotValue("vpAMMHook bytecode size", address(vpammDoor).code.length);

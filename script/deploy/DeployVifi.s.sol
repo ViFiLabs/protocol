@@ -7,6 +7,7 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 
 /// @notice Genesis of a ViFi deployment, in one broadcast: the eight delegatecalled libraries,
 /// `VifiGovernance`, the `MetaVifi` singleton, the vpAMM door, the `ViFiFactory` bound to it,
@@ -42,8 +43,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// MetaVifi uses external library calls to keep its runtime within EIP-170. Forge links
 /// AycLib, AirlockLib, WaterfallLib, TerminationLib, OtcLib, GuarantorLib, VARQLib, and MintLib.
-/// WaterfallLib also links AycLib; TerminationLib links AirlockLib, WaterfallLib, and AycLib;
-/// MintLib links OtcLib, VARQLib, and AirlockLib.
+/// WaterfallLib also links AycLib; AirlockLib links WaterfallLib; TerminationLib links AirlockLib,
+/// WaterfallLib, and AycLib; MintLib links OtcLib, VARQLib, and AirlockLib.
 ///
 /// Forge script places unpinned libraries through CREATE2 in dependency order before run().
 /// It reuses a library when code already exists at that address. No --libraries flag or
@@ -116,6 +117,7 @@ contract DeployVifi is Script {
         // the role afterwards (make propose-set-role-delays).
         p.executionWindow = Deploy.resolveExecutionWindow(config);
         p.pauseMax = Deploy.resolvePauseMax(config);
+        p.upgradeDelay = Deploy.resolveUpgradeDelay(config, block.chainid);
         p.defendWindow = Deploy.resolveDefendWindow(config);
         p.defendCapBps = Deploy.resolveDefendCapBps(config);
         p.maxGamma = Deploy.resolveMaxGamma(config);
@@ -127,9 +129,14 @@ contract DeployVifi is Script {
 
     function _logGenesis(Deploy.Genesis memory g, VifiGovernance.Appointment memory a) internal view {
         console.log("VifiGovernance:   %s", address(g.governance));
-        console.log("MetaVifi:         %s", address(g.metaVifi));
-        console.log("  code size:      %s bytes", address(g.metaVifi).code.length);
-        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(g.metaVifi).code.length);
+        address implementation =
+            address(uint160(uint256(vm.load(address(g.metaVifi), ERC1967Utils.IMPLEMENTATION_SLOT))));
+        console.log("MetaVifi (proxy): %s", address(g.metaVifi));
+        console.log("  implementation: %s", implementation);
+        console.log("  code size:      %s bytes", implementation.code.length);
+        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - implementation.code.length);
+        console.log("UpgradeTimelock:  %s", address(g.upgradeTimelock));
+        console.log("  delay:          %s seconds", g.upgradeTimelock.getMinDelay());
         console.log("vpAMM door:       %s", g.door);
         console.log("ViFiFactory:      %s", address(g.factory));
         console.log("VifiKeeper:       %s", address(g.keeper));

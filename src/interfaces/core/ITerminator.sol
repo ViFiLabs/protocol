@@ -93,11 +93,6 @@ interface ITerminator {
     /// @return usdcOut The amount paid, in USDC 6 dp, which can be below the claim at the locked rate
     function claimFiat(bytes32 id, uint256 fiatAmount) external returns (uint256 usdcOut);
 
-    /// @notice Returns when the Guardian co-signed termination of id
-    /// @param id The currency
-    /// @return The timestamp of the latest co-sign, or zero if there is none
-    function cosignedAtOf(bytes32 id) external view returns (uint256);
-
     /// @notice Moves id's theta floor
     /// @dev Curator only, through VifiGovernance behind the Curator's execution delay; the Guardian can cancel it
     /// while it waits. Reverts for an unknown or a terminated currency, and for a floor outside the range fixed
@@ -120,22 +115,9 @@ interface ITerminator {
     /// @return The theta, WAD
     function theta(bytes32 id) external view returns (uint256);
 
-    /// @notice Returns the ssAMM pool's invariant D at genesis, which theta is measured against
-    /// @dev Written once, from the Issuer's seed deposit, and never overwritten by a later deposit
-    /// @param id The currency
-    /// @return The genesis D, WAD, or zero before the seed
-    function genesisDOf(bytes32 id) external view returns (uint256);
-
     /// @notice Returns the theta floor of id
     /// @param id The currency
     /// @return The floor below which a breach starts, WAD, as a fraction of the genesis D. The Issuer's signed
     /// value at admission, then whatever the Curator set
     function thetaMinOf(bytes32 id) external view returns (uint256);
-
-    /// @notice Returns when id's open theta breach record was first measured
-    /// @dev The record clears at the first clock update after time above the floor has run its net breach
-    /// time down to zero, so until then this can still return a record with nothing left on it
-    /// @param id The currency
-    /// @return The timestamp of the record, or zero if no record is open
-    function thetaBreachedAtOf(bytes32 id) external view returns (uint256);
 }

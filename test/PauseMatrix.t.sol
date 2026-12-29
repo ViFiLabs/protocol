@@ -28,6 +28,8 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 /// door surfaces it: raw from the keeper and the core, wrapped by the v4 pool manager when it comes out of a hook.
 /// The campaign records a violation instead of reverting, so the handlers themselves never revert.
 contract PauseMatrixHandler is Test {
+    uint256 internal constant PAUSE_MAX = 7 days; // the fixture's pause maximum
+
     /// @dev Table A (the ssAMM user doors), table C (the core user doors) and `claimFiat`, then every mutating vault
     /// entry of table B (the Curator's timing setter last), then the role doors of table D and the always-open doors
     /// of table E, then the Curator's three doors for a silent venue, which no pause stops.
@@ -161,7 +163,7 @@ contract PauseMatrixHandler is Test {
     /// @dev The Guardian pauses the protocol or one currency, or releases it, for a duration drawn from a few
     /// choices that include the configured maximum
     function pause(uint256 scopeSeed, uint256 durationSeed) external {
-        uint256[4] memory options = [uint256(0), 1 hours, 1 days, meta.pauseMax()];
+        uint256[4] memory options = [uint256(0), 1 hours, 1 days, PAUSE_MAX];
         uint256 duration = options[durationSeed % options.length];
         uint256 scope = scopeSeed % 3;
         if (scope == 0) meta.pause(true, bytes32(0), duration);
@@ -779,7 +781,7 @@ contract PauseMatrixTest is PauseMatrixBase {
     /// pause, and run again once the pause is released and the epoch is struck.
     function test_globalPause_depthDoorsWaitForAnEligibleEpochUntilItIsStruck() public {
         _queueARedeemOfTheLp();
-        meta.pause(true, bytes32(0), meta.pauseMax());
+        meta.pause(true, bytes32(0), PAUSE_MAX);
         assertFalse(vault.eligibleUnstruckEpoch(), "not vacuous: nothing is eligible yet");
 
         vm.warp(block.timestamp + QUEUE_WAIT);
@@ -805,7 +807,7 @@ contract PauseMatrixTest is PauseMatrixBase {
     /// running
     function test_currencyPause_aQueuedEpochStillStrikesSoTheDepthDoorsRun() public {
         _queueARedeemOfTheLp();
-        meta.pause(false, idA, meta.pauseMax());
+        meta.pause(false, idA, PAUSE_MAX);
         vm.warp(block.timestamp + QUEUE_WAIT);
         assertLt(block.timestamp, meta.pausedUntilOf(idA), "not vacuous: still inside the pause");
         assertTrue(vault.eligibleUnstruckEpoch(), "the queued epoch is eligible and unpriced");

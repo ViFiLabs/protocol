@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
 import {aycValueOf, deployableIdleOf, idleFloorOf} from "test/utils/AycViews.sol";
@@ -41,6 +42,10 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
+using CoreStateLib for MetaVifiHarness;
 
 /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors, the
 /// mandatory collateral-driven stage of the loss ladder (`:429`). `terminate` locks the rate at
@@ -2930,17 +2935,32 @@ contract TerminationTest is ForkFixture {
     /// the order whose `rho` is a reciprocal of the sqrt price, so this is the case that checks the
     /// model's reciprocal against the core's. The other entry is fiat second, so both orders are marked.
     function test_differential_navLMatchesTheReference_liveFiatFirst() public {
+        _pinNextTokenOrder(true);
         bytes32 first = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         assertTrue(meta.currency(first).ftIsCurrency0, "not vacuous: a live currency has its fiat token first");
         assertFalse(meta.currency(first).terminated, "the fiat-first entry is live, so its mark is summed");
         assertEq(meta.navL(), _referenceNavL(_ids(first)), "navL matches the reference over one fiat-first entry");
 
+        _pinNextTokenOrder(false);
         bytes32 second = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         assertFalse(meta.currency(second).ftIsCurrency0, "and a live sibling has it second");
         assertEq(meta.navL(), _referenceNavL(_ids(first, second)), "and over both orders in one registry");
 
         meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
         assertEq(meta.navL(), _referenceNavL(_ids(first, second)), "and after the idle dollars are deployed");
+    }
+
+    /// @dev Advances the factory's nonce until its next two deployments, the vFiat then the reserve token,
+    /// sort as asked. Their addresses follow from the factory's address, which no test should depend on.
+    function _pinNextTokenOrder(bool fiatFirst) internal {
+        uint64 nonce = vm.getNonce(address(factory));
+        while (
+            (vm.computeCreateAddress(address(factory), nonce) < vm.computeCreateAddress(address(factory), nonce + 1))
+                != fiatFirst
+        ) {
+            nonce++;
+        }
+        if (nonce != vm.getNonce(address(factory))) vm.setNonce(address(factory), nonce);
     }
 
     /// @dev One registered currency's reference input, read the same way
@@ -3713,12 +3733,12 @@ contract TerminationTest is ForkFixture {
         address gov = address(_deployGovernance(address(this)));
 
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__ThetaMinBoundsOutOfRange.selector, uint256(0), THETA_MIN));
-        _coreWithThetaBounds(gov, 0, THETA_MIN);
+        _implementationWithThetaBounds(gov, 0, THETA_MIN);
 
         vm.expectRevert(
             abi.encodeWithSelector(Errors.Core__ThetaMinBoundsOutOfRange.selector, THETA_MIN, THETA_MIN_FLOOR)
         );
-        _coreWithThetaBounds(gov, THETA_MIN, THETA_MIN_FLOOR);
+        _implementationWithThetaBounds(gov, THETA_MIN, THETA_MIN_FLOOR);
     }
 
     /*  the rate lock  */
@@ -5219,6 +5239,12 @@ contract TerminationTest is ForkFixture {
     /// @dev A core at chosen theta bounds, for the constructor's own refusals. Everything else is
     /// the suite's default, so a failure here is about the two numbers under test.
     function _coreWithThetaBounds(address gov, uint256 floor, uint256 ceiling) internal returns (MetaVifi) {
+        address implementation = address(_implementationWithThetaBounds(gov, floor, ceiling));
+        return MetaVifi(CoreProxy.wrap(implementation, _rampParams()));
+    }
+
+    /// @dev The constructor alone, which is where bad bounds are refused
+    function _implementationWithThetaBounds(address gov, uint256 floor, uint256 ceiling) internal returns (MetaVifi) {
         return new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
@@ -5235,7 +5261,7 @@ contract TerminationTest is ForkFixture {
                 graceWindowCeiling: GRACE_WINDOW_CEILING,
                 pendingLossWindow: 7 days
             }),
-            _rampParams()
+            address(this)
         );
     }
 
@@ -5546,23 +5572,30 @@ contract TerminationGraceWindowTest is ForkFixture {
     function _build(uint256 grace) internal {
         hookTau = 1 days; // the Issuer's exit and backfill below run through one day's cooldown
         governance = _deployGovernance(address(this));
-        meta = new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            RR_MAX,
-            address(governance),
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            MetaVifi.TerminationParams({
-                thetaMinFloor: THETA_MIN_FLOOR,
-                thetaMinCeiling: THETA_MIN_CEILING,
-                graceWindow: grace,
-                graceWindowFloor: grace,
-                graceWindowCeiling: grace,
-                pendingLossWindow: 7 days
-            }),
-            _rampParams()
+        meta = MetaVifi(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifi(
+                        Addresses.USDC,
+                        Addresses.POOL_MANAGER,
+                        RR_MAX,
+                        address(governance),
+                        PAUSE_MAX,
+                        DEFEND_WINDOW,
+                        DEFEND_CAP_BPS,
+                        MetaVifi.TerminationParams({
+                            thetaMinFloor: THETA_MIN_FLOOR,
+                            thetaMinCeiling: THETA_MIN_CEILING,
+                            graceWindow: grace,
+                            graceWindowFloor: grace,
+                            graceWindowCeiling: grace,
+                            pendingLossWindow: 7 days
+                        }),
+                        address(this)
+                    )
+                ),
+                _rampParams()
+            )
         );
         governance.bindMetaVifi(address(meta));
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));

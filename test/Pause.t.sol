@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -609,7 +610,7 @@ contract PauseTest is ForkFixture {
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
             _terminationParams(),
-            _rampParams()
+            address(this)
         );
     }
 
@@ -629,7 +630,7 @@ contract PauseTest is ForkFixture {
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
             _terminationParams(),
-            _rampParams()
+            address(this)
         );
     }
 
@@ -648,18 +649,25 @@ contract PauseTest is ForkFixture {
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
             _terminationParams(),
-            _rampParams()
+            address(this)
         );
-        MetaVifi atTheFloor = new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            RR_MAX,
-            gov,
-            PAUSE_MAX_FLOOR,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams(),
-            _rampParams()
+        MetaVifi atTheFloor = MetaVifi(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifi(
+                        Addresses.USDC,
+                        Addresses.POOL_MANAGER,
+                        RR_MAX,
+                        gov,
+                        PAUSE_MAX_FLOOR,
+                        DEFEND_WINDOW,
+                        DEFEND_CAP_BPS,
+                        _terminationParams(),
+                        address(this)
+                    )
+                ),
+                _rampParams()
+            )
         );
         assertGt(address(atTheFloor).code.length, 0);
     }

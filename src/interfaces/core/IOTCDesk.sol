@@ -80,18 +80,4 @@ interface IOTCDesk {
     /// @param floorZF The share of the parked FT book at genesis, WAD
     /// @param floorZR The share of the parked redemption book at genesis, WAD
     function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external;
-
-    /// @notice Returns the OTC desk's state for ccy
-    /// @param ccy The currency
-    /// @return The two door prices and the two floors
-    function otc(bytes32 ccy) external view returns (DataTypes.OtcState memory);
-
-    /// @notice Returns the desk's observer word for ccy: the street price recorded at the first core touch of a
-    /// block and the reverse high-water mark
-    /// @dev The word is written by the first expansion or contraction of a block, so a read before that touch
-    /// shows the previous block's price. Both prices are fiat per USD, WAD
-    /// @param ccy The currency
-    /// @return The street price at the first touch of block blockLow, the high-water mark, the low 32 bits of
-    /// that block number, and the timestamp the mark was last raised
-    function otcSnapshot(bytes32 ccy) external view returns (DataTypes.OtcSnapshot memory);
 }

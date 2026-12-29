@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 
 import {AycFixture} from "test/Ayc.t.sol";
@@ -70,15 +71,22 @@ abstract contract PayoutFrictionBase is AycFixture {
 
     function _deployCore() internal override returns (MetaVifiHarness metaVifi) {
         governance = _deployGovernance(address(this));
-        metaVifi = new FrictionHarness(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            RR_MAX,
-            address(governance),
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams()
+        metaVifi = FrictionHarness(
+            CoreProxy.wrap(
+                address(
+                    new FrictionHarness(
+                        Addresses.USDC,
+                        Addresses.POOL_MANAGER,
+                        RR_MAX,
+                        address(governance),
+                        PAUSE_MAX,
+                        DEFEND_WINDOW,
+                        DEFEND_CAP_BPS,
+                        _terminationParams()
+                    )
+                ),
+                _rampParams()
+            )
         );
         governance.bindMetaVifi(address(metaVifi));
     }

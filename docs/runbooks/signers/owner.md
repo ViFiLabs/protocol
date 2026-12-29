@@ -4,7 +4,7 @@
 **You need:** a browser, your hardware wallet, and a request from a proposer, or this page for an urgent revoke.
 **Checked against:** `main` at `9955d46`, Base Sepolia.
 
-The Owner appoints and removes the Curator and the Allocator, sets the vifiUSDC fees and collects the manager fee. Each Owner action takes effect with no delay, and the Guardian cannot cancel it. Sign each one with that in mind.
+The Owner appoints and removes the Curator and the Allocator, sets the vifiUSDC fees and collects the manager fee. Each Owner action takes effect with no delay, and the Guardian cannot cancel it. Sign each one with that in mind. A core upgrade is the exception: it waits on the upgrade timelock, and the Guardian can cancel it (see [Upgrade the core](../operators/upgrade-the-core.md)).
 
 ## Quick reference
 
@@ -118,7 +118,7 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 - It reverts with `Vault__ProtocolPaused` while a global pause stands. A pause on one currency does not stop it. Queue it again after the pause ends.
 - Fees earned before the change are charged at the old rates. The new rates apply from the block that executes it.
 - Turning the performance fee on starts it from the higher of the high-water mark and the marked share price.
-- With shares outstanding, the call marks venue yield first. It reverts with `Vault__LossNotMarked` while a venue loss waits to be marked: ask a proposer to run `realizeForLoss` on `VifiKeeper` first. Anyone can call it. If the loss stays pending after that (the pools could not raise it and the live currencies' equity covers it), the vault stays refused until the pending-loss window ends: `pendingLossWindow()` (7 days) after `pendingLossSince()`. The next `markYield` or `realizeForLoss` then terminates currencies in registry order until the loss is booked, and the mark after that reopens the vault. There is nothing to sign for that termination. The call also reverts if the gas left is too low for every venue read of the mark. After that revert, the executing signer sends it again with more gas.
+- With shares outstanding, the call marks venue yield first. It reverts with `Vault__LossNotMarked` while a venue loss waits to be marked: ask a proposer to run `realizeForLoss` on `VifiKeeper` first. Anyone can call it. If the loss stays pending after that (the pools could not raise it and the live currencies' equity covers it), the vault stays refused until the pending-loss window ends: `pendingLossWindow` (7 days) after `pendingLossSince`. The next `markYield` or `realizeForLoss` then terminates currencies in registry order until the loss is booked, and the mark after that reopens the vault. There is nothing to sign for that termination. The call also reverts if the gas left is too low for every venue read of the mark. After that revert, the executing signer sends it again with more gas.
 
 **Confirm:** `fees` returns the four values as set.
 
@@ -135,6 +135,8 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 **Confirm:** a `ManagerFeeCollected` event (its third value is the venue's friction), `tU` lower by `amount`, and the USDC in `to`.
 
 ## After every role change
+
+When the Owner or the Guardian Safe changes, also move its roles on the upgrade timelock, before the old Safe is retired: see [Change a Safe on the timelock](../operators/upgrade-the-core.md#change-a-safe-on-the-timelock).
 
 A proposer updates `[governance.<chainId>]` in `config.toml` and the Governance table in `deployments/<chainId>.md`, through a PR. Until then, the propose scripts build batches for the old Safe, and `make verify-genesis` reports the new holder as holding a role the config does not give it.
 

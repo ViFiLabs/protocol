@@ -260,17 +260,6 @@ interface IAYCRegistry {
     /// @return bps The most the venue may show over its principal, in bps
     function gainCeilingBps(address venue) external view returns (uint256 bps);
 
-    /// @notice Returns when a venue's current silence was first found, which starts its freeze window
-    /// @dev A mark that finds the venue unreadable or stale sets it, and later marks that find the venue still
-    /// silent keep it. A mark or a deployIdle that reads the venue trusted clears it, and so does the venue
-    /// leaving the registry. The freeze window ends at this time plus the venue's freeze window, and a
-    /// write-down is admitted one day before that. A venue that goes silent a second time while a stale stamp
-    /// is still set gets no new freeze window, so a stamp older than the venue's freeze window on an
-    /// unreadable venue is a signal to act on
-    /// @param venue The venue's adapter
-    /// @return since The time of the stamp, in unix seconds; zero if no silence is stamped
-    function silentSince(address venue) external view returns (uint256 since);
-
     /// @notice Returns the number of listed venues
     /// @return count The number of venues
     function adapterCount() external view returns (uint256 count);
