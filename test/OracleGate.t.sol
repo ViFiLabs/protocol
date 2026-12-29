@@ -955,6 +955,118 @@ contract OracleGateTest is OracleFixture {
         }
     }
 
+    /// @dev The age limit is read when the gate accepts a print, and the print then waits the activation delay.
+    /// A print at exactly the oldest accepted age goes live that much later than its signed time, and a print one
+    /// second older is refused
+    function test_poke_aPrintAtTheOldestAcceptedAgeGoesLiveTauOPlusTheDelayAfterItsSignedTime() public {
+        uint64 t = uint64(vm.getBlockTimestamp());
+        uint64 latest = t + guard.tauO + delay;
+        uint256 snap = vm.snapshotState();
+        vm.warp(t + guard.tauO + 1);
+        assertFalse(publish(CCY, at(10_500), t), "one second past tauO is refused");
+        assertFalse(gate.isPending(CCY));
+        vm.revertToState(snap);
+
+        vm.warp(t + guard.tauO);
+        assertTrue(publish(CCY, at(10_500), t), "exactly tauO is accepted");
+        vm.warp(latest - 1);
+        assertEq(gate.rate(CCY), genesisRate);
+        vm.warp(latest);
+        assertEq(gate.rate(CCY), at(10_500));
+        gate.poke(CCY);
+        assertEq(_state().acceptedAt - _state().acceptedPublishedAt, guard.tauO + delay);
+    }
+
+    /// @dev Over any legal guard, any accepted age, and a print that waits, moves nothing or replaces a waiting one,
+    /// the print goes live no later than tauO plus the activation delay after its signed time, at the tauO in force
+    /// when it was accepted
+    function test_fuzz_poke_aPrintGoesLiveAtMostTauOPlusTheDelayAfterItsSignedTime(
+        uint256 guardSeed,
+        uint256 ageSeed,
+        uint256 stepSeed,
+        uint256 gapSeed,
+        bool replaced
+    ) public {
+        DataTypes.OracleGuardParams memory limits = _fuzzGuard(guardSeed);
+        gate.setGuard(CCY, limits);
+        // 0 to 25 bps, inside the narrowest band and budget; 0 is an unchanged print, which goes live at once
+        uint256 step = bound(stepSeed, 0, 25);
+        uint64 publishedAt = uint64(vm.getBlockTimestamp());
+        uint256 age = bound(ageSeed, 0, limits.tauO);
+        vm.warp(publishedAt + age);
+        assertTrue(publish(CCY, at(10_000 + step), publishedAt), "an age up to tauO is accepted");
+
+        if (replaced && step != 0) {
+            // A newer print before the deadline takes its place and keeps the first deadline
+            uint256 gap = bound(gapSeed, 1, delay - 1);
+            vm.warp(vm.getBlockTimestamp() + gap);
+            // Signed after the first print was accepted, so it is newer than it
+            publishedAt = uint64(vm.getBlockTimestamp() - bound(uint256(keccak256(abi.encode(gapSeed))), 0, gap - 1));
+            step += 1;
+            assertTrue(publish(CCY, at(10_000 + step), publishedAt), "the replacement is accepted");
+        }
+
+        uint64 liveAt = step == 0 ? _state().acceptedAt : _state().pendingDeadline;
+        assertLe(liveAt, publishedAt + limits.tauO + delay, "live at most tauO + delay after its signed time");
+        if (step != 0) {
+            vm.warp(liveAt - 1);
+            assertEq(gate.rate(CCY), genesisRate, "not before the deadline");
+        }
+        vm.warp(liveAt);
+        assertEq(gate.rate(CCY), at(10_000 + step), "served from the deadline");
+    }
+
+    /// @dev A reset takes a print up to tauO old and then waits the same delay, so it can go live as late after its
+    /// signed time as an ordinary print, and no later
+    function test_fuzz_resetAnchor_aResetGoesLiveAtMostTauOPlusTheDelayAfterItsSignedTime(uint256 ageSeed) public {
+        uint64 publishedAt = _storeAStep(at(13_000));
+        uint256 age = bound(ageSeed, 0, guard.tauO);
+        vm.warp(publishedAt + age);
+        approveAndReset(CCY, at(13_000), at(13_000));
+        uint64 liveAt = _state().pendingDeadline;
+        assertEq(liveAt, publishedAt + age + delay);
+        assertLe(liveAt, publishedAt + guard.tauO + delay);
+        vm.warp(liveAt - 1);
+        assertEq(gate.rate(CCY), genesisRate);
+        vm.warp(liveAt);
+        assertEq(gate.rate(CCY), at(13_000));
+    }
+
+    /// @dev The window's budget is charged when the print is accepted, while the gate still serves the old rate.
+    /// Going live charges nothing more, and the charge never passes the budget
+    function test_fuzz_poke_theMoveBudgetIsChargedBeforeThePrintIsLive(uint256 stepSeed, bool rises) public {
+        // Short of the band edge, so the rounded deviation of a fall stays inside the band
+        uint256 step = bound(stepSeed, 1, guard.bandBps - 1);
+        uint256 printRate = at(rises ? 10_000 + step : 10_000 - step);
+        uint256 deviation = rises ? printRate - genesisRate : genesisRate - printRate;
+        uint256 charge = Math.mulDiv(deviation, 10_000, genesisRate, Math.Rounding.Ceil);
+        uint64 t = uint64(vm.getBlockTimestamp());
+
+        assertTrue(publish(CCY, printRate, t));
+        assertEq(_state().moveAccumBps, charge, "charged at acceptance");
+        assertLe(charge, guard.moveBudgetBps);
+        assertEq(gate.rate(CCY), genesisRate, "while the old rate is still served");
+        assertEq(_state().acceptedPublishedAt, 0, "and no published print has been live yet");
+
+        vm.warp(t + delay - 1);
+        assertEq(gate.rate(CCY), genesisRate);
+        assertEq(_state().moveAccumBps, charge);
+        vm.warp(t + delay);
+        gate.poke(CCY);
+        assertEq(gate.rate(CCY), printRate);
+        assertEq(_state().moveAccumBps, charge, "going live charges nothing more");
+    }
+
+    /// @dev A reset charges the window's whole budget when it is accepted, while the old rate is still served
+    function test_resetAnchor_chargesTheWholeBudgetBeforeTheResetIsLive() public {
+        uint64 publishedAt = _storeAStep(at(13_000));
+        assertEq(_state().moveAccumBps, 0, "a refused print charges nothing");
+        approveAndReset(CCY, at(13_000), at(13_000));
+        assertEq(_state().moveAccumBps, guard.moveBudgetBps);
+        vm.warp(publishedAt + delay - 1);
+        assertEq(gate.rate(CCY), genesisRate);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Rebinding the source                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
