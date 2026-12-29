@@ -325,3 +325,124 @@ contract AycLibRetireGiftTwoVenuesTest is AycLibRetireGiftBound {
         metaVifi.deploy(address(dead), DEAD_CAP);
     }
 }
+
+/// @notice A retirement checks a venue's watermark against the whole rounding reserve and lowers the reserve by
+/// nothing. With no mark since a fall, each retirement can therefore leave up to the reserve of that fall unbooked.
+/// A mark before the delistings books the fall first
+contract AycLibRetireUnmarkedGapTest is Test {
+    uint256 internal constant CAP = 10e6;
+    uint256 internal constant MAX_VENUES = 4;
+
+    MockUSDC internal usdc;
+    AycMarkOrderHarness internal metaVifi;
+    WipeableVault[MAX_VENUES] internal vaults;
+    ERC4626Adapter[MAX_VENUES] internal adapters;
+
+    function setUp() public {
+        vm.warp(1_700_000_000);
+        usdc = new MockUSDC();
+        metaVifi = new AycMarkOrderHarness(IERC20(address(usdc)));
+        usdc.mint(address(metaVifi), 100e6); // the harness books 100e6
+        for (uint256 i = 0; i < MAX_VENUES; i++) {
+            vaults[i] = new WipeableVault(IERC20(address(usdc)));
+            adapters[i] = new ERC4626Adapter(address(metaVifi), address(usdc), address(vaults[i]));
+        }
+    }
+
+    function _wipeCloseAndDelist(uint256 retired, bool markFirst) internal {
+        for (uint256 i = 0; i < retired; i++) {
+            vaults[i].realizeTotalLoss();
+        }
+        if (markFirst) metaVifi.mark();
+        for (uint256 i = 0; i < retired; i++) {
+            metaVifi.closeVenue(address(adapters[i]));
+            metaVifi.delist(address(adapters[i]));
+            assertTrue(metaVifi.retiredOf(address(adapters[i])));
+        }
+    }
+
+    /// @dev Two to four venues hold positions small enough to retire. With the reserve intact, the gap after the
+    /// unmarked retirements is what they lost past the reserve: at most one reserve per retirement, and at most one
+    /// raw unit for two listed venues. A mark before the delistings leaves no gap
+    function test_fuzz_delist_unmarkedRetirementsLeaveAtMostTheReserveEach(
+        uint256 venueSeed,
+        uint256 retiredSeed,
+        uint256 sizeSeed
+    ) public {
+        uint256 venues = bound(venueSeed, 2, MAX_VENUES);
+        uint256 reserve = venues - 1;
+        uint256 retired = bound(retiredSeed, 1, venues);
+        uint256 lost;
+        for (uint256 i = 0; i < venues; i++) {
+            uint256 size = bound(uint256(keccak256(abi.encode(sizeSeed, i))), 1, reserve);
+            metaVifi.listLight(address(adapters[i]), CAP);
+            metaVifi.deploy(address(adapters[i]), size);
+            if (i < retired) lost += size;
+        }
+        assertEq(metaVifi.roundingReserve(), reserve, "one raw unit for each venue past the first");
+        assertEq(metaVifi.residual(), 0);
+
+        uint256 snap = vm.snapshotState();
+        _wipeCloseAndDelist(retired, false);
+        assertEq(metaVifi.roundingReserve(), reserve, "no retirement lowers the reserve");
+        assertEq(metaVifi.residual(), lost > reserve ? lost - reserve : 0, "the reserve covers the first units lost");
+        assertLe(metaVifi.residual(), retired * reserve, "at most one reserve per retirement");
+        if (venues == 2) assertLe(metaVifi.residual(), 1, "two venues stay inside the one-unit dust");
+
+        vm.revertToState(snap);
+        _wipeCloseAndDelist(retired, true);
+        assertEq(metaVifi.residual(), 0, "a mark first leaves no gap");
+    }
+
+    /// @dev The one-unit figure for two venues needs the reserve intact. Here the first venue loses one unit, a
+    /// payout empties it and a mark clears its watermark against the reserve. Both venues then take one unit
+    /// again, lose it and retire unmarked, which leaves one reserve for each retirement
+    function test_delist_withTheReserveAlreadySpentTwoRetirementsLeaveOneUnitEach() public {
+        metaVifi.listLight(address(adapters[0]), CAP);
+        metaVifi.listLight(address(adapters[1]), CAP);
+        metaVifi.deploy(address(adapters[0]), CAP);
+        metaVifi.deploy(address(adapters[1]), 1);
+        assertEq(metaVifi.roundingReserve(), 1);
+
+        vm.prank(address(vaults[0]));
+        usdc.transfer(address(0xdead), 1);
+        metaVifi.payFromVenues(CAP - 1);
+        assertEq(adapters[0].principal(), 0, "the payout emptied the first venue");
+        assertEq(metaVifi.markedOf(address(adapters[0])), 1, "which leaves the lost unit in its watermark");
+        metaVifi.mark();
+        assertEq(metaVifi.markedOf(address(adapters[0])), 0, "the reserve covers it");
+        metaVifi.deploy(address(adapters[0]), 1);
+        assertEq(metaVifi.residual(), 0);
+
+        uint256 snap = vm.snapshotState();
+        _wipeCloseAndDelist(2, false);
+        assertEq(metaVifi.residual(), 2, "past the one-unit dust: one reserve per retirement");
+
+        vm.revertToState(snap);
+        _wipeCloseAndDelist(2, true);
+        assertEq(metaVifi.residual(), 0, "a mark first leaves no gap");
+    }
+
+    /// @dev The one-unit figure for two venues also needs that no third venue was ever funded beside them. The
+    /// reserve a third one raises stays after it is delisted, so two venues can then retire with two units each
+    function test_delist_theReserveAThirdFundedVenueRaisedStaysAfterItLeaves() public {
+        metaVifi.listLight(address(adapters[2]), CAP); // listed first, so a payout empties it first
+        metaVifi.listLight(address(adapters[0]), CAP);
+        metaVifi.listLight(address(adapters[1]), CAP);
+        metaVifi.deploy(address(adapters[2]), 1);
+        metaVifi.deploy(address(adapters[0]), 2);
+        metaVifi.deploy(address(adapters[1]), 2);
+        metaVifi.payFromVenues(1);
+        metaVifi.delist(address(adapters[2]));
+        assertEq(metaVifi.venueCount(), 2);
+        assertEq(metaVifi.roundingReserve(), 2, "the reserve is not lowered");
+
+        uint256 snap = vm.snapshotState();
+        _wipeCloseAndDelist(2, false);
+        assertEq(metaVifi.residual(), 2, "four units lost, two covered by the reserve");
+
+        vm.revertToState(snap);
+        _wipeCloseAndDelist(2, true);
+        assertEq(metaVifi.residual(), 0, "a mark first leaves no gap");
+    }
+}
