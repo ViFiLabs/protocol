@@ -732,7 +732,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
 
 What a whole call has to leave behind. Here a poke accepts a price update only when it was signed after the last
 accepted one
-([`OracleGate_properties.spec`](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L349-L360)).
+([`OracleGate_properties.spec`](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L353-L364)).
 
 ```solidity
 // OG-HL-01: the oracle accepts only price updates signed after the last accepted one.
@@ -830,7 +830,7 @@ Parametric: for each piece of state, the callers that may move it. The assertion
 the authority: the state moved, so the caller was allowed to move it. For the gate the authority is the governance,
 which answers for a caller and a function. Here a proof request reaches the gate's OracleZk only through a function the
 governance allows the caller
-([`OracleGate_properties.spec`](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1076-L1091)).
+([`OracleGate_properties.spec`](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1080-L1095)).
 
 ```solidity
 // OG-AC-01: a proof request reaches OracleZk only through a call the governance allows.

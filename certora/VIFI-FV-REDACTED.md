@@ -1,10 +1,10 @@
 # Formal Verification Report: ViFi (Public Summary)
 
-- Date: December 28th, 2026
+- Date: December 29th, 2026
 - Audit Repo: https://github.com/Cyfrin/audit-2026-10-vifi
-- Client Repo: https://github.com/ViFiLabs/protocol ([09b858ed](https://github.com/ViFiLabs/protocol/tree/09b858edc8e5dd7c693dd7c2765b791d2a1e9a81/src))
+- Client Repo: https://github.com/ViFiLabs/protocol ([09b858ed](https://github.com/ViFiLabs/protocol/tree/09b858edc8e5dd7c693dd7c2765b791d2a1e9a81/src) plus one later commit, named in the full report)
 - Author: [AlexZoid](https://x.com/alexzoid) ([Cyfrin](https://x.com/cyfrin) private formal verification engagement)
-- Certora Prover version: 8.21.0
+- Certora Prover version: 8.21.0 and 8.22.0
 
 ---
 
@@ -132,7 +132,7 @@ Properties follow the categories of the [official Certora methodology](https://g
 
 ## Results
 
-Every verdict comes from the Certora Prover, the version named in the header. A property is every invariant and rule the suite states.
+Every verdict comes from the Certora Prover, one of the versions named in the header. A property is every invariant and rule the suite states.
 
 | Mark | Meaning |
 |---|---|
@@ -153,29 +153,29 @@ Every verdict comes from the Certora Prover, the version named in the header. A 
 | ssAMMHook | 170 | 145 | 25 |
 | vpAMMHook | 29 | 24 | 5 |
 | ReclaimProofUtils | 35 | 31 | 4 |
-| OracleGate | 145 | 129 | 16 |
+| OracleGate | 147 | 132 | 15 |
 | OracleGate_LinkedOracleZk | 38 | 28 | 10 |
 | OracleZk | 49 | 44 | 5 |
 | ERC4626Adapter | 41 | 30 | 11 |
 | SusdsAdapter | 52 | 46 | 6 |
 | ViFiFactory | 17 | 14 | 3 |
 | VifiGovernance | 26 | 22 | 4 |
-| **Total** | **2255** | **1591** | **664** |
+| **Total** | **2257** | **1594** | **663** |
 
 | Type of property | Properties | <img src="./assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16"> Proved | <img src="./assets/status/in-work.svg" alt="🕓" title="Reserved" width="16" height="16"> Reserved |
 |---|---|---|---|
-| Valid State | 285 | 173 | 112 |
+| Valid State | 286 | 174 | 112 |
 | State Transitions | 40 | 40 | 0 |
 | Reverts | 399 | 373 | 26 |
 | Variable Transitions | 158 | 127 | 31 |
-| High Level | 880 | 638 | 242 |
+| High Level | 881 | 640 | 241 |
 | ERC4626 | 33 | 32 | 1 |
 | Reachability | 387 | 147 | 240 |
 | Access Control | 72 | 60 | 12 |
 | Soundness | 1 | 1 | 0 |
-| **Total** | **2255** | **1591** | **664** |
+| **Total** | **2257** | **1594** | **663** |
 
-Of the 2255 properties, 1591 are proved on the fixed code. The other 664 are reserved: this summary gives no result for them and makes no claim about the fixed code from them either way.
+Of the 2257 properties, 1594 are proved on the fixed code. The other 663 are reserved: this summary gives no result for them and makes no claim about the fixed code from them either way.
 
 ---
 
@@ -184,7 +184,7 @@ Of the 2255 properties, 1591 are proved on the fixed code. The other 664 are res
 The full report, `VIFI-FV.pdf`, gives every property with its statement and status, the verification setup of each contract and the steps to reproduce the results. It was delivered privately. Its SHA-512 hash is:
 
 ```
-57d97b89d19605ea5da606b2ee1f98cd361039b87d54e553984dc8dfdab35f38bcf33acf7a603ae90bff90e0827534cea8ac4ad71bb13a9c7ec61117156b337c  VIFI-FV.pdf
+9154dd3715860411bdb780891766c406b20e5a753dc4a9a463579b228f62f88c642dc22e785aa1829608566225f00e66f4f44b8aad02d87def972e18b9ca70db  VIFI-FV.pdf
 ```
 
 To check a copy, run `sha512sum VIFI-FV.pdf` on Linux or `shasum -a 512 VIFI-FV.pdf` on macOS and compare the result with the hash above.

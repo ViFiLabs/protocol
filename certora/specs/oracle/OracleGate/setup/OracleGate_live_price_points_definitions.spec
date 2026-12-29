@@ -18,6 +18,7 @@ definition OG_NGN_FIRST_PRICE() returns uint256 = 1335000000000000000000;
 // The real registration, on the limits the client's NGN file gives.
 function registerOgNgn(env e) {
     setupOracleGateCore(e);
+    requireInvariant unregisteredCurrencyHoldsNoDroppedPrint(e, ghostOgCurrencyId);
     require(e.block.timestamp == OG_NGN_START(), "SCOPE: one start time for every later block of the example");
     DataTypes.OracleGuardParams limits;
     // (config: config/ngn.config.toml zk_oracle.band_bps, zk_oracle.move_budget_bps, zk_oracle.tau_o, zk_oracle.tau_m,
