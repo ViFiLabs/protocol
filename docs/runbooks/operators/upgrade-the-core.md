@@ -24,6 +24,8 @@ The delay is `[upgrade.<chainId>].delay` in `config.toml`: 7 days on Base mainne
 
 ## Before you queue
 
+For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead.
+
 1. Build the new logic contract from a release tag, with the constructor arguments you intend. Its last argument is the upgrader: pass the same timelock unless the upgrade is meant to move it.
 2. Compare the storage layout with the live release: `forge inspect MetaVifi storageLayout` at both tags. That list leaves out two structs that also live in the proxy. Compare `AycStorage` in `src/lib/AycLib.sol` and `OtcStorage` in `src/lib/OtcLib.sol` by hand, with their location constants.
 3. Deploy the logic contract. It cannot be initialized on its own.
@@ -41,6 +43,22 @@ Before you queue, and after every execute, cancel every pending operation that y
 The call reverts with `Core__UpgradeDuringLock` if it runs inside a v4 lock. Send it as its own transaction. The calldata of an upgrade cannot call a `nonReentrant` function of the new logic: it reverts with `ReentrancyGuardReentrantCall`.
 
 The deployment checks compare the core with the genesis record. After an upgrade, every `make` recipe with a `check-*` prerequisite refuses, the propose recipes included, until the tool reads the upgrade's record.
+
+## Security fix: keep the code private until it runs
+
+Use this when the new code would show a live bug. This repo is public, so a commit, pull request, tag or release here shows the fix.
+
+1. Write, review and test the fix in a private repository. Compare the storage layout.
+2. Compute the `CREATE2` address of each changed library. Link the new logic against them.
+3. Compute the `CREATE2` address of the new logic with a random salt.
+4. Rehearse the execute batch on a fork. Do not add it to the Safe transaction service, which is public.
+5. If the bug can drain funds, the Guardian Safe pauses first.
+6. Owner Safe: queue `upgradeToAndCall(<logic>, 0x)`. The address has no code yet.
+7. Publish the operation id, the logic address, the deployer, the salt and the initcode hash. They fix the code now without showing it.
+8. Renew a pause before it ends. One pause lasts at most 7 days.
+9. After the delay, Guardian Safe: send one batch that deploys the libraries and the logic, then executes. Collect signatures outside the Safe transaction service. If someone already deployed a contract at its address, remove that step.
+10. Confirm the implementation slot, then release the pause.
+11. Publish the source, the tag and the deployment record.
 
 ## Change a Safe on the timelock
 
