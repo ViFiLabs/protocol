@@ -43,8 +43,8 @@ definition MV_SAME_BLOCK_OPENING_PRICE() returns mathint = 139414325238833368074
 definition MV_SAME_BLOCK_FIAT_FROM_DESK() returns mathint = 139135496588355701338051;
 
 // The fiat tokens the same purchase gives with the desk shut, about 139,226.59, the pool's part of them.
-definition MV_SAME_BLOCK_FIAT_WITHOUT_DESK() returns mathint = 139226593804014912947165;
-definition MV_SAME_BLOCK_FIAT_FROM_POOL() returns mathint = 6592393804014912947165;
+definition MV_SAME_BLOCK_FIAT_WITHOUT_DESK() returns mathint = 139226593804014912950030;
+definition MV_SAME_BLOCK_FIAT_FROM_POOL() returns mathint = 6592393804014912950030;
 
 // The PoolManager's tokens before the purchase, the vpAMM's two legs. The stable pool's fiat is in its hook's row.
 definition MV_SAME_BLOCK_MANAGER_REDEMPTION() returns mathint = 50098999999999999978180;
