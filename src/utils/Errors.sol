@@ -287,6 +287,9 @@ library Errors {
     /// @notice The new logic was built with another core
     error Upgrade__WrongCore(address core);
 
+    /// @notice A hook logic or a hook proxy address does not carry its beacon's v4 permission bits
+    error HookBeacon__WrongFlags(address account);
+
     /// @notice varqCallback was called by an address other than the core
     error VARQ__NotMetaVifi();
     /// @notice bind or a pool initialization came from an address other than the core's bound factory

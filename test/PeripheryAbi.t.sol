@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {BeaconProxy} from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
@@ -14,11 +15,13 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
+import {PlainLogic} from "test/utils/UpgradeMocks.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The selectors and return sizes of the contracts around the core that another contract has built in: the
-/// three hooks, the keeper, the factory, the oracle gate and its zk verifier
+/// three hooks, the keeper, the factory, the oracle gate and its zk verifier, and of the hook beacon
 /// @dev The callers are the core and its libraries, the vault, the PoolManager, the factory, the keeper, and the gate
 /// and zk verifier between themselves. Every selector is a literal, taken from `cast sig` of the signature beside it,
 /// and every size is counted in words. A selector read off the contract would follow a changed signature and prove
@@ -289,6 +292,49 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
             abi.encode(id, request),
             abi.encodeWithSelector(Errors.OracleZk__OnlyGate.selector, stranger)
         );
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       The hook beacon                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The beacon reads this from every new logic, and the beacon cannot be upgraded
+    function test_peripheryAbi_upgradeIdKeepsItsShape() public {
+        address logic = address(new PlainLogic(address(meta), DataTypes.UpgradeKind.Keeper));
+        bytes memory data = _read(logic, 0xa233aa9c, "", 3 * WORD); // upgradeId()
+        assertEq(data, abi.encode(uint256(4), address(meta), logic), "upgradeId()");
+    }
+
+    /// @dev A beacon and a logic contract each keep the ordinal they were built with
+    function test_peripheryAbi_upgradeKindsKeepTheirOrdinals() public pure {
+        assertEq(uint256(DataTypes.UpgradeKind.Unset), 0, "Unset");
+        assertEq(uint256(DataTypes.UpgradeKind.ssAMMHook), 1, "ssAMMHook");
+        assertEq(uint256(DataTypes.UpgradeKind.VARQHook), 2, "VARQHook");
+        assertEq(uint256(DataTypes.UpgradeKind.vpAMMHook), 3, "vpAMMHook");
+        assertEq(uint256(DataTypes.UpgradeKind.Keeper), 4, "Keeper");
+        assertEq(uint256(DataTypes.UpgradeKind.Factory), 5, "Factory");
+        assertEq(uint256(DataTypes.UpgradeKind.OracleGate), 6, "OracleGate");
+        assertEq(uint256(DataTypes.UpgradeKind.OracleZk), 7, "OracleZk");
+        assertEq(uint256(DataTypes.UpgradeKind.Lens), 8, "Lens");
+    }
+
+    /// @dev A beacon proxy reads implementation and the factory reads the rest. The call a new proxy is created
+    /// with is initialize(bytes), for every logic there will be
+    function test_peripheryAbi_hookBeaconKeepsItsSelectors() public {
+        uint160 flags = 0x2000;
+        address logic = address(uint160(0x4444 << 14) | flags);
+        deployCodeTo("test/utils/UpgradeMocks.sol:PlainLogic", abi.encode(meta, DataTypes.UpgradeKind.ssAMMHook), logic);
+        address beacon = address(new HookBeacon(address(meta), DataTypes.UpgradeKind.ssAMMHook, flags, logic));
+
+        assertEq(_addressAt(_read(beacon, 0x5c60da1b, "", WORD), 0), logic, "implementation()");
+        assertEq(_addressAt(_read(beacon, 0xf2f4eb26, "", WORD), 0), address(meta), "core()");
+        assertEq(_read(beacon, 0x64cc4aa5, "", WORD), abi.encode(flags), "flags()");
+        _read(beacon, 0x29710388, abi.encode(stranger), WORD); // isProxy(address)
+
+        bytes memory config = abi.encode(uint256(7));
+        bytes memory data = abi.encodeWithSelector(0x439fab91, config); // initialize(bytes)
+        bytes32 expected = keccak256(abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(beacon, data)));
+        assertEq(HookBeacon(beacon).initCodeHash(config), expected, "initialize(bytes)");
     }
 
     /// @dev A deposit for the Issuer, with the core holding both legs and approving the hook as it does
