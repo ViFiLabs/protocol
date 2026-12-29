@@ -205,7 +205,7 @@ function msClosedBooks() {
         "SCOPE: the core's idle USDC is the float, the fees and the escrow");
 }
 
-// v4's vpAMM after the close: price unmoved, seven raw units of liquidity. The ledger pin below keeps that dust.
+// v4's vpAMM after the close: price unmoved, seven raw units of liquidity. The pin below keeps that dust.
 function msClosedVpamm() {
     address pm = _MetaVifi.poolManager();
     bytes32 pid = msExamplePoolId();

@@ -82,7 +82,7 @@ function msRentTokens() {
         "SCOPE: fiat tokens of the stable pool, the second Guarantor and v4's 22 raw units of dust");
 }
 
-// v4's vpAMM after the close: the price the purchase left, four raw units of liquidity. The ledger pin below keeps that dust.
+// v4's vpAMM after the close: the price the purchase left, four raw units of liquidity. The pin below keeps that dust.
 function msRentVpamm() {
     address pm = _MetaVifi.poolManager();
     bytes32 pid = msExamplePoolId();
