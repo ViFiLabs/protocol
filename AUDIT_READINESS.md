@@ -387,7 +387,7 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
 - A gated function that an upgrade adds or changes belongs to the Admin, with no delay and no Guardian veto, until the Admin maps it with `setTargetFunctionRole`.
 - An upgrade judges running clocks by the new limits. A shorter grace or pending-loss window can close a currency early, and a longer co-sign lapse revives a lapsed co-sign.
 - Timelock roles are separate from `VifiGovernance`. Replacing the Owner or Guardian Safe there leaves the old Safe on the timelock, and only the current executor can run the change. A lost or hostile Guardian Safe blocks every upgrade and the lock.
-- `pauseMax`, `pendingLossWindow`, `defendWindow`, `defendCapBps` and `rrMax` have no on-chain read since the core moved behind a proxy. Operators read them from `config.toml` of the live release ([read-core-state](docs/runbooks/operators/read-core-state.md)). The deployment checks read each numeric limit from the deployed logic code and compare it with `config.toml`.
+- `pauseMax`, `pendingLossWindow`, `defendWindow`, `defendCapBps` and `rrMax` have no on-chain read since the core moved behind a proxy. Operators read them from `config.toml` of the live release ([read-core-state](docs/runbooks/operators/read-core-state.md)). The deployment checks read each numeric limit from the deployed logic code and compare it with `config.toml`, except the grace window's floor and ceiling, which only the constructor reads.
 - The Certora specs in `certora/` do not yet match the proxied core: some call removed getters and the old constructor. They are updated after the updated Certora suite is delivered.
 
 ## 9. Invariants

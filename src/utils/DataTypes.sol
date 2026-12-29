@@ -243,8 +243,8 @@ library DataTypes {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice One currency's registry entry
-    /// @dev The field order is the storage layout: append new fields at the end, never insert or reorder.
-    /// currency(id) copies the whole struct, so add new per-currency state as a mapping where possible
+    /// @dev The field order is the storage layout. Once deployed, add no field: it changes registerCurrency and
+    /// currency, which the bound contracts call. Use a mapping for new per-currency state
     struct Currency {
         FT ft; // the currency's fiat token
         RT rt; // its redemption token

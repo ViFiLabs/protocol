@@ -49,7 +49,7 @@ Two rules:
 For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead.
 
 1. Build from a release tag (`make compile`). Choose the constructor arguments. The last one is the upgrader: pass the same timelock unless the upgrade is meant to move it.
-2. Check the storage layout against the live release, from the new tag. It fails on a moved, retyped, resized or removed variable or struct member, and on a moved `AycStorage` or `OtcStorage` location:
+2. Check the storage layout against the live release, from the new tag. It fails on a moved, retyped, resized or removed variable or struct member, and on a moved `AycStorage` or `OtcStorage` location. It does not see the fields of a word that the code packs by hand (`_pack` in `src/lib/OtcLib.sol`). Compare those by hand:
    `git show <live tag>:tooling/storage_layout.json > /tmp/live_layout.json`
    `python3 tooling/check_storage_layout.py --against /tmp/live_layout.json`
    A live release with no `tooling/storage_layout.json` needs the file first: record it from that tag.
@@ -64,9 +64,9 @@ A new variable reads zero for every currency, venue and clock from before the up
 
 1. For each new variable, write down what an old currency, an old venue and a running clock read. Say why zero is correct, if it is.
 2. If zero is wrong, fill the value in a `reinitializer(n)` function of the new logic. Send that call as the data of the SAME `upgradeToAndCall`. A later transaction leaves every block in between with zero.
-3. Gate the function on the upgrader. Without the gate, anyone can run it first.
+3. Gate the function on the upgrader. Without the gate, anyone can run it first. If the upgrade moves the upgrader, gate the function on the old one.
 4. The function must not be `nonReentrant`, and it must not call back into the core: `upgradeToAndCall` holds the reentrancy guard.
-5. A loop over `currencyIds` also visits terminated currencies. The core limits live currencies only, so measure the gas of the call.
+5. A loop over `currencyIds` also visits terminated currencies. The core limits live currencies only, so measure the gas of the call. Skip a terminated currency unless its claims read the value. If the call does not fit in one transaction, do not split it. Make the new logic read zero as "not set", and fill the values later.
 6. `tooling/verify_deployment.py` accepts initialized version 1 only. It refuses a reinitialized core until it reads upgrade records.
 
 `test/CoreUpgradeState.t.sol` runs this shape.
@@ -159,14 +159,15 @@ Use this when the new code would show a live bug. This repo is public, so a comm
 1. Write, review and test the fix in a private repository. Compare the storage layout.
 2. Compute the `CREATE2` address of each changed library. Link the new logic against them.
 3. Compute the `CREATE2` address of the new logic with a random salt. `CREATE2` fixes the code at that address. Do not queue a plain `CREATE` address before its code is deployed: it fixes only the deployer and its nonce, so the code could be chosen after the queue.
-4. Rehearse the execute batch on a fork, and run the [check](#check-before-you-queue) there. Do not add the batch to the Safe transaction service, which is public.
+4. Rehearse the execute batch on a fork, and run the [check](#check-before-you-queue) there. Measure the gas of each transaction against 2^24. On a fork, pass the same node twice: `--rpc http://127.0.0.1:8545 --rpc http://localhost:8545`. Do not add the batch to the Safe transaction service, which is public.
 5. If the bug can drain funds, the Guardian Safe pauses first.
-6. Owner Safe: queue `upgradeToAndCall(<logic>, 0x)`. The address has no code yet.
+6. Owner Safe: queue `upgradeToAndCall(<logic>, <data>)`, with `<data>` as in [New state](#new-state). The queue makes `<data>` public. The address has no code yet.
 7. Publish the operation id, the logic address, the deployer, the salt and the initcode hash. They fix the code now without showing it.
 8. Renew a pause before it ends. One pause lasts at most 7 days.
-9. After the delay, Guardian Safe: send one batch that deploys the libraries and the logic, then executes. Collect signatures outside the Safe transaction service. If someone already deployed a contract at its address, remove that step.
-10. Confirm the implementation slot, then release the pause.
-11. Publish the source, the tag and the deployment record.
+9. Just before the execute, do steps 2 to 5 of [Before you execute](#before-you-execute), and map every new or changed [gated function](#gated-functions). The mapping call is public.
+10. After the delay, deploy the changed libraries first, in as many transactions as the 2^24 gas cap of one transaction needs. Then the Guardian Safe sends one batch that deploys the logic and executes. Keep the pause in force from the first library to the execute. Deployed code is public, so send these transactions back to back. Collect signatures outside the Safe transaction service. If someone already deployed a contract at its address, remove that step.
+11. Confirm the implementation slot, then release the pause.
+12. Publish the source, the tag and the deployment record.
 
 ## Change a Safe on the timelock
 
