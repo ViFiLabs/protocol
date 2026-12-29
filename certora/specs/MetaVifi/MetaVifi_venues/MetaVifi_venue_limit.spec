@@ -2,6 +2,7 @@
 
 import "../../shared/math.spec";
 import "../setup/venues/MetaVifi_venue_limit_definitions.spec";
+import "../setup/core/MetaVifi_upgrade_surface.spec";
 
 // --- reverts ---
 

@@ -1,5 +1,7 @@
 // A pull debits only its own currency's hub. Own file: the core with no setup, the claim holds over any storage.
 
+import "../setup/core/MetaVifi_upgrade_surface.spec";
+
 using MetaVifiHarness as _MetaVifi;
 
 // --- high_level ---

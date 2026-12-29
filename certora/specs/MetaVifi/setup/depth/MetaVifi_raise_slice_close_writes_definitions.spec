@@ -3,6 +3,8 @@
 // The raise and its closing checks run as written on a free registry, WaterfallLib, AycLib and the venue model real;
 // the pull and the capacity are cut, and a termination run is its close alone, written on the core's own books.
 // UNSAFE: optimistic loop_iter 3 drops a registry past three currencies or three venues.
+import "MetaVifi_raise_slice_close_upgrade_surface.spec";
+
 using MetaVifiRaiseCloseHarness as _MetaVifiRaise;
 
 methods {
