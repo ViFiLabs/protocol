@@ -38,23 +38,4 @@ interface IAirlock {
     /// @param id The currency
     /// @return e The dollars moved, in USDC 6 dp
     function convertExcessHeadroom(bytes32 id) external returns (uint256 e);
-
-    /// @notice Returns the most the Allocator may move into a currency's headroom per defend window
-    /// @return The cap, as a share of the currency's escrow and hub, in bps, at most 2,500
-    function defendCapBps() external view returns (uint256);
-
-    /// @notice Returns the length of the defend window
-    /// @return The window, in seconds
-    function defendWindow() external view returns (uint256);
-
-    /// @notice Returns how much the Allocator has moved into id's headroom in the current defend window
-    /// @param id The currency
-    /// @return The amount, in USDC 6 dp
-    function defendSpentOf(bytes32 id) external view returns (uint256);
-
-    /// @notice Returns the reserve ratio above which convertExcessHeadroom moves headroom back to the hub
-    /// @dev Set at construction, at or above 1e18. It is a profit-taking threshold, not a safety floor, so a
-    /// new currency may already sit above it
-    /// @return The ratio of escrow to redemption supply, WAD
-    function rrMax() external view returns (uint256);
 }

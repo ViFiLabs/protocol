@@ -23,6 +23,9 @@ contract AYCVenueGasForkTest is AycFixture {
     uint256 internal constant DRAW = 95_000e6;
     // The first venue's calls: 2 x 300,000 + 2 x 750,000 = 2,100,000 gas of caps, times 64/63
     uint256 internal constant FIRST_VENUE_FLOOR = 2_133_334;
+    // A venue reads its gain ceiling from the core. Called directly here, it also pays to load the proxy's logic
+    // slot (2,000 over warm) and the logic contract (2,500 over warm). A call from the core has paid both already
+    uint256 internal constant COLD_PROXY_GAS = 4_500;
 
     ERC4626Adapter internal prime;
 
@@ -64,7 +67,7 @@ contract AYCVenueGasForkTest is AycFixture {
 
     function _assertReads(BaseAYCAdapter venue, uint256 launchCap) internal {
         venue.valuationInUSDC();
-        assertLt(_used(), launchCap / 2, "valuationInUSDC uses under half the launch read cap");
+        assertLt(_used(), launchCap / 2 + COLD_PROXY_GAS, "valuationInUSDC uses under half the launch read cap");
         venue.priceUpdatedAt();
         assertLt(_used(), launchCap / 2, "priceUpdatedAt");
         venue.withdrawableNow();
@@ -86,11 +89,11 @@ contract AYCVenueGasForkTest is AycFixture {
         for (uint256 i = 0; i < 2; i++) {
             vm.prank(address(meta));
             venues[i].withdrawExact(1_000e6, address(meta));
-            assertLt(_used(), caps[i] / 2, "a part pull uses under half the launch write cap");
+            assertLt(_used(), caps[i] / 2 + COLD_PROXY_GAS, "a part pull uses under half the launch write cap");
             uint256 live = venues[i].valuationInUSDC();
             vm.prank(address(meta));
             venues[i].withdrawExact(live, address(meta));
-            assertLt(_used(), caps[i] / 2, "a full pull uses under half the launch write cap");
+            assertLt(_used(), caps[i] / 2 + COLD_PROXY_GAS, "a full pull uses under half the launch write cap");
         }
     }
 

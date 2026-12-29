@@ -15,8 +15,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+from check_event_surface import strip_comments
+
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}\Z")
 GENESIS = "DeployVifi.s.sol"
+# VifiGovernance.sol compiles the role table of the core, the keeper and the vault: the binder, and the recorded name
+# of the target it maps.
+GOVERNANCE_SOURCE = "src/VifiGovernance.sol"
+BINDERS = {"bindMetaVifi": "MetaVifi", "bindKeeper": "VifiKeeper", "bindVault": "VifiUSDC"}
 # The gate doors genesis maps to the Curator, and the one it maps to the Guardian. The names mirror
 # Deploy.bindOracleGate; the selectors come from the build, so the policy does not depend on what the record says.
 CURATED_GATE_DOORS = ("registerCurrency", "bindProofRequest", "setGuard", "setBandBps", "setMoveBudgetBps",
@@ -41,7 +47,46 @@ PINNED_DEPENDENCIES = {
     84532: {"usdc": None, "pool_manager": "POOL_MANAGER_BASE_SEPOLIA", "permit2": "PERMIT2",
             "reclaim_verifier": "RECLAIM_VERIFIER_BASE_SEPOLIA"},
 }
-CONTRACTS = ("VifiGovernance", "MetaVifi", "vpAMMHook", "ViFiFactory", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk")
+CONTRACTS = ("VifiGovernance", "MetaVifi", "ERC1967Proxy", "TimelockController", "vpAMMHook", "ViFiFactory",
+             "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk")
+# The core is a proxy. Past deployed(), the name MetaVifi means the address callers use, which is the proxy's.
+# The record calls the logic contract MetaVifi, so that address is kept under its own name.
+IMPLEMENTATION = "MetaVifiImplementation"
+# The address that holds each build, where it is not the address of the same name.
+CODE_AT = {"MetaVifi": IMPLEMENTATION, "ERC1967Proxy": "MetaVifi"}
+# The ERC-1967 implementation slot of a proxy.
+IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+# OpenZeppelin Initializable's namespaced slot: the low 8 bytes are the version initialize ran.
+INITIALIZABLE_SLOT = "0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00"
+# The venue cap ramp: the fifth member of the registry at slot 21, one word per bound.
+RAMP_SLOT = 25
+RAMP_KEYS = ("initial_bps", "step_bps", "ceiling_bps", "window")
+# Core immutable -> (table, key) of config.toml, for every number the core's constructor takes. The code comparison
+# masks immutables and the core has no getter for these, so they are read out of the deployed logic code.
+CORE_LIMITS = {
+    "i_rrMax": ("core", "rr_max"),
+    "i_pauseMax": ("governance.windows", "pause_max"),
+    "i_defendWindow": ("governance.windows", "defend_window"),
+    "i_defendCapBps": ("governance.caps", "defend_cap_bps"),
+    "i_thetaMinFloor": ("termination", "theta_min_floor"),
+    "i_thetaMinCeiling": ("termination", "theta_min_ceiling"),
+    "i_graceWindow": ("termination", "grace_window"),
+    "i_graceWindowFloor": ("termination", "grace_window_floor"),
+    "i_graceWindowCeiling": ("termination", "grace_window_ceiling"),
+    "i_pendingLossWindow": ("governance.windows", "pending_loss_window"),
+}
+# The shortest upgrade delay the deploy accepts on Base mainnet, as in script/helpers/Deploy.sol.
+MIN_MAINNET_UPGRADE_DELAY = 7 * 24 * 3600
+# RoleGranted(bytes32,address,address) and RoleRevoked(bytes32,address,address), which the timelock emits.
+TIMELOCK_ROLE_GRANTED = "0x2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d"
+TIMELOCK_ROLE_REVOKED = "0xf6391f5c32d9c69d2a47ea670b442974b53935d1edc7fd64eb21e047a839171b"
+# Timelock role -> the config.toml governance keys that hold it. The timelock is its own admin.
+TIMELOCK_ROLES = {
+    "PROPOSER_ROLE": ("owner",),
+    "EXECUTOR_ROLE": ("guardian",),
+    "CANCELLER_ROLE": ("owner", "guardian"),
+}
+DEFAULT_ADMIN_ROLE = "0x" + "0" * 64
 # Role name on VifiGovernance -> key in [governance.<chainId>].
 ROLES = {
     "ADMIN_ROLE": "admin",
@@ -250,6 +295,7 @@ def deployed(record):
     missing = [name for name in LIBRARIES + CONTRACTS if name not in found]
     if missing:
         raise ValueError(f"record lacks {', '.join(missing)}: deploy the current genesis first")
+    found[IMPLEMENTATION], found["MetaVifi"] = found["MetaVifi"], found["ERC1967Proxy"]
     return found
 
 
@@ -477,6 +523,164 @@ def check_immutables(cast, root, names, errors):
     }
     for name, values in expected.items():
         section(errors, name, check_immutable_addresses, cast, root, name, names[name], values, errors)
+    # The logic contract also holds its own address, which the upgrade guard compares against.
+    logic = names[IMPLEMENTATION]
+    core_values = {governance, usdc, pool_manager, names["TimelockController"], logic}
+    section(errors, "MetaVifi", check_immutable_addresses, cast, root, "MetaVifi", logic, core_values, errors)
+
+
+def immutable_declarations(artifact):
+    """AST id to (name, type) for each immutable the artifact's own source file declares. solc keys
+    immutableReferences by that id."""
+    tree = artifact.get("ast")
+    if not tree:
+        raise ValueError("the build artifact has no AST: build with ast = true in foundry.toml (make compile)")
+    found, pending = {}, [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, dict):
+            if node.get("nodeType") == "VariableDeclaration" and node.get("mutability") == "immutable":
+                found[str(node["id"])] = (node["name"], node["typeDescriptions"]["typeString"])
+            pending.extend(node.values())
+    return found
+
+
+def config_number(config_text, table, key):
+    value = read_table(config_text, table).get(key)
+    if value is None:
+        raise ValueError(f"config.toml has no [{table}] {key}")
+    return int(value.strip('"').replace("_", ""))
+
+
+def check_core_limits(cast, root, config_text, where, errors, notes):
+    """Every number built into the logic contract at `where` is the one config.toml gives."""
+    artifact = find_artifact(root, "MetaVifi")
+    declared = immutable_declarations(artifact)
+    references = artifact["deployedBytecode"].get("immutableReferences", {})
+    code = bytes.fromhex(cast.code(where)[2:])
+
+    def words(identifier):
+        found = set()
+        for span in references[identifier]:
+            end = span["start"] + span["length"]
+            if end > len(code):
+                raise ValueError(f"{where} is shorter than its immutable slots")
+            found.add(int.from_bytes(code[span["start"]:end], "big"))
+        return found
+
+    numbers = {name: identifier for identifier, (name, kind) in declared.items()
+               if kind != "address" and not kind.startswith("contract ")}
+    for name in sorted(set(numbers) - set(CORE_LIMITS)):
+        errors.append(f"the core's {name} has no config.toml key in CORE_LIMITS, so nothing checks it")
+    for name, (table, key) in CORE_LIMITS.items():
+        if name not in numbers:
+            errors.append(f"the build declares no {name}, so [{table}] {key} is not checked")
+        elif numbers[name] not in references:
+            notes.append(f"the core's code holds no copy of {name}: only the constructor reads it")
+        else:
+            wanted, actual = config_number(config_text, table, key), words(numbers[name])
+            if actual != {wanted}:
+                errors.append(f"the core's {name} is {', '.join(str(word) for word in sorted(actual))}, config.toml "
+                              f"gives [{table}] {key} = {wanted}")
+    # The one immutable declared outside MetaVifi.sol is the upgrade guard's copy of the logic contract's address.
+    for identifier in references:
+        if identifier not in declared and words(identifier) != {int(where, 16)}:
+            errors.append(f"the core at {where} holds an immutable that MetaVifi.sol does not declare")
+
+
+def check_initialized(cast, config_text, core, errors):
+    """initialize ran once, with the ramp of config.toml. A proxy built without it lets anyone call it."""
+    version = int(cast.storage(core, INITIALIZABLE_SLOT), 16) % 2**64
+    if version != 1:
+        errors.append(f"the proxy's initialized version is {version}, expected 1")
+    ramp = read_table(config_text, "ayc.ramp")
+    for offset, key in enumerate(RAMP_KEYS):
+        actual = int(cast.storage(core, RAMP_SLOT + offset), 16)
+        wanted = int(ramp[key])
+        if actual != wanted:
+            errors.append(f"the ramp's {key} is {actual}, config.toml gives {wanted}")
+
+
+def check_upgrade(cast, config_text, chain, names, errors, notes):
+    """The proxy runs the recorded logic contract, and only the timelock can replace it.
+
+    An upgraded core fails the first check until this tool reads the record of the upgrade.
+    """
+    core, timelock = names["MetaVifi"], names["TimelockController"]
+    word = int(cast.storage(core, IMPLEMENTATION_SLOT), 16)
+    check_pointer(errors, "the proxy's implementation", "0x" + format(word, "040x"), names[IMPLEMENTATION])
+    check_pointer(errors, "core.upgrader()", cast.call(core, "upgrader()(address)")[0], timelock)
+    check_initialized(cast, config_text, core, errors)
+    delay = int(cast.call(timelock, "getMinDelay()(uint256)")[0].split()[0])
+    wanted = int(read_table(config_text, f"upgrade.{chain}")["delay"].strip('"').replace("_", ""))
+    if delay != wanted:
+        errors.append(f"the upgrade delay is {delay} s, config.toml gives {wanted} s")
+    if chain == MAINNET_CHAIN_ID and delay < MIN_MAINNET_UPGRADE_DELAY:
+        errors.append(f"the upgrade delay is {delay} s, under the {MIN_MAINNET_UPGRADE_DELAY} s mainnet minimum")
+    notes.append(f"upgrades are open, through the timelock {timelock} after {delay} s")
+
+
+def timelock_members(cast, config_text, chain, names):
+    """Role id to the accounts that must hold it, and role id to its name."""
+    holders = read_table(config_text, f"governance.{chain}")
+    timelock = names["TimelockController"]
+    expected = {DEFAULT_ADMIN_ROLE: {timelock}}
+    labels = {DEFAULT_ADMIN_ROLE: "DEFAULT_ADMIN_ROLE"}
+    for role_name, keys in TIMELOCK_ROLES.items():
+        role = cast.call(timelock, f"{role_name}()(bytes32)")[0].strip().lower()
+        expected[role] = {address(holders[key].strip('"')) for key in keys}
+        labels[role] = role_name
+    return expected, labels
+
+
+def check_timelock_roles(cast, record, config_text, chain, names, errors):
+    """The configured Safes hold their timelock roles, the deploy key holds none, and no role is open to all."""
+    timelock = names["TimelockController"]
+    expected, labels = timelock_members(cast, config_text, chain, names)
+    deployer = address(record["transactions"][0]["transaction"]["from"])
+    anyone = "0x" + "0" * 40
+    for role, accounts in expected.items():
+        for account in sorted(accounts):
+            if cast.call(timelock, "hasRole(bytes32,address)(bool)", role, account)[0] != "true":
+                errors.append(f"{account} does not hold the timelock's {labels[role]}")
+        for outsider, label in ((deployer, "the deploy key"), (anyone, "any account (the zero address)")):
+            if cast.call(timelock, "hasRole(bytes32,address)(bool)", role, outsider)[0] == "true":
+                errors.append(f"{label} holds the timelock's {labels[role]}")
+
+
+def check_timelock_events(cast, record, config_text, chain, names, errors):
+    """Replay the timelock's events, because AccessControl cannot list role members.
+
+    The deploy key is the timelock's admin for part of genesis. A key that leaks then could add a proposer or queue
+    an upgrade. So each event must come from a genesis transaction or from one a configured Safe executed, and the
+    members the role events leave must be the expected ones only.
+    """
+    holders = read_table(config_text, f"governance.{chain}")
+    safes = {address(holders[key].strip('"')) for keys in TIMELOCK_ROLES.values() for key in keys}
+    expected, labels = timelock_members(cast, config_text, chain, names)
+    timelock = names["TimelockController"]
+    genesis = {tx["hash"].lower() for tx in record["transactions"]}
+    created = next(tx["hash"] for tx in record["transactions"]
+                   if tx.get("contractName") == "TimelockController" and tx.get("transactionType") == "CREATE")
+    members, outside = {}, set()
+    for log in cast.logs(timelock, int(cast.receipt(created, "blockNumber").split()[0], 0)):
+        tx = log["transactionHash"]
+        if tx not in genesis and tx not in outside:
+            outside.add(tx)
+            if not any(entry["address"] in safes and entry["topics"][:1] == [EXECUTION_SUCCESS]
+                       for entry in cast.receipt_logs(tx)):
+                errors.append(f"the timelock changed in {tx}, which is not a genesis transaction or a Safe execution")
+        if log["topics"][0] in (TIMELOCK_ROLE_GRANTED, TIMELOCK_ROLE_REVOKED):
+            role, account = log["topics"][1], "0x" + log["topics"][2][-40:]
+            if log["topics"][0] == TIMELOCK_ROLE_GRANTED:
+                members.setdefault(role, set()).add(account)
+            else:
+                members.get(role, set()).discard(account)
+    for role, accounts in sorted(members.items()):
+        for account in sorted(accounts - expected.get(role, set())):
+            errors.append(f"{account} holds the timelock's {labels.get(role, role)}, and nothing gives it that role")
 
 
 def check_proof_requests(cast, root, record, chain, names, errors, notes):
@@ -536,6 +740,57 @@ def check_gate_doors(cast, root, names, errors):
             actual = cast.call(governance, "getTargetFunctionRole(address,bytes4)(uint64)", gate, "0x" + selectors[0])[0]
             if int(actual.split()[0]) != role:
                 errors.append(f"OracleGate.{door} maps to role {actual}, not the {holder}'s {role}")
+
+
+def role_table(root):
+    """(binder, function name, role constant) for each selector that VifiGovernance.sol's binders map."""
+    text = strip_comments((Path(root) / GOVERNANCE_SOURCE).read_text(encoding="utf-8"))
+    rows, binds = [], 0
+    for binder in BINDERS:
+        body = re.search(rf"function\s+{binder}\s*\(.*?\n    \}}", text, re.S)
+        if not body:
+            raise ValueError(f"{GOVERNANCE_SOURCE} has no {binder}")
+        body = body.group(0)
+        sizes = dict(re.findall(r"(\w+)\s*=\s*new bytes4\[\]\((\d+)\)", body))
+        bound = re.findall(r"\b_bind\(\s*\w+\s*,\s*(\w+)\s*,\s*(\w+)\s*\)", body)
+        binds += len(bound)
+        if sorted(sizes) != sorted(array for array, _ in bound):
+            raise ValueError(f"{GOVERNANCE_SOURCE}: {binder} does not bind each selector array once")
+        for array, role in bound:
+            entries = re.findall(rf"\b{array}\[(\d+)\]\s*=\s*\w+\.(\w+)\.selector", body)
+            if sorted(int(index) for index, _ in entries) != list(range(int(sizes[array]))):
+                raise ValueError(f"{GOVERNANCE_SOURCE}: cannot read every entry of {array} in {binder}")
+            rows += [(binder, function, role) for _, function in entries]
+    if binds != len(re.findall(r"(?<!function )\b_bind\(", text)):
+        raise ValueError(f"{GOVERNANCE_SOURCE} binds selectors outside {', '.join(BINDERS)}")
+    return rows
+
+
+def check_role_table(cast, root, governance, targets, errors):
+    """The live role of each selector is the one VifiGovernance.sol of this checkout compiles.
+
+    A binder writes the table once. A function that an upgrade adds, or whose arguments it changes, has a new selector
+    with no row, and AccessManager gives such a selector to the Admin with no delay. `targets` maps a binder to the
+    address it bound; a binder with no address is skipped.
+    """
+    identifiers, roles = {}, {}
+    for binder, function, role in role_table(root):
+        if binder not in targets:
+            continue
+        contract = BINDERS[binder]
+        if contract not in identifiers:
+            identifiers[contract] = find_artifact(root, contract).get("methodIdentifiers", {})
+        selectors = [selector for signature, selector in identifiers[contract].items()
+                     if signature.split("(")[0] == function]
+        if len(selectors) != 1:
+            raise ValueError(f"the {contract} build has no single {function}")
+        if role not in roles:
+            roles[role] = int(cast.call(governance, f"{role}()(uint64)")[0].split()[0])
+        selector, target = "0x" + selectors[0], targets[binder]
+        actual = int(cast.call(governance, "getTargetFunctionRole(address,bytes4)(uint64)", target, selector)[0].split()[0])
+        if actual != roles[role]:
+            errors.append(f"governance maps {contract}.{function} ({selector}) to role {actual}, not the {role} "
+                          f"{roles[role]}: the Admin sends setTargetFunctionRole({target}, [{selector}], {roles[role]})")
 
 
 def check_roles(cast, record, governance, config_text, chain, errors):
@@ -654,13 +909,18 @@ def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, confi
     for name in LIBRARIES:
         section(errors, name, check_code, cast, root, name, names[name], libraries, errors, names[name])
     for name in CONTRACTS:
-        section(errors, name, check_code, cast, root, name, names[name], libraries, errors)
+        section(errors, name, check_code, cast, root, name, names[CODE_AT.get(name, name)], libraries, errors)
     section(errors, "receipts", check_receipts, cast, record, errors)
     section(errors, "wiring", check_wiring, cast, root, record, names, errors)
     section(errors, "pinned addresses", check_pins, cast, root, chain, names, errors, notes)
     section(errors, "immutables", check_immutables, cast, root, names, errors)
     config_text = (root / config_path).read_text(encoding="utf-8")
+    section(errors, "limits", check_core_limits, cast, root, config_text, names[IMPLEMENTATION], errors, notes)
     section(errors, "roles", check_roles, cast, record, names["VifiGovernance"], config_text, chain, errors)
+    targets = {binder: names[name] for binder, name in BINDERS.items()}
+    section(errors, "role table", check_role_table, cast, root, names["VifiGovernance"], targets, errors)
+    section(errors, "upgrade", check_upgrade, cast, config_text, chain, names, errors, notes)
+    section(errors, "timelock roles", check_timelock_roles, cast, record, config_text, chain, names, errors)
     # Reads every log since genesis, so only verify-genesis asks for it. After the role sweep only the Safes can
     # change governance, so the per-recipe input checks do not repeat it. The delays are printed there too, for the
     # operator who has just run genesis.
@@ -669,6 +929,7 @@ def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, confi
         section(errors, "governance events", check_governance_events, cast, record, names["VifiGovernance"],
                 config_text, chain, errors)
         section(errors, "proof requests", check_proof_requests, cast, root, record, chain, names, errors, notes)
+        section(errors, "timelock events", check_timelock_events, cast, record, config_text, chain, names, errors)
     check_inputs(names, supplied or {}, errors)
     if adapter:
         section(errors, "adapter", check_adapter, cast, root, adapter, names, errors)

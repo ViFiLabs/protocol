@@ -31,8 +31,8 @@ Files:
   fails.
 - `OracleGate_properties_print_age_from_registration_run.spec`: runs the rule on a price's allowed age, from NGN's
   registration.
-- `OracleGate_properties_rebind_same_print_point.spec`: one price accepted before and after a rebind, from the
-  registration.
+- `OracleGate_properties_rebind_same_print_point.spec`: one price offered before and after a rebind that drops it, from
+  the registration.
 - `OracleGate_valid_state.spec`: band, budget, ages, window and spent moves stay in bounds; acceptances are dated in
   order.
 - `OracleGate_valid_state_band_within_budget.spec`: a currency's band never exceeds its move budget.
@@ -40,7 +40,7 @@ Files:
   move window ends unless it has ended.
 - `OracleGate_valid_state_fixed_clocks_run.spec`: runs the waiting print's clock invariants, with OracleZk and the
   governance as models.
-- `OracleGate_valid_state_pending_order.spec`: a waiting print is signed after the live one, due after it went live,
+- `OracleGate_valid_state_pending_order.spec`: a waiting print is signed after the live and dropped ones, due after it went live,
   held only for registered currencies.
 - `OracleGate_valid_state_pending_row_run.spec`: runs the waiting print's invariants.
 - `OracleGate_valid_state_run.spec`: runs the gate's invariants, with OracleZk and the governance as models.

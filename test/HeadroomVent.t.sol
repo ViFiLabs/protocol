@@ -19,6 +19,9 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice A vent caller with no fiat, no role and no starting dollars beyond the fee it pays. In one
 /// PoolManager lock it contracts fiat it does not hold, vents the headroom the dip exposes, and expands
@@ -229,12 +232,12 @@ contract HeadroomVentTest is ForkFixture {
 
     /// @dev The Allocator's defend cap now, USDC 6 dp: its share of `E_U`
     function _defendCap(bytes32 id) internal view returns (uint256) {
-        return _snap(id).eU * meta.defendCapBps() / WHOLE_BPS;
+        return _snap(id).eU * DEFEND_CAP_BPS / WHOLE_BPS;
     }
 
     /// @dev What the bound asks of an actor that vented `e`: `2 * gamma * e / (rrMax - 1)`, USDC 6 dp
     function _costBound(uint256 gamma, uint256 e) internal view returns (uint256) {
-        return Math.mulDiv(2 * gamma, e, meta.rrMax() - 1e18);
+        return Math.mulDiv(2 * gamma, e, RR_MAX - 1e18);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

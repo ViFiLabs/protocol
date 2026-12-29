@@ -7,6 +7,10 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The held mint: a user mints vFiat through the core, waits until the reverse mark has decayed and the
 /// reverse door re-opens at the pushed street price, then sells the vFiat back to the desk. The same-block and

@@ -10,6 +10,10 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice claimFiat and claimRent refuse while a venue that holds value does not answer, as the vault refuses to
 /// price: a loss on a silent venue reads at its watermark, so a claim paid inside the silence would put the later cut on

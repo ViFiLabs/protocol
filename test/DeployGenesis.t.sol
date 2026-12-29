@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {Test} from "@forge-std/Test.sol";
 import {VmSafe} from "@forge-std/Vm.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -13,6 +15,9 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice Phase 1 as `DeployVifi` broadcasts it: `Deploy.genesis` on a Base Sepolia fork, signed by
 /// an arbitrary key, handing all five roles to holders that are not that key.
@@ -29,7 +34,7 @@ contract DeployGenesisTest is Test {
     address internal curator = makeAddr("curator");
     address internal allocator = makeAddr("allocator");
     address internal guardian = makeAddr("guardian");
-    /// @dev The Admin and the Owner must hold code; two stand-in contracts deployed in `setUp`.
+    /// @dev Two stand-in contracts deployed in `setUp`. `Deploy.genesis` does not run `checkGovernanceCode`.
     address internal admin;
     address internal owner;
 
@@ -62,6 +67,7 @@ contract DeployGenesisTest is Test {
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
         p.ramp = Deploy.resolveRamp(config);
+        p.upgradeDelay = Deploy.resolveUpgradeDelay(config, block.chainid);
         (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }
@@ -98,10 +104,55 @@ contract DeployGenesisTest is Test {
 
     /// @dev The pending-loss window the deployed core runs is the one `config.toml` sets, seven days, and the
     /// core starts with no record. A deploy that dropped the read would leave a zero window, which the
-    /// constructor refuses by name.
-    function test_genesis_carriesThePendingLossWindowFromConfig() public view {
-        assertEq(g.metaVifi.pendingLossWindow(), 7 days, "the committed window");
+    /// constructor refuses by name. The window has no getter, so the core's code is compared with an
+    /// implementation built from the parameters genesis takes, with the window written out.
+    function test_genesis_carriesThePendingLossWindowFromConfig() public {
+        assertTrue(CoreProxy.runsLike(address(g.metaVifi), _expectedImplementation(7 days)), "the committed window");
+        assertFalse(CoreProxy.runsLike(address(g.metaVifi), _expectedImplementation(8 days)), "not vacuous");
         assertEq(g.metaVifi.pendingLossSince(), 0, "no loss is pending at deployment");
+    }
+
+    /// @dev The timelock genesis deploys is the core's only upgrader. The configured Owner queues, the
+    /// configured Guardian runs, the delay is the chain's configured one, and the deploy key holds nothing on it.
+    function test_genesis_putsTheUpgradeTimelockBehindTheOwnerAndGuardian() public view {
+        TimelockController t = g.upgradeTimelock;
+        assertEq(g.metaVifi.upgrader(), address(t), "the core's upgrader");
+        assertEq(t.getMinDelay(), 3600, "the Base Sepolia delay");
+        assertTrue(t.hasRole(t.PROPOSER_ROLE(), owner), "the Owner proposes");
+        assertTrue(t.hasRole(t.CANCELLER_ROLE(), owner), "the Owner cancels");
+        assertTrue(t.hasRole(t.EXECUTOR_ROLE(), guardian), "the Guardian executes");
+        assertTrue(t.hasRole(t.CANCELLER_ROLE(), guardian), "the Guardian cancels");
+        assertFalse(t.hasRole(t.PROPOSER_ROLE(), guardian), "the Guardian does not propose");
+        assertFalse(t.hasRole(t.EXECUTOR_ROLE(), owner), "the Owner does not execute");
+        bytes32[4] memory roles = [t.DEFAULT_ADMIN_ROLE(), t.PROPOSER_ROLE(), t.EXECUTOR_ROLE(), t.CANCELLER_ROLE()];
+        for (uint256 i = 0; i < roles.length; i++) {
+            assertFalse(t.hasRole(roles[i], deployer), "the deploy key holds no timelock role");
+        }
+        assertTrue(t.hasRole(t.DEFAULT_ADMIN_ROLE(), address(t)), "the timelock is its own admin");
+    }
+
+    function _expectedImplementation(uint256 pendingLossWindow) internal returns (address) {
+        Deploy.GenesisParams memory p = _params();
+        return address(
+            new MetaVifi(
+                p.usdc,
+                Deploy.networkConfig(block.chainid).poolManager,
+                p.rrMax,
+                address(g.governance),
+                p.pauseMax,
+                p.defendWindow,
+                p.defendCapBps,
+                MetaVifi.TerminationParams({
+                    thetaMinFloor: p.termination.thetaMinFloor,
+                    thetaMinCeiling: p.termination.thetaMinCeiling,
+                    graceWindow: p.termination.graceWindow,
+                    graceWindowFloor: p.termination.graceWindowFloor,
+                    graceWindowCeiling: p.termination.graceWindowCeiling,
+                    pendingLossWindow: pendingLossWindow
+                }),
+                address(g.upgradeTimelock)
+            )
+        );
     }
 
     /// @dev Once the vault is bound anyone can deposit. If the fees were set after the bind, a deposit

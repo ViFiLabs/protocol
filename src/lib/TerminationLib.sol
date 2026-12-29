@@ -5,7 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {IRent} from "src/interfaces/core/IRent.sol";
+import {IRent, MAX_ALPHA_BPS} from "src/interfaces/core/IRent.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {IRealizer} from "src/interfaces/core/IRealizer.sol";
@@ -201,6 +201,36 @@ library TerminationLib {
             return DataTypes.ThetaOutcome.Curing;
         }
         return DataTypes.ThetaOutcome.Closed;
+    }
+
+    /// @dev The body of MetaVifi.setThetaMin, after the core has checked the id and the bounds: brings the
+    /// breach clock up to now at the old floor, writes the new floor and measures the clock again under it
+    function setThetaMin(
+        mapping(bytes32 => DataTypes.Currency) storage currencies,
+        mapping(bytes32 => DataTypes.ThetaClock) storage clocks,
+        mapping(bytes32 => uint256) storage thetaMinOf,
+        mapping(bytes32 => uint256) storage genesisDOf,
+        mapping(bytes32 => uint256) storage pausedUntilOf,
+        bytes32 id,
+        uint256 thetaMin,
+        uint256 grace
+    ) external {
+        _syncTheta(currencies, clocks, thetaMinOf, genesisDOf, pausedUntilOf, id, grace);
+        uint256 oldFloor = thetaMinOf[id];
+        thetaMinOf[id] = thetaMin;
+        _syncTheta(currencies, clocks, thetaMinOf, genesisDOf, pausedUntilOf, id, grace);
+        emit ITerminator.ThetaMinSet(id, oldFloor, thetaMin);
+    }
+
+    /// @dev The body of MetaVifi.setAlphaBps: checks the id and the maximum, then writes the entry's alphaBps
+    function setAlphaBps(mapping(bytes32 => DataTypes.Currency) storage currencies, bytes32 ccy, uint256 alphaBps)
+        external
+    {
+        DataTypes.Currency storage c = CoreLib.currency(currencies, ccy);
+        if (alphaBps > MAX_ALPHA_BPS) revert Errors.Core__AlphaBpsAboveMax(alphaBps, MAX_ALPHA_BPS);
+        uint256 oldAlphaBps = c.alphaBps;
+        c.alphaBps = alphaBps;
+        emit IRent.AlphaBpsSet(ccy, oldAlphaBps, alphaBps);
     }
 
     /// @dev The body of MetaVifi.pause: bounds the duration, checks the scope, settles the previous window

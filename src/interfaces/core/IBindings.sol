@@ -30,7 +30,4 @@ interface IBindings {
     /// @dev ViFiFactory reads it from here, so it cannot open pools on a different PoolManager
     /// @return The PoolManager
     function poolManager() external view returns (IPoolManager);
-
-    /// @notice DEPRECATED: singleton storage is reserved - use adapters and admissionParams instead.
-    function adapter() external view returns (BaseAYCAdapter);
 }

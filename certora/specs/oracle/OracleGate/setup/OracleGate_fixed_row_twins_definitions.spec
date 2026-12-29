@@ -15,9 +15,12 @@ function ogLiveAtCVL(env e) returns mathint {
     return ogMaturedCVL(e) ? ghostOgPendingDeadline64 : ghostOgAcceptedAt64;
 }
 
-// The gate's ordering floor, as _lastAcceptedPublishedAt reads it: a waiting print's signed time, else the live one's.
+// The gate's ordering floor, as _lastAcceptedPublishedAt reads it: the later of the signed time a rebind dropped and
+// the waiting print's signed time, or the live one's when none waits.
 function ogFloorCVL() returns mathint {
-    return ghostOgPendingRate128 != 0 ? ghostOgPendingPublishedAt64 : ghostOgAcceptedPublishedAt64;
+    mathint kept = ghostOgPendingRate128 != 0 ? ghostOgPendingPublishedAt64 : ghostOgAcceptedPublishedAt64;
+    mathint dropped = ghostOgDroppedPublishedAt64[ghostOgCurrencyId];
+    return kept > dropped ? kept : dropped;
 }
 
 // The charge a door gives back after its activation: a print still waiting, charged to the live window.

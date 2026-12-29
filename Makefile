@@ -377,8 +377,8 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 # silently linked.
 #
 # ANY KEYSTORE ACCOUNT MAY SIGN. It is seated in every role for the wiring and swept out at the end,
-# so it holds nothing afterwards. Genesis refuses an Admin or Owner in [governance.$(CHAIN_ID)] that
-# holds no code.
+# so it holds nothing afterwards. Genesis refuses an Admin, Owner or Guardian in
+# [governance.$(CHAIN_ID)] that holds no code, or is a key with an EIP-7702 delegation.
 #   make deploy-vifi USDC=0x...   # Base Sepolia, over the prepare-sepolia-mocks MockUSDC
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
@@ -451,7 +451,7 @@ verify-genesis: check-inputs check-build check-rpc
 	@$(VERIFY) --replay-events
 
 check-core: check-inputs
-	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<core proxy address, the ERC1967Proxy entry> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@$(VERIFY) --core "$(CORE)"
 
 check-oracle-gate: check-inputs

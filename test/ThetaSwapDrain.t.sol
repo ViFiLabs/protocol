@@ -17,6 +17,9 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice A swap-only drain of the ssAMM no longer takes a currency toward termination, and the breach
 /// clock follows only what lowers the pool's invariant: a Guarantor withdrawal. These tests replace the ones

@@ -24,6 +24,10 @@ import {AycLibHarness} from "test/utils/AycLibHarness.sol";
 import {AdapterAssetMock} from "test/utils/BaseAYCAdapterHarness.sol";
 
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The gas caps on every venue call in `AycLib`, and the floors on the paths that write from a read
 /// @dev Venues are `GasScriptedVenue`s: each call the core makes can burn all its gas, revert with a huge

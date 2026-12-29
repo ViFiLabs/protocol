@@ -17,6 +17,10 @@ import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycC
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";
 import {PendingLossFixture} from "test/PendingLossWindow.t.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The loss standing past the vault's claim is reported once per mark: by markYield, and by the declared and
 /// the enforced close for the mark they make before closing. The figure is a level read off the books, so each

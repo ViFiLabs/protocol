@@ -19,6 +19,10 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// @dev Foundry cannot call `internal` library functions directly, so the network config, the
 /// resolver and the currency file's chain tables are reached through this thin wrapper.
 contract NetworkConfigWrapper {
+    function upgradeDelay(string memory toml, uint256 chainId) external pure returns (uint256) {
+        return Deploy.resolveUpgradeDelay(toml, chainId);
+    }
+
     function admissionParams(string memory toml, uint256 chainId, address venue)
         external
         view
@@ -546,12 +550,27 @@ contract NetworkConfigTest is Test {
         wrapper.checkGovernanceCode(a);
     }
 
-    /// @dev Only the Admin and the Owner are expected to be contracts; the other three may be keys.
-    function test_checkGovernanceCode_acceptsCodelessCuratorAllocatorGuardian() public view {
+    function test_checkGovernanceCode_refusesACodelessGuardian() public {
+        VifiGovernance.Appointment memory a = _codedAppointment();
+        a.guardian = makeAddr("eoa guardian");
+        vm.expectRevert(bytes("governance guardian"));
+        wrapper.checkGovernanceCode(a);
+    }
+
+    /// @dev An EIP-7702 delegation gives a key code, and it stays a key.
+    function test_checkGovernanceCode_refusesADelegatedKey() public {
+        VifiGovernance.Appointment memory a = _codedAppointment();
+        a.guardian = makeAddr("delegated key");
+        vm.etch(a.guardian, abi.encodePacked(hex"ef0100", supplied));
+        vm.expectRevert(bytes("governance guardian"));
+        wrapper.checkGovernanceCode(a);
+    }
+
+    /// @dev The Curator and the Allocator may be keys.
+    function test_checkGovernanceCode_acceptsCodelessCuratorAllocator() public view {
         VifiGovernance.Appointment memory a = _codedAppointment();
         a.curator = address(0xC0);
         a.allocator = address(0xA1);
-        a.guardian = address(0x6A);
         wrapper.checkGovernanceCode(a);
     }
 
@@ -798,6 +817,15 @@ contract NetworkConfigTest is Test {
         assertEq(wrapper.writeGas(toml, GAS_CHAIN, susds), 260_000);
         // The Base Sepolia test venue is listed there too
         wrapper.readGas(toml, 84532, 0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5);
+    }
+
+    /// @dev A week is the least a mainnet upgrade can wait. Another chain may be shorter, so it can be rehearsed
+    function test_resolveUpgradeDelay_holdsTheMainnetFloor() public {
+        assertEq(wrapper.upgradeDelay("[upgrade.8453]\ndelay = \"604800\"\n", 8453), 7 days);
+        assertEq(wrapper.upgradeDelay("[upgrade.84532]\ndelay = \"3600\"\n", 84532), 1 hours);
+        assertEq(wrapper.upgradeDelay(vm.readFile("config.toml"), 8453), 7 days, "the committed mainnet delay");
+        vm.expectRevert(bytes("upgradeDelay"));
+        wrapper.upgradeDelay("[upgrade.8453]\ndelay = \"604799\"\n", 8453);
     }
 
     function _upTo10k(uint256 x) internal pure returns (uint256) {

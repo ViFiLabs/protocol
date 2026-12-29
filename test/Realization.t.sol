@@ -24,6 +24,10 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
+using CoreStateLib for MetaVifiHarness;
 
 /// @notice Canon's stage-3a gauge (`core-maths.md:774`): `liquidCapacity`, the dollars one
 /// uncapped forced removal can raise out of a VFE's positions, and the weight the forced

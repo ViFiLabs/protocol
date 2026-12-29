@@ -103,7 +103,7 @@ file); it must match what the zk feeder prints before ARS is admitted.
    whether it is an account or a Safe. The Issuer's wallet sends its two approvals (step 5) and signs its permit
    (step 6b). The wallet's address must match the `issuer` of the currency file.
 3. `[governance.<chainId>]` in `config.toml` names the five holders. Genesis refuses a chain with no
-   table, a holder left out, a zero holder, and an Admin or Owner with no code (they are expected to
+   table, a holder left out, a zero holder, and an Admin, Owner or Guardian with no code or with an EIP-7702 delegation (they are expected to
    be multisigs). The `[governance.8453]` table (Base mainnet) holds the zero address for all five
    until the team creates the Safes, so a mainnet deploy refuses to run until they are filled in.
 4. No delay is in `config.toml`. Genesis grants every role at execution delay 0 and every role grant delay at 0.
@@ -213,7 +213,11 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 1. the six external libraries, predeployed by forge through CREATE2 (no `--libraries` flag; see the
    header of `DeployVifi.s.sol`);
 2. `VifiGovernance`, with the signing key seated in all five roles;
-3. `MetaVifi`, which takes the governance address as an immutable;
+3. the upgrade timelock, a `TimelockController`: the Owner Safe proposes, the Guardian Safe executes, both can
+   cancel, after `[upgrade.<chainId>].delay`. The deploy key is its admin only inside this step. Then the
+   `MetaVifi` logic contract, which takes the governance and the timelock as immutables, and the
+   `ERC1967Proxy` over it, initialized in the same transaction. **The proxy is the core**: every later address,
+   binding and `CORE=` argument means the proxy;
 4. the vpAMM door, `vpAMMHook`, mined against the core's address (D108): one hook for every
    currency's vpAMM, admitting only the core and trading on its own reserve ledger;
 5. `ViFiFactory(core, max_gamma, door)`, which checks the door's bits and core;
@@ -235,7 +239,8 @@ table (above), the escrow asset and AYC venue resolve and hold code, the PoolMan
 the libraries are linked. Also reads `[vault_fees]` and `[vault_epochs]`, the Curator's two vifiUSDC
 parameter rows, which `bindVaultGovernance` writes before the sweep.
 
-Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`.
+Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`. The core is the `ERC1967Proxy`
+entry. The `MetaVifi` entry is the logic contract: never pass it as `CORE`.
 
 ### Check the result
 
@@ -259,7 +264,7 @@ the receipts so far and what is pending, and `make verify-genesis` reports it as
 | Last confirmed transaction | What exists | Who can act |
 |---|---|---|
 | none, or only libraries | Libraries (inert, the next run reuses them) | Nobody |
-| `VifiGovernance`, `MetaVifi`, `vpAMMHook`, `ViFiFactory` | Governance and core, nothing bound | The deploy key holds all five roles |
+| `VifiGovernance`, the timelock, `MetaVifi`, `ERC1967Proxy`, `vpAMMHook`, `ViFiFactory` | Governance and core, nothing bound | The deploy key holds all five roles |
 | `bindMetaVifi`, `setFactory` | Factory bound | Same |
 | `VifiKeeper`, `bindKeeper`, `setKeeper` | Keeper bound | Same |
 | `VifiUSDC`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |

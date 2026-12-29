@@ -14,6 +14,10 @@ import {ForcedTerminationFixture} from "test/ForcedTermination.t.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The pending-loss record and the window that ends it, on the fixture whose loss the pools cannot raise
 /// while the live currency's exit-value equity covers it. The record opens at the raise that leaves the remainder,
@@ -70,10 +74,6 @@ contract PendingLossWindowTest is PendingLossFixture {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The window's boundary                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    function test_window_isSevenDaysFromConfig() public view {
-        assertEq(meta.pendingLossWindow(), WINDOW, "the fixture runs the committed window");
-    }
 
     // One second before the window ends a mark closes nothing, keeps the record and leaves the vault refusing
     function test_window_oneSecondBeforeTheEndClosesNothing() public {
@@ -499,7 +499,6 @@ contract PendingLossWindowTest is PendingLossFixture {
     function test_record_aMarkWithNothingPendingWritesNothing() public {
         keeper.markYield();
         assertEq(meta.pendingLossSince(), 0, "no record");
-        assertEq(meta.pendingLossWindow(), WINDOW, "the window is fixed");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

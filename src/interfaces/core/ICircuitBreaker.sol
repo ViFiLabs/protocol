@@ -17,10 +17,6 @@ interface ICircuitBreaker {
     /// @param duration The pause length in seconds, at most pauseMax
     function pause(bool isGlobal, bytes32 ccy, uint256 duration) external;
 
-    /// @notice Returns the longest pause a single call may set
-    /// @return The maximum duration, in seconds
-    function pauseMax() external view returns (uint256);
-
     /// @notice Returns when the protocol-wide pause ends
     /// @return The timestamp the protocol is live again; it is paused while block.timestamp is below it
     function pausedUntil() external view returns (uint256);

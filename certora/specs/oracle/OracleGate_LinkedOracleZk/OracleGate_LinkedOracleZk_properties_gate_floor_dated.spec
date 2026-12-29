@@ -46,7 +46,7 @@ override function extractNestedFieldParserCVL() returns string {
 
 // GZ-HL-02b: any parsed, verified current-epoch proof with an admitted date, signed past the floor, is published.
 // NOTE: The proof is not signed after the block's time.
-// NOTE: The floor is the gate's newest accepted print, waiting or live, the one publishRate orders by.
+// NOTE: The floor is the gate's newest accepted print, waiting, live or dropped by a rebind, which publishRate reads.
 // NOTE: publishRate also refuses a proof whose source date is missing, malformed, after the claim or older than the
 // request's source age (OracleZk._observedAt). The request's date policy is the one registerProofRequest stores
 // (ozRequireRegisteredDatePolicy).
@@ -81,7 +81,7 @@ rule hlGzAProofOfTheCurrentEpochWithAnAdmittedDateAboveTheGatesFloorIsPublished(
 // --- reachability ---
 
 // GZ-RC-06e: a current-epoch proof with an admitted date, newer than the live print, can be refused.
-// NOTE: The parse, the date and the epoch pass, so only the gate's floor, set by a waiting print, can refuse.
+// NOTE: The parse, date and epoch pass, so only the gate's floor, set by a waiting or dropped print, can refuse.
 rule rcGzAProofWithAnAdmittedDateNewerThanTheAcceptedPrintCanStillRevert(env e, bytes proof) {
     setupOracleGateLinkedOracleZkValidState(e);
     requireInvariant boundRequestOnlyForRegisteredCurrency(e);

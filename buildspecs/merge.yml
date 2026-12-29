@@ -81,6 +81,8 @@ phases:
       # Keeps spec citations out of the inline `//` comments in `src/`.
       - python3 tooling/check_inline_comments.py
       - python3 tooling/check_contract_layout.py
+      # The core runs behind a proxy: its storage layout only grows.
+      - python3 tooling/check_storage_layout.py
       - python3 -m unittest discover -s test/tooling -p 'test_*.py'
       # Regression tripwire for the Denaria class (unchecked signed-to-unsigned
       # casts): forge's own lint rule, scoped to this one rule, in lockstep

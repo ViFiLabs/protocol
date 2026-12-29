@@ -1,7 +1,7 @@
 # Respond to a shut share gate
 
 **For:** proposers, the engineers who watch the protocol. The Curator and the Guardian decide any termination.
-**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi`, `VifiKeeper` and `VifiUSDC` addresses.
+**You need:** an RPC URL for the network, `cast`, and the [deployment record](../../../deployments/) for the `MetaVifi`, `VifiKeeper` and `VifiUSDC` addresses. `MetaVifi` is the proxy, never the logic contract.
 **Checked against:** the code at commit `629eecb` (`origin/main`).
 
 The share gate is `MetaVifi.terminationPending()`. While it reads `true`, the vault refuses `deposit`, `mint` and `fulfillEpoch` with `Vault__TerminationPending`, and `maxDeposit` and `maxMint` read zero. The gate terminates no currency. A holder who cycles one currency's theta can hold the gate shut with no termination due. The cost is liveness only: no funds move. Against a holder who keeps cycling, only a governance termination ends it. [Section 8 of `AUDIT_READINESS.md`](../../../AUDIT_READINESS.md) describes the cycle.
@@ -35,7 +35,7 @@ Start a governance termination review when either case holds:
 ## Steps
 
 1. Read the gate: `cast call <MetaVifi> "terminationPending()(bool)"`.
-2. For each live currency, read `cosignedAtOf(bytes32)(uint256)`, `theta(bytes32)(uint256)` and `thetaMinOf(bytes32)(uint256)`. The ids are in `currencyIds(uint256)`. Skip a currency whose `currency(bytes32)` shows `terminated` as true.
+2. For each live currency, read `cosignedAtOf` as [read-core-state](read-core-state.md) says, then `theta(bytes32)(uint256)` and `thetaMinOf(bytes32)(uint256)`. The ids are in `currencyIds(uint256)`. Skip a currency whose `currency(bytes32)` shows `terminated` as true.
 3. Note the first time the gate read `true` with no co-sign in force. Poll at least daily. This count is wall-clock time, so a pause inside the stretch adds to it without adding to the breach total.
 4. When a case in The alert holds, tell the Curator and the Guardian. Give the currency id, the readings, the times and the epoch check.
 5. To terminate, follow [Terminate a currency](terminate-a-currency.md): the Guardian pauses the currency, and only then co-signs with `cosignTermination(bytes32)`. The co-sign is valid for seven days, and a new co-sign restarts that window.

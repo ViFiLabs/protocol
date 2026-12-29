@@ -16,7 +16,7 @@ This page is the fast path. Its checks are a shortened form of [How to check and
 | Safe | Guardian, at its address in the [deployment record](../../../deployments/84532.md#governance). |
 | Contract and function | `MetaVifi`, `pause(isGlobal, ccy, duration)` |
 | Delay | None. The pause starts in the block that executes it. |
-| Longest pause | `pauseMax()` on `MetaVifi`, per call. The code allows at most 7 days (604,800 seconds), and `config.toml` sets 7 days. A longer call reverts with `Core__PauseDurationExceedsMax`. Read `pauseMax` on the explorer before you use the 7-day calldata. A pause ends by itself. |
+| Longest pause | `pauseMax`, per call. The code allows at most 7 days (604,800 seconds), and `config.toml` sets 7 days. A longer call reverts with `Core__PauseDurationExceedsMax`. The explorer cannot show it: ask the proposer to confirm `[governance.windows].pause_max` of the live release before you use the 7-day calldata. A pause ends by itself. |
 | Extend | Pause again before it ends. The new pause runs from that moment; it does not add to the old one. |
 | End early | Pause again with a duration of 0. This takes the full signing process, never this fast path. |
 | Who can end it | Only the Guardian Safe, with `pause` and a duration of 0. There is no `unpause` function. The Owner, the Curator and the Allocator hold no pause door. |
@@ -65,9 +65,9 @@ Each column is one choice. Read down it to see what that choice stops. A global 
 | Oracle publishing (`publishRate`, `poke`), and the parameters of the Curator and the Allocator (`setOtcPrices`, `setOtcFloors`, `setThetaMin`, `setAlphaBps`, venue listing, capping and delisting) | **runs** | runs |
 | Token transfers | **runs** | runs |
 
-A pause neither stops nor tolls the pending-loss window, unlike the theta clock. While a loss stays pending, the window (`pendingLossWindow()`, 7 days from `pendingLossSince()`) runs on through a pause, and past it the next `markYield` or `realizeForLoss` terminates currencies in registry order until the loss is booked, as the table row for marking says.
+A pause neither stops nor tolls the pending-loss window, unlike the theta clock. While a loss stays pending, the window (`pendingLossWindow`, 7 days from `pendingLossSince`) runs on through a pause, and past it the next `markYield` or `realizeForLoss` terminates currencies in registry order until the loss is booked, as the table row for marking says.
 
-A pause freezes user exits: a global pause stops vifiUSDC holders from claiming their USDC, and any pause stops the ssAMM exit, the Guarantor doors and `claimFiat` for its scope. Use it when that is safer than letting the money leave. Only a global pause can stop the vault: it has no per-currency setting. A pause lasts at most `pauseMax()`, and the Guardian can pause again when it ends.
+A pause freezes user exits: a global pause stops vifiUSDC holders from claiming their USDC, and any pause stops the ssAMM exit, the Guarantor doors and `claimFiat` for its scope. Use it when that is safer than letting the money leave. Only a global pause can stop the vault: it has no per-currency setting. A pause lasts at most `pauseMax`, and the Guardian can pause again when it ends.
 
 While a pause runs, the time does not count toward a theta breach, and `enforceTermination` refuses for the paused scope.
 
@@ -75,9 +75,9 @@ A pause does not stop a scheduled Curator action from executing, except that a s
 
 ### A silent yield venue whose freeze window ends too soon
 
-When a yield venue stops answering, the vault's price doors (`deposit`, `mint`, `fulfillEpoch`) stay shut until the venue's freeze window ends, at `endsAt`. The Curator writes the venue down in that time, as the [write-down runbook](../operators/write-down-a-silent-venue.md) says. If the write-down cannot execute before `endsAt`, the doors open and the vault prices the venue at its old watermark. This happens when a schedule was posted late, or when a venue goes silent a second time on a stamp older than its window: that second silence has no freeze at all. The signal is four conditions that all hold. `aycStatus()` lists the venue as unreadable. `silentSince(venue)` is not 0, and either `silentSince(venue) + freezeWindow` (the window from `admissionParams(venue)`) is already in the past, or it is close and no write-down is scheduled to be valid before it. No write-down has landed for this silence: the venue has no `AdapterWrittenDown` log with a block time at or after `silentSince(venue)`, and `aycMarked(venue)` is above 0. Do not pause when `silentSince(venue)` is 0: the doors are shut then, and a `markYield` stamps the silence. Do not pause for a venue already written down for this silence: after `endsAt` the vault prices it at the Curator's value. Then:
+When a yield venue stops answering, the vault's price doors (`deposit`, `mint`, `fulfillEpoch`) stay shut until the venue's freeze window ends, at `endsAt`. The Curator writes the venue down in that time, as the [write-down runbook](../operators/write-down-a-silent-venue.md) says. If the write-down cannot execute before `endsAt`, the doors open and the vault prices the venue at its old watermark. This happens when a schedule was posted late, or when a venue goes silent a second time on a stamp older than its window: that second silence has no freeze at all. The signal is four conditions that all hold. `aycStatus()` lists the venue as unreadable. `silentSince` is not 0, and either `silentSince(venue) + freezeWindow` (the window from `admissionParams(venue)`) is already in the past, or it is close and no write-down is scheduled to be valid before it. No write-down has landed for this silence: the venue has no `AdapterWrittenDown` log with a block time at or after `silentSince`, and `aycMarked(venue)` is above 0. Do not pause when `silentSince` is 0: the doors are shut then, and a `markYield` stamps the silence. Do not pause for a venue already written down for this silence: after `endsAt` the vault prices it at the Curator's value. Then:
 
-1. Pause globally before `endsAt`, or at once for a stale stamp. Use the global row of Step 3 with a duration longer than the Curator delay (read it from the live Curator role, as Step 3 of the write-down runbook says) and the time the write-down needs, and at most `pauseMax()`. The pause closes `deposit`, `mint` and `fulfillEpoch`. It does not stop `writeDown`, `forceDelistAdapter` or `recoverRetiredVenue`.
+1. Pause globally before `endsAt`, or at once for a stale stamp. Use the global row of Step 3 with a duration longer than the Curator delay (read it from the live Curator role, as Step 3 of the write-down runbook says) and the time the write-down needs, and at most `pauseMax`. The pause closes `deposit`, `mint` and `fulfillEpoch`. It does not stop `writeDown`, `forceDelistAdapter` or `recoverRetiredVenue`.
 2. The Curator executes the write-down.
 3. Once the write-down has landed, release the pause with a duration of 0 (Step 6, **To end early**). Until then the pause also stops every other user door, so end it as soon as the write-down has landed.
 
@@ -96,7 +96,7 @@ Every pause is one call to `MetaVifi` with no ETH. Copy the calldata from this t
 Every row starts with `0xf3facf42` (the `pause` function) and ends with `093a80` (604,800 seconds). A currency row works only for a currency that is admitted: `pause` reverts for an unknown currency id. A global row must carry an all-zero `ccy`.
 
 1. Open the Guardian Safe from your bookmark at <https://app.safe.global>, on the right network.
-2. **Apps → Transaction Builder.** Enter the `MetaVifi` address from the [deployment record](../../../deployments/84532.md). Use the current deployment at the top of the record, not an older deployment further down.
+2. **Apps → Transaction Builder.** Enter the `MetaVifi` address (the proxy, not the logic contract) from the [deployment record](../../../deployments/84532.md). Use the current deployment at the top of the record, not an older deployment further down.
 3. Turn on **Custom data**. Set the value to 0 and paste the calldata for your pause.
 4. **Add transaction → Create batch → Send batch.** As an owner, sending it signs it. Check the device as in Step 4 first.
 5. Post in the channel: which pause, the Safe nonce, and the three hashes your device showed.
@@ -107,7 +107,7 @@ Each signer, including the one who queued it:
 
 - [ ] The Safe is the Guardian Safe, on the right network, opened from your own bookmark.
 - [ ] The transaction is a single call: no Multisend, no delegatecall, value 0.
-- [ ] The call goes to `MetaVifi`, at the address in the deployment record.
+- [ ] The call goes to `MetaVifi`, at the address in the deployment record (the proxy, not the logic contract).
 - [ ] Safe{Wallet} decodes it as `pause` with the arguments you agreed: `isGlobal` true and `ccy` all zeros, or `isGlobal` false and `ccy` the currency's id from the table above; `duration` 604800.
 - [ ] Your device shows the Guardian Safe's domain hash from the [deployment record](../../../deployments/84532.md#governance). A different domain hash means the wrong Safe or the wrong network.
 - [ ] Your device shows the same message hash as the signer who queued it. Compare it by voice or in the channel.
@@ -116,7 +116,7 @@ If a proposer or a technical signer can run `make safe-tx-hash` at once, have th
 
 Then sign. The last signer executes.
 
-**What this fast path does not catch.** Comparing message hashes between signers proves that everyone signs the same transaction. It does not prove that the transaction is the one in the table, if the Safe{Wallet} site itself is compromised and shows every signer the same wrong one. The checks of the decoded call above are what cover that. One pause call stops the protocol for at most `pauseMax()` (7 days or less), and the signers can end it at any time. That is why this path trades the independent hash check for speed. Ending a pause early, and every other Guardian action, takes the full process.
+**What this fast path does not catch.** Comparing message hashes between signers proves that everyone signs the same transaction. It does not prove that the transaction is the one in the table, if the Safe{Wallet} site itself is compromised and shows every signer the same wrong one. The checks of the decoded call above are what cover that. One pause call stops the protocol for at most `pauseMax` (7 days or less), and the signers can end it at any time. That is why this path trades the independent hash check for speed. Ending a pause early, and every other Guardian action, takes the full process.
 
 ## Step 5: Confirm it took effect
 

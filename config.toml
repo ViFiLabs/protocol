@@ -50,10 +50,11 @@
 #
 # CAVEATS:
 #
-# - admin and owner must be CONTRACTS, and genesis refuses either with no code
-#   (Deploy.checkGovernanceCode). Both act with zero execution delay, and the
-#   Guardian cannot cancel them, because its veto covers only the Curator and
-#   the Allocator.
+# - admin, owner and guardian must be CONTRACTS, and genesis refuses any with
+#   no code or an EIP-7702 delegation (Deploy.checkGovernanceCode). Admin and owner act with zero
+#   execution delay, and the Guardian cannot cancel them, because its veto
+#   covers only the Curator and the Allocator. The Guardian runs every core
+#   upgrade, so a lost key there would end upgrades.
 # - NO ROLE IS FORCED ON ANOTHER'S HOLDER: the curator is not made an
 #   allocator. AccessManager still lets one principal hold several roles, and
 #   nothing prevents the owner appointing a curator as an allocator too.
@@ -170,13 +171,21 @@ guardian  = "0x0000000000000000000000000000000000000000"
 # close a currency over a loss the next mark or a venue recovery was about to
 # place, a longer one could leave the vault's share doors refused for over a
 # month. Config may only tighten that range. No role can change the value after
-# deployment. A missing key fails the deploy script's read, and zero is refused
-# by name.
+# deployment; only a core upgrade can. A missing key fails the deploy script's
+# read, and zero is refused by name.
 [governance.windows]
 admission_execution = 86400
 pause_max           = 604800
 defend_window       = 86400
 pending_loss_window = 604800
+
+# The timelock in front of every core upgrade: the Owner Safe queues, the Guardian Safe runs. Delay in seconds.
+# The mainnet deploy refuses anything under 7 days. Base Sepolia is short so an upgrade can be rehearsed.
+[upgrade.84532]
+delay = "3600"
+
+[upgrade.8453]
+delay = "604800"
 
 # Canon's cap table: the RATIOS governance is bounded by, as opposed to the
 # durations above. A separate block because [governance.windows] is a duration

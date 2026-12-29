@@ -324,3 +324,16 @@ rule hlOgIsStaleFollowsTheLiveAge(env e) {
     assert(stale <=> to_mathint(e.block.timestamp) - liveAtBefore > tauStaleBefore,
         "a rate is stale exactly when its live age outlived the staleness age");
 }
+
+// OG-VT-19: no call lowers the gate's ordering floor, so a later rebind keeps the time of a dropped print.
+rule vtOgTheOrderFloorNeverFalls(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
+    setupOracleGateFixedValidState(e);
+    requireInvariant pendingPrintSignedAfterTheDroppedOne(e);
+
+    mathint floorBefore = ogFloorCVL();
+
+    f(e, args);
+
+    assert(ogFloorCVL() >= floorBefore, "no call lowers the order floor");
+}

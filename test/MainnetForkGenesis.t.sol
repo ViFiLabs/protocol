@@ -26,8 +26,8 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
-/// @dev A contract with code and no logic, standing in for a Safe in the Admin and Owner seats: genesis
-/// refuses either seat held by an address with no code.
+/// @dev A contract with code and no logic, standing in for a Safe in the Admin, Owner and Guardian seats:
+/// genesis refuses any of them held by an address with no code.
 contract StandInSafe {}
 
 /// @notice The runbook's mainnet path on a Base mainnet fork: `Deploy.genesis` over the shipped
@@ -71,7 +71,7 @@ contract MainnetForkGenesisTest is Test {
     address internal owner;
     address internal curator = makeAddr("curator");
     address internal allocator = makeAddr("allocator");
-    address internal guardian = makeAddr("guardian");
+    address internal guardian;
     address internal lp = makeAddr("lp");
     address internal issuer;
     uint256 internal issuerKey;
@@ -99,6 +99,7 @@ contract MainnetForkGenesisTest is Test {
         (issuer, issuerKey) = makeAddrAndKey("issuer");
         admin = address(new StandInSafe());
         owner = address(new StandInSafe());
+        guardian = address(new StandInSafe());
 
         // Genesis as `DeployVifi` runs it: every guard first, then the one call, signed by a key that holds
         // no role afterwards.
@@ -135,6 +136,7 @@ contract MainnetForkGenesisTest is Test {
         p.maxGamma = Deploy.resolveMaxGamma(config);
         p.termination = Deploy.resolveTermination(config);
         p.ramp = Deploy.resolveRamp(config);
+        p.upgradeDelay = Deploy.resolveUpgradeDelay(config, block.chainid);
         (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
         (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
     }

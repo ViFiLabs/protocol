@@ -14,6 +14,12 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+import {MetaVifiHarness} from "test/MetaVifiHarness.sol";
+
+using CoreStateLib for MetaVifi;
+using CoreStateLib for MetaVifiHarness;
 
 /// @notice The Allocator's defend cap as a bounded acceptance (Cyfrin #15). The cap is a rate limit on the one
 /// door, `deployHubToHeadroom`: it is a share of the four-term escrow, which includes the hub, so a push raises
@@ -121,7 +127,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
 
     /// @dev The Allocator's cap now, USDC 6 dp: its share of the four-term escrow, hub included
     function _cap(bytes32 id) internal view returns (uint256) {
-        return _books(id).eU * meta.defendCapBps() / WHOLE_BPS;
+        return _books(id).eU * DEFEND_CAP_BPS / WHOLE_BPS;
     }
 
     /// @dev The redemption supply the vent keeps `rrMax` times, rounded up as the vent rounds
@@ -167,7 +173,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
 
         _push(id, PUSH);
         uint256 capAfter = _cap(id);
-        assertEq(capAfter - capBefore, PUSH * meta.defendCapBps() / WHOLE_BPS, "the push raised the cap by its share");
+        assertEq(capAfter - capBefore, PUSH * DEFEND_CAP_BPS / WHOLE_BPS, "the push raised the cap by its share");
         assertGt(capAfter, capBefore, "the Allocator may now move more than before the push");
 
         Books memory before = _books(id);
@@ -246,7 +252,7 @@ contract HeadroomDefendCapTest is LambdaFixture {
 
         router.expansion(id, x, address(router));
         uint256 capWith = _cap(id);
-        assertApproxEqAbs(capWith - capBefore, x * meta.defendCapBps() / WHOLE_BPS, 1, "the input raised the base");
+        assertApproxEqAbs(capWith - capBefore, x * DEFEND_CAP_BPS / WHOLE_BPS, 1, "the input raised the base");
 
         vm.prank(allocator);
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendCapExceeded.selector, capWith + 1, 0, capWith));

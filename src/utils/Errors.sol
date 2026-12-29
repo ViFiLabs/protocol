@@ -73,6 +73,9 @@ library Errors {
     error Core__DefendWindowTooShort(uint256 defendWindow);
     /// @notice The governance_ constructor argument has no code
     error Core__GovernanceHasNoCode(address governance);
+    error Core__UpgraderHasNoCode(address upgrader);
+    error Core__UpgradeDuringLock();
+    error Core__UpgraderChanged(address upgrader);
     error Core__FeeExceedsPurse(uint256 requested, uint256 purse);
     error Core__ZeroRecipient();
     error Core__VaultAlreadySet();

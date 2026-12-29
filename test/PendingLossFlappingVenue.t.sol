@@ -5,6 +5,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {PendingLossFixture} from "test/PendingLossWindow.t.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The pending-loss freeze has a time bound only while no venue that carries the loss is silent at a mark
 /// inside the window. A venue silent at a mark once in each window ends the record each time, so the loss stays

@@ -19,6 +19,9 @@ import {SignatureVerification} from "v4-periphery/lib/permit2/src/libraries/Sign
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 import {ContractIssuer} from "test/utils/ContractSigners.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice VifiKeeper, the one lock opener for non-swap work (D104, D109, D112-D114): each entry
 /// opens one lock and makes one call inside it, the core admits only the keeper at the doors it

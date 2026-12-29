@@ -117,3 +117,9 @@ invariant acceptedAndPendingRatesInsideTheAdmittedRange(env e)
     && (ghostOgPendingRate128 != 0 => (ghostOgPendingRate128 > _OracleGate.RATE_FLOOR()
         && ghostOgPendingRate128 < _OracleGate.RATE_CEILING()))
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
+
+// OG-VS-34: an unregistered currency holds no signed time of a dropped print.
+// NOTE: Stated at every id, as the rule on a print signed before registration reads an id other than the pinned one.
+invariant unregisteredCurrencyHoldsNoDroppedPrint(env e, bytes32 id)
+    _OracleGate.currencyState(e, id).acceptedRate == 0 => ghostOgDroppedPublishedAt64[id] == 0
+filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }

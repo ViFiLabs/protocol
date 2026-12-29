@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -251,23 +252,30 @@ contract AYCConservationTest is Test {
             1 days
         );
         PoolUnlocker pool = new PoolUnlocker();
-        metaVifi = new MetaVifi(
-            address(usdc),
-            address(pool),
-            1.5e18,
-            address(governance),
-            7 days,
-            1 days,
-            2_500,
-            MetaVifi.TerminationParams({
-                thetaMinFloor: 0.01e18,
-                thetaMinCeiling: 0.5e18,
-                graceWindow: 7 days,
-                graceWindowFloor: 1 days,
-                graceWindowCeiling: 30 days,
-                pendingLossWindow: 7 days
-            }),
-            DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
+        metaVifi = MetaVifi(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifi(
+                        address(usdc),
+                        address(pool),
+                        1.5e18,
+                        address(governance),
+                        7 days,
+                        1 days,
+                        2_500,
+                        MetaVifi.TerminationParams({
+                            thetaMinFloor: 0.01e18,
+                            thetaMinCeiling: 0.5e18,
+                            graceWindow: 7 days,
+                            graceWindowFloor: 1 days,
+                            graceWindowCeiling: 30 days,
+                            pendingLossWindow: 7 days
+                        }),
+                        address(this)
+                    )
+                ),
+                DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
+            )
         );
         governance.bindMetaVifi(address(metaVifi));
         keeper = new VifiKeeper(

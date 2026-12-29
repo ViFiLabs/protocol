@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {Test} from "@forge-std/Test.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice Exposes the deploy helper's internal read, so that a test can expect its revert
 contract PendingLossWindowReader {
@@ -29,6 +33,15 @@ contract PendingLossWindowConfigTest is Test {
     PendingLossWindowReader internal reader = new PendingLossWindowReader();
 
     function _deploy(uint256 window) internal returns (MetaVifi) {
+        return MetaVifi(
+            CoreProxy.wrap(
+                address(_implementation(window)),
+                DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
+            )
+        );
+    }
+
+    function _implementation(uint256 window) internal returns (MetaVifi) {
         return new MetaVifi(
             makeAddr("usdc"),
             makeAddr("poolManager"),
@@ -45,13 +58,22 @@ contract PendingLossWindowConfigTest is Test {
                 graceWindowCeiling: 30 days,
                 pendingLossWindow: window
             }),
-            DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
+            address(this)
         );
+    }
+
+    /// @dev The window has no getter: the core keeps it when its code matches a build with the same window and
+    /// differs from a build with another
+    function _assertKeeps(uint256 window, string memory what) internal {
+        address core = address(_deploy(window));
+        assertTrue(CoreProxy.runsLike(core, address(_implementation(window))), what);
+        uint256 other = window == FLOOR ? CEILING : FLOOR;
+        assertFalse(CoreProxy.runsLike(core, address(_implementation(other))), what);
     }
 
     function _refused(uint256 window) internal {
         vm.expectRevert(abi.encodeWithSelector(OUT_OF_RANGE, window, FLOOR, CEILING));
-        _deploy(window);
+        _implementation(window);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -76,17 +98,17 @@ contract PendingLossWindowConfigTest is Test {
         _refused(type(uint256).max);
     }
 
-    function test_constructor_takesBothEndsOfTheRangeAndExposesTheWindow() public {
-        assertEq(_deploy(FLOOR).pendingLossWindow(), FLOOR, "the floor deploys");
-        assertEq(_deploy(CEILING).pendingLossWindow(), CEILING, "the ceiling deploys");
-        assertEq(_deploy(7 days).pendingLossWindow(), 7 days, "the committed value deploys");
+    function test_constructor_takesBothEndsOfTheRangeAndKeepsTheWindow() public {
+        _assertKeeps(FLOOR, "the floor deploys");
+        _assertKeeps(CEILING, "the ceiling deploys");
+        _assertKeeps(7 days, "the committed value deploys");
     }
 
     function test_fuzz_constructor_acceptsExactlyTheCompiledRange(uint256 window) public {
         if (window < FLOOR || window > CEILING) {
             _refused(window);
         } else {
-            assertEq(_deploy(window).pendingLossWindow(), window, "inside the range the window is kept");
+            _assertKeeps(window, "inside the range the window is kept");
         }
     }
 

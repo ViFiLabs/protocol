@@ -7,6 +7,10 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {CoreStateLib} from "src/lib/CoreStateLib.sol";
+
+using CoreStateLib for MetaVifi;
 
 /// @notice The setters bound the OTC desk's reach: the reverse door's price against the served rate plus the
 /// currency's opening premium, the fee a posted price needs, a fresh rate, and a quarter of the provision as the most

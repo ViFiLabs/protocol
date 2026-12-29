@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {CoreProxy} from "test/utils/CoreProxy.sol";
 import {AYC_WRITE_GAS_MAX} from "src/interfaces/IBaseAYCAdapter.sol";
 import {TEST_GAIN_RATE_BPS, TEST_READ_GAS, TEST_WRITE_GAS} from "test/utils/AycCaps.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -55,16 +56,23 @@ contract GovernanceDelayTest is ForkFixture {
             VifiGovernance.Delays({curator: CURATOR_DELAY, grant: CURATOR_DELAY}),
             EXECUTION_WINDOW
         );
-        meta = new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            RR_MAX,
-            address(governance),
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams(),
-            _rampParams()
+        meta = MetaVifi(
+            CoreProxy.wrap(
+                address(
+                    new MetaVifi(
+                        Addresses.USDC,
+                        Addresses.POOL_MANAGER,
+                        RR_MAX,
+                        address(governance),
+                        PAUSE_MAX,
+                        DEFEND_WINDOW,
+                        DEFEND_CAP_BPS,
+                        _terminationParams(),
+                        address(this)
+                    )
+                ),
+                _rampParams()
+            )
         );
 
         vm.prank(admin);

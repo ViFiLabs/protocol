@@ -63,17 +63,7 @@ contract SupplyStub {
 /// @dev Test-only. It writes the registry entry that registration would write; it adds no production logic
 contract MetaVifiOtcProbe is MetaVifi {
     constructor(address usdc_, address poolManager_, address governance_, TerminationParams memory t_)
-        MetaVifi(
-            usdc_,
-            poolManager_,
-            1.5e18,
-            governance_,
-            7 days,
-            1 days,
-            2_500,
-            t_,
-            DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days})
-        )
+        MetaVifi(usdc_, poolManager_, 1.5e18, governance_, 7 days, 1 days, 2_500, t_, msg.sender)
     {}
 
     function seedCurrency(bytes32 id, address ft, address rt, bool ftIsCurrency0, uint256 gamma, address vpammHook)

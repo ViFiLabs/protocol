@@ -4,6 +4,8 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -114,6 +116,8 @@ library Deploy {
         uint256 maxGamma;
         TerminationBounds termination;
         DataTypes.RampParams ramp;
+        // The upgrade timelock's minimum delay, in seconds.
+        uint256 upgradeDelay;
         uint64 cooldown;
         uint64 epochLength;
         uint16 entryBps;
@@ -125,7 +129,8 @@ library Deploy {
     /// @notice What `genesis` deployed and bound.
     struct Genesis {
         VifiGovernance governance;
-        MetaVifi metaVifi;
+        MetaVifi metaVifi; // the proxy
+        TimelockController upgradeTimelock;
         address door;
         ViFiFactory factory;
         VifiKeeper keeper;
@@ -171,6 +176,9 @@ library Deploy {
     /// moves every mined address, and one honest search in `vpAMMHook.t.sol` then needed about
     /// eleven times the expected cost.
     uint256 internal constant HOOK_MINE_LIMIT = 655_360;
+
+    /// @dev The shortest upgrade timelock delay a mainnet deploy accepts.
+    uint256 internal constant MIN_MAINNET_UPGRADE_DELAY = 7 days;
 
     /// @dev One USDC, 6 dp. A venue whose share unit is worth at most one raw USDC mints at least this
     /// many share units for it.
@@ -382,12 +390,19 @@ library Deploy {
         return toml.readAddress(key);
     }
 
-    /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them,
-    /// so they are expected to be timelock or multisig contracts. A key there is refused before the
-    /// broadcast; the Curator, Allocator and Guardian may be held by keys.
+    /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them, and
+    /// the Guardian runs every core upgrade. All three are expected to be timelock or multisig contracts.
+    /// A key there is refused before the broadcast; the Curator and Allocator may be held by keys.
     function checkGovernanceCode(VifiGovernance.Appointment memory a) internal view {
-        require(a.admin.code.length != 0, "governance admin");
-        require(a.owner.code.length != 0, "governance owner");
+        require(_isContract(a.admin), "governance admin");
+        require(_isContract(a.owner), "governance owner");
+        require(_isContract(a.guardian), "governance guardian");
+    }
+
+    /// @dev A key with an EIP-7702 delegation holds 23 bytes of code that start with 0xef0100. It is still a key.
+    function _isContract(address account) private view returns (bool) {
+        bytes memory code = account.code;
+        return code.length != 0 && !(code.length == 23 && bytes3(code) == 0xef0100);
     }
 
     /// @dev The deploy key must leave every seat when genesis closes.
@@ -473,7 +488,7 @@ library Deploy {
     }
 
     /// @dev `[ayc.ramp]`, the exposure-cap ramp. Unguarded here for `resolveMaxGamma`'s reason:
-    /// `MetaVifi`'s constructor refuses zero and anything outside the compiled ramp by name
+    /// `MetaVifi.initialize` refuses zero and anything outside the compiled ramp by name
     /// (`AYC__RampOutOfRange`).
     function resolveRamp(string memory toml) internal pure returns (DataTypes.RampParams memory r) {
         r.initialBps = _tolerantUint(toml, ".ayc.ramp.initial_bps");
@@ -484,6 +499,13 @@ library Deploy {
 
     function resolveMaxGamma(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".fees.max_gamma");
+    }
+
+    /// @dev The delay of the upgrade timelock, seconds
+    function resolveUpgradeDelay(string memory toml, uint256 chainId) internal pure returns (uint256 delay) {
+        delay = _tolerantUint(toml, string.concat(".upgrade.", StdConstants.VM.toString(chainId), ".delay"));
+        // A mainnet upgrade always leaves at least a week between the queue and the run.
+        require(chainId != Addresses.BASE || delay >= MIN_MAINNET_UPGRADE_DELAY, "upgradeDelay");
     }
 
     /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
@@ -1031,8 +1053,18 @@ library Deploy {
     function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
         checkDeployerIsNotHolder(p.appointment, deployer);
         g.governance = governance(soloAppointment(deployer), p.delays, p.executionWindow);
+        // The timelock takes the configured holders, never the deploy key.
+        g.upgradeTimelock = upgradeTimelock(p.upgradeDelay, p.appointment.owner, p.appointment.guardian, deployer);
         g.metaVifi = metaVifi(
-            p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination, p.ramp
+            p.rrMax,
+            p.usdc,
+            address(g.governance),
+            p.pauseMax,
+            p.defendWindow,
+            p.defendCapBps,
+            p.termination,
+            p.ramp,
+            address(g.upgradeTimelock)
         );
         address pm = address(g.metaVifi.poolManager());
         (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
@@ -1050,6 +1082,28 @@ library Deploy {
         bindVault(g.metaVifi, g.vault);
         bindVaultGovernance(g.governance, g.vault);
         sweepRoles(g.governance, p.appointment, p.delays, deployer);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Upgrade authority                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The timelock that alone may upgrade the core.
+    /// @dev `proposer` queues an upgrade and may cancel it, `executor` runs it after `delay` and may also
+    /// cancel it. `deployer` holds the timelock's admin only long enough to grant that second cancel right,
+    /// then renounces it, which leaves the timelock as its own admin. A change of delay or of roles is
+    /// therefore itself a delayed call.
+    function upgradeTimelock(uint256 delay, address proposer, address executor, address deployer)
+        internal
+        returns (TimelockController timelock)
+    {
+        address[] memory proposers = new address[](1);
+        proposers[0] = proposer;
+        address[] memory executors = new address[](1);
+        executors[0] = executor;
+        timelock = new TimelockController(delay, proposers, executors, deployer);
+        timelock.grantRole(timelock.CANCELLER_ROLE(), executor);
+        timelock.renounceRole(timelock.DEFAULT_ADMIN_ROLE(), deployer);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1072,8 +1126,9 @@ library Deploy {
     /// until `sweepRoles`.
     /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
-    /// whose whole privileged surface is bricked with no way back -- `Core__GovernanceHasNoCode` is
-    /// that refusal, and forge runs it in simulation before broadcasting anything.
+    /// whose whole privileged surface is bricked until an upgrade replaces the logic --
+    /// `Core__GovernanceHasNoCode` is that refusal, and forge runs it in simulation before
+    /// broadcasting anything.
     function metaVifi(
         uint256 rrMax,
         address usdc,
@@ -1082,10 +1137,11 @@ library Deploy {
         uint256 defendWindow,
         uint256 defendCapBps,
         TerminationBounds memory termination,
-        DataTypes.RampParams memory ramp
+        DataTypes.RampParams memory ramp,
+        address upgrader
     ) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
-        return new MetaVifi(
+        MetaVifi implementation = new MetaVifi(
             usdc,
             network.poolManager,
             rrMax,
@@ -1101,8 +1157,10 @@ library Deploy {
                 graceWindowCeiling: termination.graceWindowCeiling,
                 pendingLossWindow: termination.pendingLossWindow
             }),
-            ramp
+            upgrader
         );
+        // initialize runs inside the proxy's constructor, so no one can call it first.
+        return MetaVifi(address(new ERC1967Proxy(address(implementation), abi.encodeCall(MetaVifi.initialize, (ramp)))));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
