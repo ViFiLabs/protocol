@@ -1,4 +1,4 @@
-// One price accepted before and after a rebind, from the registration. Own file: its first rule is expected to fail.
+// One price offered before and after a rebind that drops it, from the registration. Own file: its one start.
 
 import "setup/OracleGate_rebind_same_print_point_definitions.spec";
 
@@ -29,11 +29,9 @@ rule hlOgAPrintIsNotAcceptedAgainAfterARebindFromOneRegistration(env eStart, env
         "a print accepted before the rebind is not accepted again after it");
 }
 
-// --- reachability ---
-
-// OG-RC-111: a price due at 13:00 can be accepted again after a rebind, due at 13:40.
+// OG-HL-29b: a price due at 13:00 that a rebind drops is refused at 12:40, and nothing waits again.
 // UNSAFE: one currency, one price and one rebind; we lose other starts and a run of OracleZk taking the proof again
-rule rcOgAWaitingPriceCanBeAcceptedAgainAndGoLiveLater(env eStart, env eFirst, env eRebind, env eSecond,
+rule hlOgAWaitingPriceARebindDropsStaysRefused(env eStart, env eFirst, env eRebind, env eSecond,
     DataTypes.RateProofRequestParams request, DataTypes.RateProofRequestParams requestAgain) {
     setupOgAPriceBeforeARebind(eStart, eFirst, eRebind, eSecond, request, requestAgain);
 
@@ -42,14 +40,16 @@ rule rcOgAWaitingPriceCanBeAcceptedAgainAndGoLiveLater(env eStart, env eFirst, e
     mathint due1 = ghostOgPendingDeadline64;
 
     rebindOgAndPublishTheSamePriceAgain(eRebind, eSecond, requestAgain);
-    mathint waitingAfterRebind = ghostOgPendingRate128;
 
     bool accepted2; uint256 rate2; DataTypes.RejectReason reason2;
     accepted2, rate2, reason2 = _OracleGate.poke(eSecond, ghostOgCurrencyId);
+    mathint floorAfter = _OracleGate.lastAcceptedPublishedAt(eSecond, ghostOgCurrencyId);
 
-    satisfy(accepted1 && accepted2 && waitingAfterRebind == 0
-        && ghostOgPendingRate128 == OG_NGN_FIRST_PRICE() && ghostOgPendingPublishedAt64 == OG_REBIND_POINT_SIGNED()
-        && due1 == OG_REBIND_POINT_FIRST() + OG_ONE_HOUR()
-        && ghostOgPendingDeadline64 == OG_REBIND_POINT_SECOND() + OG_ONE_HOUR(),
-        "the rebind drops the waiting price, and the same price waits again with a deadline 40 minutes later");
+    assert(accepted1 && due1 == OG_REBIND_POINT_FIRST() + OG_ONE_HOUR(), "the price waits before the rebind");
+    assert(!accepted2 && ghostOgPendingRate128 == 0 && ghostOgAcceptedRate128 == OG_NGN_GENESIS_RATE()
+        && floorAfter == OG_REBIND_POINT_SIGNED(),
+        "the dropped price is refused, nothing waits and its signed time stays the floor");
 }
+
+// NOTE: in OG-HL-29a and OG-HL-29b no print is stored for the second poke, so they test the floor view. OG-HL-05a,
+// OG-HL-05b test poke's own check, and OG-VT-19 covers any later rebind.

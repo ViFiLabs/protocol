@@ -1,4 +1,4 @@
-// NGN from its registration at 00:00: a price at 12:00, a rebind at 12:30, and the same proof published again at 12:40.
+// NGN from its registration at 00:00: a price at 12:00, a rebind at 12:30, and the same proof sent again at 12:40.
 
 import "OracleGate_live_price_points_definitions.spec";
 
@@ -34,6 +34,7 @@ function setupOgAPriceBeforeARebind(env eStart, env eFirst, env eRebind, env eSe
         "SCOPE: the rebind keeps the verifier and the parameters hash, so the old proof still fits");
     pinOgNgnSource(request);
     pinOgNgnSource(requestAgain);
+    requireInvariant unregisteredCurrencyHoldsNoDroppedPrint(eStart, ghostOgCurrencyId);
     registerOgNgn(eStart);
     _OracleGate.bindProofRequest(eStart, ghostOgCurrencyId, request);
     require(ogPrintRate() == OG_NGN_FIRST_PRICE() && ogPrintPublishedAt() == OG_REBIND_POINT_SIGNED(),
@@ -43,8 +44,8 @@ function setupOgAPriceBeforeARebind(env eStart, env eFirst, env eRebind, env eSe
     pinOgRebindPointBlock(eSecond, OG_REBIND_POINT_SECOND());
 }
 
-// The real rebind, and what OracleZk does around it: the bind deletes the stored print, and the same proof published
-// again is stored only when it was signed after the newest print the gate says it accepted.
+// The real rebind, and what OracleZk does around it: the bind deletes the stored print, and the same proof sent again
+// is stored only when it was signed after the gate's floor, which a print the rebind dropped still sets.
 function rebindOgAndPublishTheSamePriceAgain(env eRebind, env eSecond, DataTypes.RateProofRequestParams requestAgain) {
     address zk = _OracleGate.zk();
     uint256 rate = ghostOzCvlPrintRate256[zk][ghostOgCurrencyId];

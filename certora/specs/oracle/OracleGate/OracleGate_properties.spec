@@ -573,7 +573,7 @@ rule hlOgAPrintSignedBeforeRegistrationIsAcceptedWithinTheAge(env e, bytes32 id,
     DataTypes.OracleGuardParams limits)
 {
     setupOracleGateValidState(e);
-
+    requireInvariant unregisteredCurrencyHoldsNoDroppedPrint(e, id);
     address zk = _OracleGate.zk();
     mathint printRate = ghostOzCvlPrintRate256[zk][id];
     mathint printPublishedAt = ghostOzCvlPrintPublishedAt64[zk][id];
