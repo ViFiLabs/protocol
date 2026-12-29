@@ -169,6 +169,15 @@ class ReadTest(unittest.TestCase):
         one, two = self.forge_layout(7), self.forge_layout(8)
         self.assertEqual(layout.rows(one, one["storage"]), layout.rows(two, two["storage"]))
 
+    def test_a_location_constant_with_no_annotated_struct_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "src" / "NewLib.sol"
+            source.parent.mkdir()
+            source.write_text("library NewLib {\n    bytes32 private constant NEW_STORAGE_LOCATION = 0x01;\n}\n",
+                              encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "NewLib.sol: expected one namespaced struct"):
+                layout.namespaces(tmp)
+
     def test_a_namespaced_struct_with_no_variable_in_the_harness_is_refused(self):
         with self.assertRaisesRegex(ValueError, "declares no variable of struct AycLib.AycStorage"):
             layout.snapshot(ROOT, {"storage": [], "types": {}}, {"storage": [], "types": {}})
@@ -227,6 +236,14 @@ class MainTest(unittest.TestCase):
     def test_a_missing_baseline_fails(self):
         self.path.unlink()
         self.assertEqual(self.run_main(self.old)[0], 1)
+
+    def test_write_records_a_first_baseline_only_with_init(self):
+        self.path.unlink()
+        self.assertEqual(self.run_main(self.old, "--write")[0], 1)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.run_main(self.old, "--init")[0], 2)
+        self.assertEqual(self.run_main(self.old, "--write", "--init")[0], 0)
+        self.assertEqual(self.run_main(self.old)[0], 0)
 
 
 if __name__ == "__main__":

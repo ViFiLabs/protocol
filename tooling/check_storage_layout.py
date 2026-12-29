@@ -7,11 +7,12 @@ never move, rename, retype, resize or remove one.
 The baseline is tooling/storage_layout.json. It covers the core's linear layout, every type reached from it, and the
 namespaced structs that the linked libraries keep outside it. forge does not print those for the core, so
 test/utils/NamespacedLayout.sol declares each one as a variable. The slots of OpenZeppelin's own namespaced structs are
-not covered: the dependency pin fixes them.
+not covered: the dependency pin fixes them. A word that the code packs by hand, such as the one _pack in
+src/lib/OtcLib.sol writes, shows as one uint256: compare its fields by hand.
 
 Run with no argument to check the build against the baseline. Run with --write to record appended rows. --write refuses
-any change that is not an append. Run with --against FILE to check the build against the baseline of another release, the
-one the proxy runs: appended rows pass.
+any change that is not an append, and it needs a baseline: add --init to record the first one. Run with --against FILE to
+check the build against the baseline of another release, the one the proxy runs: appended rows pass.
 """
 
 import argparse
@@ -62,9 +63,9 @@ def namespaces(root):
     for path in sorted((Path(root) / "src").rglob("*.sol")):
         text = path.read_text(encoding="utf-8")
         hits = ANNOTATION.findall(text)
-        if not hits:
-            continue
         locations = LOCATION.findall(strip_comments(text))
+        if not hits and not locations:
+            continue
         if len(hits) != 1 or len(locations) != 1:
             raise ValueError(f"{path.name}: expected one namespaced struct and one *_STORAGE_LOCATION constant")
         identifier, struct = hits[0]
@@ -140,19 +141,22 @@ def compare(old, new):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--write", action="store_true", help="record appended rows in the baseline")
+    parser.add_argument("--init", action="store_true", help="with --write, record the first baseline")
     parser.add_argument("--against", help="the baseline of the release the proxy runs")
     parser.add_argument("--forge", default="forge")
     args = parser.parse_args()
     if args.against and args.write:
         parser.error("--against only reads")
+    if args.init and not args.write:
+        parser.error("--init goes with --write")
     path = Path(args.against) if args.against else ROOT / BASELINE
     try:
         current = snapshot(ROOT, inspect(ROOT, args.forge, CORE), inspect(ROOT, args.forge, HARNESS))
         baseline = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
     except (ValueError, KeyError, OSError) as error:
         parser.exit(1, f"error: {error}\n")
-    if baseline is None and not args.write:
-        parser.exit(1, f"error: no {path}: record it with --write\n")
+    if baseline is None and not args.init:
+        parser.exit(1, f"error: no {path}: restore it from git, or record the first one with --write --init\n")
     if baseline is not None:
         errors = compare(baseline, current)
         for error in errors:
