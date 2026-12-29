@@ -49,7 +49,10 @@ Two rules:
 For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead.
 
 1. Build the new logic contract from a release tag, with the constructor arguments you intend. Its last argument is the upgrader: pass the same timelock unless the upgrade is meant to move it.
-2. Compare the storage layout with the live release: `forge inspect MetaVifi storageLayout` at both tags. That list leaves out two structs that also live in the proxy. Compare `AycStorage` in `src/lib/AycLib.sol` and `OtcStorage` in `src/lib/OtcLib.sol` by hand, with their location constants.
+2. Check the storage layout against the live release, from the new tag. It fails on a moved, retyped, resized or removed variable or struct member, and on a moved `AycStorage` or `OtcStorage` location:
+   `git show <live tag>:tooling/storage_layout.json > /tmp/live_layout.json`
+   `python3 tooling/check_storage_layout.py --against /tmp/live_layout.json`
+   A live release with no `tooling/storage_layout.json` needs the file first: record it from that tag.
 3. Deploy the logic contract. It cannot be initialized on its own.
 
 ## Queue, watch, execute
