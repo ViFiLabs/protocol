@@ -31,8 +31,8 @@ Files:
   fails.
 - `OracleGate_properties_print_age_from_registration_run.spec`: runs the rule on a price's allowed age, from NGN's
   registration.
-- `OracleGate_properties_rebind_same_print_point.spec`: one price accepted before and after a rebind, from the
-  registration.
+- `OracleGate_properties_rebind_same_print_point.spec`: one price offered before and after a rebind that drops it, from
+  the registration.
 - `OracleGate_valid_state.spec`: band, budget, ages, window and spent moves stay in bounds; acceptances are dated in
   order.
 - `OracleGate_valid_state_band_within_budget.spec`: a currency's band never exceeds its move budget.

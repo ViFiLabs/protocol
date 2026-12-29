@@ -7,7 +7,7 @@ import "setup/OracleZk_properties_definitions.spec";
 // --- variable_transitions ---
 
 // OZ-VT-02a: a stored print is rewritten only above the gate's floor, or cleared by a rebind.
-// NOTE: The floor is the gate's newest accepted print, waiting or live, which the fixed publishRate orders a proof by.
+// NOTE: The floor is the gate's newest accepted print, a dropped one too; the fixed publishRate orders a proof by it.
 rule vtOzAPrintIsRewrittenOnlyAboveTheGatesFloorOrClearedByARebind(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
     env eFunc;

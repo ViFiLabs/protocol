@@ -11,7 +11,7 @@ methods {
     function _.poke(bytes32 currencyId) external
         => ogPokeCVL(calledContract, currencyId) expect (bool, uint256, DataTypes.RejectReason) UNRESOLVED;
 
-    // On the fix's chain only: the newest signed time the gate accepted, pending or live, a free answer per gate.
+    // On the fix's chain only: the newest signed time the gate accepted, a dropped one too, a free answer per gate.
     function _.lastAcceptedPublishedAt(bytes32 currencyId) external
         => ghostOgCvlLastAcceptedPublishedAt64[calledContract][currencyId] expect uint64 UNRESOLVED;
 }
