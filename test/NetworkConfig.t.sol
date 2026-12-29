@@ -310,7 +310,7 @@ contract NetworkConfigTest is Test {
     /// scaled to the live 6-dp cNGN mock's decimals. Forked because the scale is read off the token.
     /// COP and TTD are pinned in `CurrencyAdmission.t.sol` against fresh mocks at their 18 dp.
     function test_seedAmountAtGenesis_isTheRunbookFigureForNgn() public {
-        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        vm.createSelectFork("base_sepolia");
         // The `setUp` wrapper lives on the pre-fork chain; this one lives on the fork.
         NetworkConfigWrapper forked = new NetworkConfigWrapper();
         assertEq(forked.seedAmountAtGenesis(currencyToml, Addresses.BASE_SEPOLIA), 13_954_500e6, "NGN");

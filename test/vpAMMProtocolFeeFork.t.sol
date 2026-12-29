@@ -44,8 +44,8 @@ contract vpAMMProtocolFeeForkTest is Test {
     IV4FeeController internal controller = IV4FeeController(BASE_FEE_CONTROLLER);
 
     function setUp() public {
-        if (vm.envOr("VIFI_FORK_LATEST", false)) vm.createSelectFork(vm.envString("RPC_BASE"));
-        else vm.createSelectFork(vm.envString("RPC_BASE"), PINNED_BLOCK);
+        if (vm.envOr("VIFI_FORK_LATEST", false)) vm.createSelectFork("base");
+        else vm.createSelectFork("base", PINNED_BLOCK);
     }
 
     /// @dev A vpAMM-shaped key: two ascending tokens, a zero LP fee, a tick spacing, and a hook whose address

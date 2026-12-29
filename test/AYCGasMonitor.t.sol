@@ -35,7 +35,7 @@ contract AYCGasMonitorTest is AycFixture {
     /// @dev Forks the chain head when VIFI_FORK_LATEST is set, and the pinned block otherwise
     function _forkBlock() internal override returns (uint256) {
         if (!vm.envOr("VIFI_FORK_LATEST", false)) return super._forkBlock();
-        vm.selectFork(vm.createFork(vm.envString("RPC_BASE")));
+        vm.selectFork(vm.createFork("base"));
         return block.number;
     }
 

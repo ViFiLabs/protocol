@@ -906,7 +906,7 @@ contract OracleZkTest is OracleFixture {
 /// @notice Reads the epoch getter OracleZk relies on from the deployed Base verifier.
 contract OracleZkBaseVerifierTest is Test {
     function setUp() public {
-        vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+        vm.createSelectFork("base", Addresses.FORK_BLOCK);
     }
 
     function test_fork_theBaseVerifierReportsItsCurrentEpoch() public {
