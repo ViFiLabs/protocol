@@ -148,12 +148,12 @@ function mvDeskPointSwap() returns (mathint, mathint) {
         MV_DESK_POINT_POOL_FT() - ghostERC20Balances128[ghostMvOneCurrencyFt][pm]);
 }
 
-// The PoolManager model leaves the swap's output free; v4's curve pays a smaller sale at least a larger one's average.
+// The PoolManager model prices the sale itself, so on this start's ledger the bound below follows from the model.
 function mvDeskPointPoolPaysItsCurve() {
     mathint rtIn;
     mathint ftOut;
     rtIn, ftOut = mvDeskPointSwap();
     require(rtIn > MV_DESK_POINT_RT_SOLD_ALONE()
         || (ftOut + 2) * MV_DESK_POINT_RT_SOLD_ALONE() >= rtIn * MV_DESK_POINT_SWAP_FT_ALONE(),
-        "TRUSTED: v4 pays a smaller sale at least a larger one's average price, two raw units of rounding aside");
+        "TRUSTED: a smaller sale gets at least a larger one's average price, two raw units of rounding aside");
 }

@@ -19,7 +19,7 @@ definition VQ_CORE_LIBRARY(address a) returns bool =
 definition VQ_HOOK_FLAGS(address hookAt) returns mathint = to_mathint(hookAt) % 16384;
 
 // The flags the factory demands, bit for bit (ViFiFactory, Hooks): ssAMM 1<<13 | 1<<11 | 1<<9 | 1<<7 | 1<<3,
-// VARQ 1<<13 | 1<<11 | 1<<7 | 1<<3, vpAMM 1<<13 | 1<<11 | 1<<7 | 1<<5.
+// VARQ 1<<13 | 1<<11 | 1<<7 | 1<<3, vpAMM 1<<13 | 1<<11 | 1<<7 | 1<<5 | 1<<3.
 definition VQ_SSAMM_HOOK_FLAGS() returns mathint = 10888;
 definition VQ_VARQ_HOOK_FLAGS() returns mathint = 10376;
 definition VQ_VPAMM_HOOK_FLAGS() returns mathint = 10408;
