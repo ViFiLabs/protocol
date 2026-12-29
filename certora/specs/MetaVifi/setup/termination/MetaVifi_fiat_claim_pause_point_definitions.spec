@@ -102,6 +102,7 @@ function mvClaimPausePools() {
     address rt = ghostMvOneCurrencyRt;
     address ssHook = ghostMvOneCurrencySsammKeyHooks;
     mvRealVpammAt(645843177804368339026270910302, 41966, 7);
+    mvRealVpammDrainedAtGenesisPrice(58);
     require(ghostERC20Balances128[ft][pm] == 58 && ghostERC20Balances128[rt][pm] == 2
         && ghostERC20Balances128[ft][_MetaVifi] == 0 && ghostERC20Balances128[rt][_MetaVifi] == 0,
         "SCOPE: the raw units the close leaves in the pool, and none of either token with the core");

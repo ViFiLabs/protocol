@@ -145,6 +145,7 @@ function mvRefusedPools() {
     mvRealRecordedDepth(eG);
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000, "SCOPE: the theta floor of 0.1, as the config sets");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 51097799999999999978180, MV_REFUSED_MANAGER_FIAT());
 }
 
 // The currency's keys and hooks as the factory writes them, and its clocks as the registration leaves them.

@@ -138,6 +138,8 @@ function mvSameBlockPools() {
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000,
         "SCOPE: the theta floor of 0.1, as the deployment's config sets");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid,
+        MV_SAME_BLOCK_MANAGER_REDEMPTION(), MV_SAME_BLOCK_MANAGER_FIAT());
 }
 
 // The rest a real registration sets: the stable pool, the addresses and the limits.

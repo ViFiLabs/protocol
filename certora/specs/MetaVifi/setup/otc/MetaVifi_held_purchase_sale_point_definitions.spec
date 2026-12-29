@@ -120,6 +120,7 @@ function mvHeldPools() {
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000,
         "SCOPE: the theta floor of 0.1, as the deployment's config sets");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, MV_HELD_MANAGER_REDEMPTION(), MV_HELD_MANAGER_FIAT());
 }
 
 // The whole start, and the caller with its fiat tokens and no USDC. The desk's running totals of earlier fills stay

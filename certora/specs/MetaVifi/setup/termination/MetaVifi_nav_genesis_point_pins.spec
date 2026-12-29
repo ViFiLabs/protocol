@@ -42,6 +42,7 @@ function mvPinNavGenesisBooks() {
         "SCOPE: the PoolManager holds the two legs the core's full-range position paid in");
     require(MV_HELD_ONLY_BY(rt, _MetaVifi, pm),
         "SCOPE: no holder of the redemption token but the core and the PoolManager, as registration mints it");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // The vault's books after two deposits of 50,000 USDC, each at the 0.25% entry fee, and a registration paid from them.

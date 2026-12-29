@@ -93,6 +93,8 @@ function msRentVpamm() {
     require(ghostPoolManagerCurrencyDelta[pm][_MetaVifi][ghostMvOneCurrencyFt] == 0
         && ghostPoolManagerCurrencyDelta[pm][_MetaVifi][ghostMvOneCurrencyRt] == 0,
         "SCOPE: the core owes the PoolManager nothing and is owed nothing, as every earlier call leaves it");
+    vpammPinDrainedLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 2, 22,
+        79939999999999999978180, 2078121090818113585185781);
 }
 
 // The stable pool after the seed, a purchase with 4,000,000 cNGN and the second Guarantor's deposit.

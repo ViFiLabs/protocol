@@ -74,6 +74,7 @@ function mvHl12PinFullPoint(env e) {
         "SCOPE: the core's constructor values at the deployment's config");
     require(_MetaVifi.defendWindow(e) == 86400 && _MetaVifi.defendCapBps(e) == 2500,
         "SCOPE: the defend window and cap at the deployment's config");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 50000000000000000000000, 3322500000000000000000000);
 }
 
 // MV-RC-274: at one point, an expansion of one USDC with the desk off can complete.

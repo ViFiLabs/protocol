@@ -215,6 +215,8 @@ function msClosedVpamm() {
     require(ghostPoolManagerCurrencyDelta[pm][_MetaVifi][ghostMvOneCurrencyFt] == 0
         && ghostPoolManagerCurrencyDelta[pm][_MetaVifi][ghostMvOneCurrencyRt] == 0,
         "SCOPE: the core owes the PoolManager nothing and is owed nothing, as every earlier call leaves it");
+    vpammPinDrainedLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 2, 58,
+        49999999999999999978180, 3322499999999999999999996);
 }
 
 // No pause, no breach, no defence, no venue: the co-sign that let the Curator close the currency is all on record.

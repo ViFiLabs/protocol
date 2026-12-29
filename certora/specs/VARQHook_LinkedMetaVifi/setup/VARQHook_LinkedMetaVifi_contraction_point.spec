@@ -51,6 +51,7 @@ function qmPinContractionPointState(env e) {
     require(ghostPoolManagerSqrtPriceX96[pm][pid] == 645843177804368339026270910302
         && ghostPoolManagerPositionLiquidity128[pm][pid][position] == 407584347098855110093601,
         "UNSAFE: the core's full-range vpAMM position at the premium, holding the genesis legs");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 50000000000000000000000, 3322500000000000000000000);
 }
 
 // The core scene's holder definitions, which this scene does not import, word for word.

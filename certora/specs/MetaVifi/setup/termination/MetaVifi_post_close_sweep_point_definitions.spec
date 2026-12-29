@@ -40,6 +40,7 @@ function mvSweepPointPools() {
         && ERC20_ACCOUNT_BOUNDS(_MetaVifi.usdc(), _MetaVifi),
         "SCOPE: the core and the PoolManager among the redemption token's five holders, the core among the USDC's");
     mvRealVpammAt(645843177804368339026270910302, 41966, 7);
+    mvRealVpammDrainedAtGenesisPrice(58);
     require(ghostERC20TotalSupply256[ft] == 13954500000000000000000058,
         "SCOPE: the fiat supply the close leaves, the dust its rounded pull keeps in the pool included");
     require(ghostERC20Balances128[ft][pm] == 58 && ghostERC20Balances128[rt][pm] == 2

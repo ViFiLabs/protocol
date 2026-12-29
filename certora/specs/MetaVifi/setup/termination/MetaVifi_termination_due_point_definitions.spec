@@ -47,6 +47,7 @@ function mvDuePointPools(env e) {
     address pm = _MetaVifi.poolManager();
     address ssHook = ghostMvOneCurrencySsammKeyHooks;
     mvRealVpammAt(633795035977594261458670733633, 41589, 407584347098855110096319);
+    mvRealVpammLedger(50950476190476190453420, 3260519084825600957105937);
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
         "SAFE: the two full-range prices at TickMath's own values, which the scene leaves to a monotone ghost");

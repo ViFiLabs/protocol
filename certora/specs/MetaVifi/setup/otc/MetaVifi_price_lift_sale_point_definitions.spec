@@ -55,6 +55,7 @@ function mvLiftBooks(env e, mathint ftSupply, mathint rtSupply, mathint escrow, 
     require(ghostERC20Balances128[usdc][e.msg.sender] == 1000000000
         && ghostERC20Balances128[ft][e.msg.sender] == holderFt,
         "SCOPE: the holder has its 1,000 USDC and the fiat tokens the steps leave it");
+    mvRealVpammLedger(pooledRt, managerFt);
 }
 
 // The stable pool after one swap of 4,000,000 cNGN, and what the vpAMM shares at both starts.

@@ -118,6 +118,7 @@ function umPinNgnBooks(env e, bytes32 id) {
         && ghostPoolManagerLiquidity128[pm][pid] == 407584347098855110096319
         && ghostPoolManagerPositionLiquidity128[pm][pid][position] == 407584347098855110096319,
         "SCOPE: the vpAMM at its opening premium, the core's full-range position its only liquidity");
+    vpammPinLedgerCVL(ghostMvCurrencyVpammKeyHooks[id], pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // Epoch 1 as the pricing leaves it: the vault deployed at Unix 1793059190, epoch 1 due at 1794873590, its shares gone.

@@ -96,6 +96,7 @@ function mvRefusedFeeVenue(env e) {
 function mvRefusedFeeRegistration(env e) {
     mvRealPoolKeys();
     mvRealVpammAt(631967695090951409871230669035, 41532, 407584347098855110096319);
+    mvRealVpammLedger(51097799999999999978180, 3251118443455491234456264);
     mvRealNothingOpenWithV4();
     mvRealStablePoolSettings();
     mvRealStablePoolSeed();

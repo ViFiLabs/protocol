@@ -70,7 +70,19 @@ function mvRealPoolKeys() {
         "UNSAFE: the vpAMM at the config's tick spacing, FT as currency1");
 }
 
-// The vpAMM's price, tick and liquidity, all of it the core's own full-range position.
+// The currency's vpAMM pool id, from the key the factory wrote.
+function mvRealVpammPid() returns bytes32 {
+    return ghostPoolManagerPoolId(ghostMvOneCurrencyVpammKeyCurrency0, ghostMvOneCurrencyVpammKeyCurrency1,
+        require_uint24(ghostMvOneCurrencyVpammKeyFee24), require_int24(ghostMvOneCurrencyVpammKeyTickSpacing24),
+        ghostMvOneCurrencyVpammKeyHooks);
+}
+
+// The vpAMM's ledger at two legs, currency0 the redemption token and currency1 the fiat token, with no stored price.
+function mvRealVpammLedger(mathint redemption, mathint fiat) {
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, mvRealVpammPid(), redemption, fiat);
+}
+
+// The vpAMM's price, tick and liquidity as the PoolManager's slot0 holds them.
 function mvRealVpammAt(mathint sqrtPriceX96, mathint tick, mathint liquidity) {
     address pm = _MetaVifi.poolManager();
     bytes32 pid = ghostPoolManagerPoolId(ghostMvOneCurrencyVpammKeyCurrency0, ghostMvOneCurrencyVpammKeyCurrency1,
@@ -86,6 +98,13 @@ function mvRealVpammAt(mathint sqrtPriceX96, mathint tick, mathint liquidity) {
 // The vpAMM as the registration opens it, at the config's premium of 66.45.
 function mvRealVpammAtGenesis() {
     mvRealVpammAt(645843177804368339026270910302, 41966, 407584347098855110096319);
+    mvRealVpammLedger(49999999999999999978180, 3322499999999999999999996);
+}
+
+// The ledger a close at the opening price drains to two raw redemption units, the genesis pair stored as its price.
+function mvRealVpammDrainedAtGenesisPrice(mathint fiat) {
+    vpammPinDrainedLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, mvRealVpammPid(), 2, fiat,
+        49999999999999999978180, 3322499999999999999999996);
 }
 
 // The core's open balances with v4, which every finished call settles.

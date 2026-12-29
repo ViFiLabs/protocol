@@ -107,6 +107,7 @@ function mvTripPools() {
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000 && _MetaVifi.genesisDOf(eG, ghostMvCurrencyIdOne) == seedD,
         "SCOPE: the theta floor of 0.1 over the seed's D, as the deployment's config sets");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // The clocks, venues and constructor values of a new deployment.

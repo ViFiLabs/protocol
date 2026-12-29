@@ -80,4 +80,5 @@ function mvHl13PinDeclarePoint(env e) {
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
         "SCOPE: the two full-range prices at TickMath's own values, which the scene leaves to a monotone ghost");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 50000000000000000000000, 3322500000000000000000000);
 }

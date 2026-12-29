@@ -112,6 +112,7 @@ function mvSecondRegistrationNgnTokens() {
     require(ghostPoolManagerSqrtPriceX96[pm][pool] == 645843177804368339026270910302
         && ghostPoolManagerLiquidity128[pm][pool] == 407584347098855110096319,
         "SCOPE: NGN's vpAMM at its opening premium of 66.45, with the core's liquidity alone");
+    vpammPinLedgerCVL(ghostMvCurrencyVpammKeyHooks[ngn], pool, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // NGN's stable pool at the Issuer's genesis seed. In the code the PoolManager holds the hook's tokens and the hook
@@ -178,6 +179,7 @@ function mvSecondRegistrationArsPool(DataTypes.Currency c) {
     require(ghostPoolManagerLiquidity128[pm][pool] == 0
         && ghostPoolManagerPositionLiquidity128[pm][pool][position] == 0,
         "SCOPE: nobody has added liquidity to ARS's vpAMM yet");
+    vpammPinLedgerCVL(c.vpammKey.hooks, pool, 0, 0);
 }
 
 // An address a deployed contract or a user can have: no precompile and none of the core's libraries.

@@ -53,6 +53,8 @@ function mvRentTokens() {
         && ghostERC20Balances128[ft][pm] == 22 && ghostERC20Balances128[ft][_MetaVifi] == 0,
         "SCOPE: the fiat tokens are the stable pool's, the second Guarantor's and the 22 raw units the pull leaves");
     mvRealVpammAt(403954952341986701918866293598, 32581, 4);
+    vpammPinDrainedLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, mvRealVpammPid(), 2, 22,
+        79939999999999999978180, 2078121090818113585185781);
 }
 
 // The stable pool after the seed, a purchase with 4,000,000 cNGN and the second Guarantor's deposit.

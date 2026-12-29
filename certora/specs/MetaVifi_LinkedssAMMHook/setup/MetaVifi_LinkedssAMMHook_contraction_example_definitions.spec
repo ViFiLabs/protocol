@@ -119,6 +119,7 @@ function msExampleVpamm() {
         "SCOPE: the core owes the PoolManager nothing and is owed nothing, as every earlier call leaves it");
     require(ghostOptimalR(1000000000000000000, 50000000000000000000333, 3322500000000000000022149,
         1329000000000000000000) == 716614711610956, "SAFE: the exit root the code computes at these books");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // The stable pool, run as code: the Issuer's seed of 13,954,500 a side, then the purchase with 4,000,000 cNGN.
