@@ -6,6 +6,8 @@
 
 A venue loss that the pools cannot raise and that the live currencies' equity covers stays pending. The vault refuses `deposit`, `mint`, `fulfillEpoch` and `setFees` with `Vault__LossNotMarked`, and no redemption epoch is priced. When the loss has stood for longer than `pendingLossWindow()` (7 days), the next `markYield` or `realizeForLoss` terminates live currencies in registry order until the loss is booked. A termination is final. Until then, sending the missing dollars to the core ends the loss and nothing is terminated.
 
+Claims can wait too. While more than one raw USDC unit is unbooked and the free float (`aU()` less the reservations) is below it, `VifiUSDC` reports nothing claimable to every redeemer. Call `VifiKeeper.markYield()` first, which anyone can do. If `lossMarked` is still false, send `aU() - maxDraw()` raw USDC units to the core.
+
 A caller can also make such a loss: expand a currency, call the permissionless `markYield`, then contract. The raise spends the parked fiat that the pool's capacity is sized from, so the remainder outlives the unwind. On the 100,000 USDC test fixture that round trip cost the caller 2,760.67 USDC and left a remainder of 770.05 USDC [T, audit of #416].
 
 ## Quick reference
