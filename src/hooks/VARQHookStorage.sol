@@ -4,7 +4,8 @@ pragma solidity 0.8.30;
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 /// @dev The state of VARQHook. It lives in each proxy and every later logic reads it, so new variables go at the
-/// end and none is reordered or removed
+/// end and none is reordered or removed. An upgrade calls nothing on a proxy, so a later logic must read zero as a
+/// valid value of each new variable
 abstract contract VARQHookStorage {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Storage Variables                    */

@@ -2,7 +2,8 @@
 pragma solidity 0.8.30;
 
 /// @dev The state of ssAMMHook, after the PoolKey that BaseCustomAccounting holds in slots 0 to 2. It lives in each
-/// proxy and every later logic reads it, so new variables go at the end and none is reordered or removed
+/// proxy and every later logic reads it, so new variables go at the end and none is reordered or removed. An upgrade
+/// calls nothing on a proxy, so a later logic must read zero as a valid value of each new variable
 abstract contract ssAMMHookStorage {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Storage Variables                    */
