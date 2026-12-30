@@ -12,10 +12,9 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// @notice Deploys one currency's two hooks. The addresses can be used for several proposal runs.
 /// @dev Each hook is a proxy of the beacon the core's factory admits for its kind.
 contract DeployCurrencyHooks is ScriptUtils {
-    /// @dev `hookStartSalt` is where both proxies' mines start, 0 for the currency's own start. A mine takes the
-    /// first salt whose proxy is new or still unbound, so a rerun finds an unbound proxy again, and the salt an
-    /// earlier run printed reproduces its proxy.
-    function run(address keeper, string memory currencyConfigPath, uint256 hookStartSalt)
+    /// @dev Both mines start at the currency's own start and take the first salt whose proxy is new or still
+    /// unbound, so a rerun finds an unbound proxy again.
+    function run(address keeper, string memory currencyConfigPath)
         external
         returns (address ssammHook, address varqHook, uint256 ssammSalt, uint256 varqSalt)
     {
@@ -30,7 +29,7 @@ contract DeployCurrencyHooks is ScriptUtils {
         uint256 tau = Deploy.resolveCommitmentLock(toml);
         HookBeacon beacon = Deploy.ssammBeaconOf(metaVifi);
         HookBeacon varqBeacon = Deploy.varqBeaconOf(metaVifi);
-        uint256 start = hookStartSalt == 0 ? Deploy.hookStartSalt(p.currencyName) : hookStartSalt;
+        uint256 start = Deploy.hookStartSalt(p.currencyName);
 
         vm.startBroadcast(msg.sender);
         (, ssammSalt) = Deploy.minessAMMHook(beacon, a, tau, start);

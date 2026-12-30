@@ -20,7 +20,6 @@ RULES.update({
     "FLOAT_AMOUNT": r"[0-9]{0,40}",
     "SSAMM_SALT": r"[0-9]{1,78}",
     "VARQ_SALT": r"[0-9]{1,78}",
-    "HOOK_START_SALT": r"[0-9]{1,78}",
     "RELEASE_COMMIT": r"([0-9a-fA-F]{40})?",
     "SOURCE_COMMIT": r"[0-9a-fA-F]{40}",
     "LP_ACCOUNT": r"[A-Za-z0-9_.-]{1,64}",

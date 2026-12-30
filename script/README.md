@@ -695,8 +695,8 @@ config hash: signers compare them with this output, so an older import is not ex
 
 **A copied hook deploy does not revert `deploy-currency-hooks`.** Each hook is a proxy of its beacon, and
 the beacon returns the proxy it already has at that salt. Nobody but the core's factory can open a pool on
-either hook, so the front-runner cannot bind it. `HOOK_START_SALT` is where both salt searches start, and
-`0` derives the start from the currency's name. A search passes over a proxy that a currency already uses,
+either hook, so the front-runner cannot bind it. Both salt searches start from the currency's name, so a
+rerun finds an unbound proxy again. A search passes over a proxy that a currency already uses,
 and an ssAMM proxy that holds other parameters, so read the printed salts.
 
 **Every currency reuses `DeployCurrencyHooks`, so `broadcast/DeployCurrencyHooks.s.sol/<chainId>/

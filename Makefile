@@ -102,8 +102,6 @@ VARQ_HOOK ?= 0x0000000000000000000000000000000000000000
 # propose-currency-admission recomputes each address from its salt and refuses a mismatch.
 SSAMM_SALT ?= 0
 VARQ_SALT ?= 0
-# Where deploy-currency-hooks starts both salt searches. 0 = derived from the currency's name.
-HOOK_START_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
@@ -292,7 +290,7 @@ clean:
 	@$(FORGE) clean
 
 # Refuse an input that is not the shape it claims before a recipe expands it. See tooling/check_inputs.py.
-export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT HOOK_START_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT
+export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT
 export RPC_URL
 export CHECK_RPC_URL LOG_QUERY_SIZE BUILD_DIGEST BATCH SAFE_NONCE
 export USDC ADAPTER VENUE VAULT SSAMM_HOOK VARQ_HOOK GOVERNANCE STRATEGY LP_VAULT ORACLE_GATE CORE KEEPER
@@ -657,18 +655,15 @@ check-permit-deadline:
 	@test -n "$(PERMIT_DEADLINE)" || { echo "error: PERMIT_DEADLINE unset - pass the unix time the Issuer's seed permit expires, later than the Curator's delay"; exit 1; }
 
 # Deploy the two mined hooks once. The proposal takes these addresses on every later run.
-# Each hook is a proxy of its beacon: a rerun with the same HOOK_START_SALT finds both again while
-# they are unbound.
+# Each hook is a proxy of its beacon: a rerun finds both again while they are unbound.
 deploy-currency-hooks-simulate: check-password check-sender check-rpc check-keeper
 	@$(SIGN_VIFI) $(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
-		$(HOOK_START_SALT) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-currency-hooks: check-release check-password check-sender check-rpc check-keeper
 	@$(SIGN_VIFI) $(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
-		$(HOOK_START_SALT) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 	@mkdir -p broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)
 	@cp broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/run-latest.json \
