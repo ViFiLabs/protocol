@@ -766,9 +766,15 @@ abstract contract ForkFixture is Test {
 
     function _deployFactory(MetaVifi metaVifi, address gate) internal returns (ViFiFactory) {
         vpammDoor = _deployvpAMMHookFor(metaVifi);
+        return _newFactory(metaVifi, gate);
+    }
+
+    /// @dev Kept out of line so each caller stays inside the compiler's stack limit.
+    function _newFactory(MetaVifi metaVifi, address gate) private returns (ViFiFactory) {
         address ssamms = address(_ssammBeaconFor(address(metaVifi)));
         address varqs = address(_varqBeaconFor(address(metaVifi)));
-        address vpamms = address(_vpammBeaconFor(address(metaVifi)));
+        // Creating the door created its beacon.
+        address vpamms = address(vpammBeacons[address(metaVifi)]);
         return new ViFiFactory(metaVifi, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs, vpamms);
     }
 
