@@ -44,9 +44,9 @@ interface IViFiFactory {
     function meta() external view returns (MetaVifi);
 
     /// @notice Returns the vpAMM hook every currency's vpAMM names
-    /// @dev One hook serves every currency, since it holds no per-pool state. MetaVifi.registerCurrency reads it
-    /// here and refuses a vpAMM key naming any other. It is a proxy of the vpAMM HookBeacon, so its code can
-    /// change while its address and its reserves stay
+    /// @dev One hook serves every currency and holds each pool's reserves. MetaVifi.registerCurrency reads it here
+    /// and refuses a vpAMM key naming any other. It is a proxy of the vpAMM HookBeacon, so its code can change
+    /// while its address and its reserves stay
     /// @return The vpAMM hook address
     function vpammHook() external view returns (address);
 
