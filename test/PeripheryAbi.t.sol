@@ -340,8 +340,8 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         assertEq(uint256(DataTypes.UpgradeKind.OracleZk), 5, "OracleZk");
     }
 
-    /// @dev A beacon proxy reads implementation and the factory reads the rest. The call a new proxy is created
-    /// with is initialize(bytes), for every logic there will be
+    /// @dev A beacon proxy and the factory read implementation, and the factory and the scripts read isProxy. The
+    /// call a new proxy is created with is initialize(bytes), for every logic there will be
     function test_peripheryAbi_hookBeaconKeepsItsSelectors() public {
         // MockHookLogic's permissions: beforeInitialize and beforeAddLiquidity
         uint160 flags = 0x2800;

@@ -163,6 +163,10 @@ contract HookBeaconTest is ForkFixture, IUnlockCallback {
         (bytes32 salt, address first) = _mine(abi.encode(uint256(7)));
         address other = Create2.computeAddress(salt, _initCodeHash(abi.encode(uint256(8))), address(beacon));
         assertNotEq(other, first, "another address");
+
+        // The beacon computes the same other address, which lacks the bits at this salt.
+        vm.expectRevert(abi.encodeWithSelector(Errors.HookBeacon__WrongFlags.selector, other));
+        beacon.deploy(salt, abi.encode(uint256(8)));
     }
 
     function test_deploy_listsNothingWhenTheLogicRefusesTheConfig() public {

@@ -207,9 +207,9 @@ contract vpAMMHookTest is ForkFixture {
         vpAMMHook(logic).initialize("");
     }
 
-    /// @notice An upgrade of the beacon changes the door's code and keeps its address and both ledgers, and
-    /// the pool still swaps.
-    function test_upgrade_keepsTheDoorsReservesAndStoredPrice() public {
+    /// @notice An upgrade of the beacon changes the door's code and keeps its address, its reserves and the price
+    /// it quotes from them, and the pool still swaps.
+    function test_upgrade_keepsTheDoorsReserves() public {
         HookBeacon beacon = _vpammBeaconFor(address(metaVifi));
         address next = address(uint160(uint256(keccak256("vpamm v2")) << 14) | Deploy.VPAMM_HOOK_FLAGS);
         deployCodeTo("test/vpAMMHook.t.sol:vpAMMHookV2", abi.encode(address(metaVifi)), next);

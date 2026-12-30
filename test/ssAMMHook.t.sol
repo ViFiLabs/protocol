@@ -483,16 +483,23 @@ contract ssAMMHookTest is ForkFixture {
         (address ngn,) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, Deploy.hookStartSalt("NGN"));
         (address ars,) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, Deploy.hookStartSalt("ARS"));
         assertTrue(ngn != ars, "two proxies");
+
+        // A VARQ proxy has no parameters, so the start alone keeps two currencies apart. Its logic also reads the
+        // core's USDC.
+        vm.mockCall(address(rentStub), abi.encodeWithSignature("usdc()"), abi.encode(Addresses.USDC));
+        HookBeacon varqs = _varqBeaconFor(address(rentStub));
+        (address ngnVarq,) = Deploy.mineVARQHook(varqs, Deploy.hookStartSalt("NGN"));
+        (address arsVarq,) = Deploy.mineVARQHook(varqs, Deploy.hookStartSalt("ARS"));
+        assertTrue(ngnVarq != arsVarq, "two VARQ proxies");
     }
 
-    /// @dev The deploy checks compute the proxy's creation code from this checkout rather than ask the beacon.
+    /// @dev The mine and the deploy checks hash the proxy's creation code from this checkout, so it must be the
+    /// code that the beacon creates.
     function test_hookProxyInitCodeHash_matchesTheBeacons() public {
         HookBeacon beacon = _ssammBeaconFor(address(rentStub));
-        assertEq(
-            Deploy.hookProxyInitCodeHash(address(beacon), Deploy.ssammConfig(SSAMM_A, SSAMM_TAU)),
-            Deploy.hookProxyInitCodeHash(address(beacon), abi.encode(SSAMM_A, SSAMM_TAU)),
-            "the same creation code"
-        );
+        (address mined, uint256 salt) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, 0);
+        address deployed = address(Deploy.ssammHook(beacon, SSAMM_A, SSAMM_TAU, bytes32(salt)));
+        assertEq(deployed, mined, "the address the beacon creates");
     }
 
     /*  the one-shot binding  */
