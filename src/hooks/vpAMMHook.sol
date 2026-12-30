@@ -6,7 +6,6 @@ import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
 import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
-import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/src/types/BeforeSwapDelta.sol";
@@ -14,11 +13,15 @@ import {Currency as V4Currency, CurrencyLibrary} from "v4-core/src/types/Currenc
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {vpAMMHookStorage} from "src/hooks/vpAMMHookStorage.sol";
+import {IBindings} from "src/interfaces/core/IBindings.sol";
+import {IHookLogic} from "src/interfaces/IHookLogic.sol";
 import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {vpAMMMath} from "src/math/vpAMMMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {LogicId} from "src/utils/LogicId.sol";
 
 /// @dev The reserve a pool leg may fall to before the pool's price is read from the pair it held before the
 /// withdrawal that took it there. 1e12 wei of an 18-decimal token
@@ -51,7 +54,9 @@ __      __                              _    _             _
 /// only authority.
 /// @dev Donations are refused because the pool holds no tick liquidity to receive one, and the ledger counts
 /// only what deposit records.
-contract vpAMMHook is BaseHook, IvpAMMHook {
+/// @dev This is the logic behind the vpAMM HookBeacon. The hook the factory uses is a proxy of the beacon, whose
+/// upgrades change its code while it keeps its reserves and its address.
+contract vpAMMHook is BaseHook, vpAMMHookStorage, LogicId, IvpAMMHook, IHookLogic {
     using PoolIdLibrary for PoolKey;
     using CurrencySettler for V4Currency;
     using CurrencyLibrary for V4Currency;
@@ -64,18 +69,18 @@ contract vpAMMHook is BaseHook, IvpAMMHook {
     /// @dev The one address this hook admits.
     address internal immutable i_metaVifi;
 
-    /// @dev Each pool's reserves, in the key's currency order.
-    mapping(PoolId id => DataTypes.PoolReserves) internal reservesOf;
-
-    /// @dev The pair a pool's price is read from while it is empty or holds under VPAMM_DUST on a leg. Unset
-    /// when its currency0 half is zero.
-    mapping(PoolId id => DataTypes.PoolReserves) internal lastPriceOf;
-
-    /// @dev Takes only the PoolManager and the core, so the hook is mined after the core is deployed and
-    /// before the factory, which takes the hook's address.
-    constructor(IPoolManager _poolManager, address _metaVifi) BaseHook(_poolManager) {
+    /// @dev Takes only the core, which fixes the PoolManager. BaseHook refuses an address that does not encode
+    /// getHookPermissions, so the logic is mined as the proxy is
+    constructor(address _metaVifi)
+        BaseHook(IBindings(_metaVifi).poolManager())
+        LogicId(_metaVifi, DataTypes.UpgradeKind.vpAMMHook)
+    {
         i_metaVifi = _metaVifi;
     }
+
+    /// @inheritdoc IHookLogic
+    /// @dev A vpAMM hook has no parameters, so config is ignored
+    function initialize(bytes calldata) external initializer {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    External functions                      */

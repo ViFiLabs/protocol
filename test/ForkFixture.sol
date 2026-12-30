@@ -736,8 +736,30 @@ abstract contract ForkFixture is Test {
     /// @notice The vpAMM door of the most recent factory `_deployFactory` built.
     vpAMMHook internal vpammDoor;
 
-    /// @dev The production deploy order (D108): the core exists, the door is mined with its
-    /// address, and the factory takes the door. Every suite builds its factory here.
+    /// @dev `_ssammBeaconFor` for the vpAMM logic and its beacon.
+    function _vpammBeaconFor(address core) internal returns (HookBeacon beacon) {
+        beacon = vpammBeacons[core];
+        if (address(beacon) != address(0)) return beacon;
+        address logic = address(
+            (uint160(uint256(keccak256(abi.encode("vpamm logic", core)))) & ~uint160(Hooks.ALL_HOOK_MASK))
+                | Deploy.VPAMM_HOOK_FLAGS
+        );
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo("src/hooks/vpAMMHook.sol:vpAMMHook", abi.encode(core), logic);
+        beacon = HookBeacon(address(uint160(uint256(keccak256(abi.encode("vpamm beacon", core))))));
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo(
+            "src/hooks/HookBeacon.sol:HookBeacon",
+            abi.encode(core, DataTypes.UpgradeKind.vpAMMHook, Deploy.VPAMM_HOOK_FLAGS, logic),
+            address(beacon)
+        );
+        vpammBeacons[core] = beacon;
+    }
+
+    mapping(address core => HookBeacon) internal vpammBeacons;
+
+    /// @dev The production deploy order (D108): the core exists, the door is a proxy of its
+    /// vpAMM beacon, and the factory takes the door. Every suite builds its factory here.
     function _deployFactory(MetaVifi metaVifi) internal returns (ViFiFactory) {
         return _deployFactory(metaVifi, address(_fixtureGate()));
     }
@@ -746,16 +768,17 @@ abstract contract ForkFixture is Test {
         vpammDoor = _deployvpAMMHookFor(metaVifi);
         address ssamms = address(_ssammBeaconFor(address(metaVifi)));
         address varqs = address(_varqBeaconFor(address(metaVifi)));
-        return new ViFiFactory(metaVifi, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs);
+        address vpamms = address(_vpammBeaconFor(address(metaVifi)));
+        return new ViFiFactory(metaVifi, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs, vpamms);
     }
 
-    /// @dev One mined `vpAMMHook` for `metaVifi`, through `Deploy.minevpAMMHook`, resuming from
+    /// @dev One new vpAMM proxy of `metaVifi`'s beacon, through `Deploy.minevpAMMHook`, resuming from
     /// `hookSalt` for `_deployHookFor`'s reason.
     function _deployvpAMMHookFor(MetaVifi metaVifi) internal returns (vpAMMHook fresh) {
-        address pm = address(metaVifi.poolManager());
-        (address candidate, uint256 salt) = Deploy.minevpAMMHook(address(this), pm, address(metaVifi), hookSalt);
+        HookBeacon beacon = _vpammBeaconFor(address(metaVifi));
+        (address candidate, uint256 salt) = Deploy.minevpAMMHook(beacon, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.getvpAMMHook(pm, address(metaVifi), bytes32(salt));
+        fresh = Deploy.vpammHook(beacon, bytes32(salt));
         assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
     }
 

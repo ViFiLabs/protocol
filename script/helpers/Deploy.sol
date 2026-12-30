@@ -53,7 +53,6 @@ import {DEPTH_NAV_CAP_BPS, DEPTH_FEE_FLOOR_MULTIPLE, DEPTH_FEE_FLOOR_LEGS} from 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
-import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {ISignatureTransfer} from "v4-periphery/lib/permit2/src/interfaces/ISignatureTransfer.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -137,6 +136,7 @@ library Deploy {
         address door;
         HookBeacon ssammBeacon; // the ssAMM hooks' beacon, holding their first logic
         HookBeacon varqBeacon; // the VARQ hooks' beacon, holding their first logic
+        HookBeacon vpammBeacon; // the vpAMM door's beacon, holding its first logic
         ViFiFactory factory;
         VifiKeeper keeper;
         VifiUSDC vault;
@@ -1053,8 +1053,9 @@ library Deploy {
     /// so every binder below passes, including `bindOracleGate` (the Admin's). `sweepRoles` then
     /// hands each role to `p.appointment` and stands the key down. Anything bound here is bound by
     /// the deployer, once; anything after is governance's.
-    /// @dev THE DOOR GOES THROUGH `Addresses.CREATE2_PROXY`, because forge records a salted `new` in
-    /// a broadcast as a plain CREATE from the signer (see `ssammLogicViaProxy`).
+    /// @dev The door is a proxy that its beacon creates. Each hook logic goes through `Addresses.CREATE2_PROXY`,
+    /// because forge records a salted `new` in a broadcast as a plain CREATE from the signer (see
+    /// `ssammLogicViaProxy`).
     function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
         checkDeployerIsNotHolder(p.appointment, deployer);
         g.governance = governance(soloAppointment(deployer), p.delays, p.executionWindow);
@@ -1073,13 +1074,19 @@ library Deploy {
         );
         g.ssammBeacon = _genesisSsammBeacon(address(g.metaVifi));
         g.varqBeacon = _genesisVarqBeacon(address(g.metaVifi));
-        address pm = address(g.metaVifi.poolManager());
-        (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
-        g.door = address(getvpAMMHookViaProxy(pm, address(g.metaVifi), bytes32(doorSalt)));
+        g.vpammBeacon = _genesisVpammBeacon(address(g.metaVifi));
+        (, uint256 doorSalt) = minevpAMMHook(g.vpammBeacon, 0);
+        g.door = address(vpammHook(g.vpammBeacon, bytes32(doorSalt)));
         g.oracleGate = oracleGate(address(g.governance));
         bindOracleGate(g.governance, address(g.oracleGate));
         g.factory = factory(
-            g.metaVifi, p.maxGamma, g.door, address(g.oracleGate), address(g.ssammBeacon), address(g.varqBeacon)
+            g.metaVifi,
+            p.maxGamma,
+            g.door,
+            address(g.oracleGate),
+            address(g.ssammBeacon),
+            address(g.varqBeacon),
+            address(g.vpammBeacon)
         );
         bindGovernance(g.governance, g.metaVifi);
         bindFactory(g.metaVifi, g.factory);
@@ -1181,18 +1188,19 @@ library Deploy {
     /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
     /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
     /// on its own. The guard would be unreachable.
-    /// @dev `door` is the vpAMM door `vpammHook` deployed for `meta`, `ssammBeacon_` the beacon of its ssAMM
-    /// logic and `varqBeacon_` that of its VARQ logic, so the core comes first, they second and the factory third.
-    /// The factory's constructor checks the core and the permission bits of each, so a wrong one reverts here.
+    /// @dev `door` is the proxy `vpammBeacon_` deployed, `ssammBeacon_` the beacon of the core's ssAMM logic and
+    /// `varqBeacon_` that of its VARQ logic, so the core comes first, they second and the factory third. The
+    /// factory's constructor checks each beacon and that the door is its beacon's, so a wrong one reverts here.
     function factory(
         MetaVifi meta,
         uint256 maxGamma,
         address door,
         address gate,
         address ssammBeacon_,
-        address varqBeacon_
+        address varqBeacon_,
+        address vpammBeacon_
     ) internal returns (ViFiFactory) {
-        return new ViFiFactory(meta, maxGamma, door, gate, ssammBeacon_, varqBeacon_);
+        return new ViFiFactory(meta, maxGamma, door, gate, ssammBeacon_, varqBeacon_, vpammBeacon_);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
@@ -1718,47 +1726,59 @@ library Deploy {
         require(hook.currencyId() == bytes32(0) && address(hook.poolKey().hooks) == address(0), "hook already bound");
     }
 
-    /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an
-    /// address whose bottom 14 bits are exactly `VPAMM_HOOK_FLAGS`.
-    /// @dev `minessAMMLogic`'s shape: `deployer` is whoever really sends the create, and `startSalt`
-    /// resumes a previous mine so repeated mines stay linear. Both constructor arguments are part
-    /// of the hashed initcode, so a salt mined for one core is worthless for another. The door is
-    /// mined once per core, after the core is deployed and before the factory, which takes the
-    /// door's address.
-    function minevpAMMHook(address deployer, address poolManager, address _metaVifi, uint256 startSalt)
+    /// @notice `minessAMMLogic` for `vpAMMHook(core)`, the logic behind the vpAMM door.
+    function minevpAMMLogic(address deployer, address core, uint256 startSalt)
         internal
         view
-        returns (address hook, uint256 salt)
+        returns (address logic, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, _metaVifi));
-        bytes32 initcodeHash = keccak256(initcode);
+        bytes32 initcodeHash = keccak256(abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(core)));
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
-            hook = _create2Address(deployer, salt, initcodeHash);
-            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VPAMM_HOOK_FLAGS && hook.code.length == 0) {
-                return (hook, salt);
+            logic = _create2Address(deployer, salt, initcodeHash);
+            if (uint160(logic) & Hooks.ALL_HOOK_MASK == VPAMM_HOOK_FLAGS && logic.code.length == 0) {
+                return (logic, salt);
             }
         }
         revert("no hook salt in HOOK_MINE_LIMIT");
     }
 
-    /// @notice Deploys the vpAMM door at a salt `minevpAMMHook` found for the same two arguments.
-    /// `BaseHook`'s constructor refuses an address whose bits do not match.
-    function getvpAMMHook(address poolManager, address _metaVifi, bytes32 salt) internal returns (vpAMMHook) {
-        return new vpAMMHook{salt: salt}(IPoolManager(poolManager), _metaVifi);
+    /// @notice Deploys the vpAMM logic through `Addresses.CREATE2_PROXY` at a salt mined against it, for
+    /// `ssammLogicViaProxy`'s reason.
+    function vpammLogicViaProxy(address core, bytes32 salt) internal returns (vpAMMHook) {
+        return vpAMMHook(_deployOrReuse(abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(core)), salt));
     }
 
-    /// @notice Deploys the vpAMM door through `Addresses.CREATE2_PROXY` at a salt `minevpAMMHook`
-    /// found against the proxy.
-    /// @dev The broadcast path, for `ssammLogicViaProxy`'s reason: forge 1.8.1 records a salted `new`
-    /// in a broadcast as a plain CREATE from the signer, so the door would land off its mined address.
-    /// @dev NO UNBOUND CHECK ON REUSE, UNLIKE `ssammHook`: this door's `_beforeInitialize`
-    /// refuses any sender but the core's own `factory()`, which is unset until
-    /// genesis calls `setFactory` well after this deploy. Nobody can bind it before then, so a
-    /// reused address is always unbound.
-    function getvpAMMHookViaProxy(address poolManager, address _metaVifi, bytes32 salt) internal returns (vpAMMHook) {
-        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, _metaVifi));
-        return vpAMMHook(_deployOrReuse(initcode, salt));
+    /// @notice The beacon of the vpAMM door, holding `logic` as its first code.
+    /// @dev The beacon's constructor refuses logic of another kind, core or permission bits.
+    function vpammHookBeacon(address core, address logic) internal returns (HookBeacon) {
+        return new HookBeacon(core, DataTypes.UpgradeKind.vpAMMHook, VPAMM_HOOK_FLAGS, logic);
+    }
+
+    /// @dev Genesis's vpAMM logic, mined through the CREATE2 proxy, behind a beacon of its own.
+    function _genesisVpammBeacon(address core) private returns (HookBeacon) {
+        (, uint256 salt) = minevpAMMLogic(Addresses.CREATE2_PROXY, core, 0);
+        return vpammHookBeacon(core, address(vpammLogicViaProxy(core, bytes32(salt))));
+    }
+
+    /// @notice Searches from `startSalt` for a salt at which `beacon`'s vpAMM proxy has the vpAMM permission
+    /// bits.
+    /// @dev A vpAMM hook has no parameters and no pool can name it before the core's factory is set, so the
+    /// address depends on the beacon and the salt alone, and a proxy already there is as good as a new one:
+    /// anyone may have the beacon deploy it first. One proxy serves every currency.
+    function minevpAMMHook(HookBeacon beacon, uint256 startSalt) internal pure returns (address hook, uint256 salt) {
+        bytes32 initcodeHash = hookProxyInitCodeHash(address(beacon), "");
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = _create2Address(address(beacon), salt, initcodeHash);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VPAMM_HOOK_FLAGS) return (hook, salt);
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Has `beacon` deploy the vpAMM door at a salt `minevpAMMHook` found, or return it if it is there.
+    function vpammHook(HookBeacon beacon, bytes32 salt) internal returns (vpAMMHook) {
+        return vpAMMHook(beacon.deploy(salt, ""));
     }
 
     /// @notice Deploy through the canonical CREATE2 proxy, or reuse what is already there.

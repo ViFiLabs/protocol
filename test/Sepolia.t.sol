@@ -120,6 +120,7 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal hookSalt;
     HookBeacon internal ssammBeacon;
     HookBeacon internal varqBeacon;
+    HookBeacon internal vpammBeacon;
 
     address internal lp = makeAddr("lp");
     address internal issuer;
@@ -165,11 +166,14 @@ contract SepoliaDeploymentTest is Test {
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days}),
             address(this)
         );
-        // The door is mined with the core's address, then handed to the factory (D108).
-        address pm = address(meta.poolManager());
-        (address door, uint256 doorSalt) = Deploy.minevpAMMHook(address(this), pm, address(meta), hookSalt);
+        // The door's logic is mined with the core's address; its beacon's proxy goes to the factory (D108).
+        (, uint256 doorLogicSalt) = Deploy.minevpAMMLogic(Addresses.CREATE2_PROXY, address(meta), 0);
+        vpammBeacon = Deploy.vpammHookBeacon(
+            address(meta), address(Deploy.vpammLogicViaProxy(address(meta), bytes32(doorLogicSalt)))
+        );
+        (address door, uint256 doorSalt) = Deploy.minevpAMMHook(vpammBeacon, hookSalt);
         hookSalt = doorSalt + 1;
-        assertEq(address(Deploy.getvpAMMHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
+        assertEq(address(Deploy.vpammHook(vpammBeacon, bytes32(doorSalt))), door, "the door at the mined salt");
         rateSource = Deploy.oracleGate(address(governance));
         Deploy.bindOracleGate(governance, address(rateSource));
         (, uint256 logicSalt) = Deploy.minessAMMLogic(address(this), address(meta), 0);
@@ -178,7 +182,9 @@ contract SepoliaDeploymentTest is Test {
         (, uint256 varqLogicSalt) = Deploy.mineVARQLogic(address(this), address(meta), 0);
         varqBeacon =
             Deploy.varqHookBeacon(address(meta), address(Deploy.varqLogic(address(meta), bytes32(varqLogicSalt))));
-        factory = Deploy.factory(meta, MAX_GAMMA, door, address(rateSource), address(ssammBeacon), address(varqBeacon));
+        factory = Deploy.factory(
+            meta, MAX_GAMMA, door, address(rateSource), address(ssammBeacon), address(varqBeacon), address(vpammBeacon)
+        );
         Deploy.bindGovernance(governance, meta);
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);

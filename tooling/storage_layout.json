@@ -1778,5 +1778,94 @@
    }
   ],
   "namespaces": {}
+ },
+ "vpAMMHook": {
+  "storage": [
+   {
+    "label": "reservesOf",
+    "slot": 0,
+    "offset": 0,
+    "type": {
+     "type": "mapping(PoolId => struct DataTypes.PoolReserves)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "PoolId",
+      "encoding": "inplace",
+      "bytes": 32
+     },
+     "value": {
+      "type": "struct DataTypes.PoolReserves",
+      "encoding": "inplace",
+      "bytes": 32,
+      "members": [
+       {
+        "label": "reserve0",
+        "slot": 0,
+        "offset": 0,
+        "type": {
+         "type": "uint128",
+         "encoding": "inplace",
+         "bytes": 16
+        }
+       },
+       {
+        "label": "reserve1",
+        "slot": 0,
+        "offset": 16,
+        "type": {
+         "type": "uint128",
+         "encoding": "inplace",
+         "bytes": 16
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "label": "lastPriceOf",
+    "slot": 1,
+    "offset": 0,
+    "type": {
+     "type": "mapping(PoolId => struct DataTypes.PoolReserves)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "PoolId",
+      "encoding": "inplace",
+      "bytes": 32
+     },
+     "value": {
+      "type": "struct DataTypes.PoolReserves",
+      "encoding": "inplace",
+      "bytes": 32,
+      "members": [
+       {
+        "label": "reserve0",
+        "slot": 0,
+        "offset": 0,
+        "type": {
+         "type": "uint128",
+         "encoding": "inplace",
+         "bytes": 16
+        }
+       },
+       {
+        "label": "reserve1",
+        "slot": 0,
+        "offset": 16,
+        "type": {
+         "type": "uint128",
+         "encoding": "inplace",
+         "bytes": 16
+        }
+       }
+      ]
+     }
+    }
+   }
+  ],
+  "namespaces": {}
  }
 }

@@ -35,6 +35,11 @@ contract MisbehavingCore is IUnlockCallback {
         return address(this);
     }
 
+    /// @notice The upgrader the hook's constructor asks its core for: none, since nothing here upgrades
+    function upgrader() external pure returns (address) {
+        return address(0);
+    }
+
     /// @notice Initializes a pool as the core's factory
     function initialize(PoolKey calldata key, uint160 sqrtPriceX96) external {
         poolManager.initialize(key, sqrtPriceX96);

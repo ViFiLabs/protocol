@@ -263,8 +263,9 @@ contract FactoryTest is ForkFixture {
         address codelessGate = makeAddr("codeless gate");
         address beacon = factory.ssammBeacon();
         address varqs = factory.varqBeacon();
+        address vpamms = address(_vpammBeaconFor(address(meta)));
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
-        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), codelessGate, beacon, varqs);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), codelessGate, beacon, varqs, vpamms);
     }
 
     /// @dev A beacon built for another core would deploy hooks that answer to that core.
@@ -274,8 +275,9 @@ contract FactoryTest is ForkFixture {
         address gate = factory.oracleGate();
         address varqs = factory.varqBeacon();
 
+        address vpamms = address(_vpammBeaconFor(address(meta)));
         vm.expectRevert(abi.encodeWithSelector(BEACON_METAVIFI_MISMATCH, foreign, stub, address(meta)));
-        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, foreign, varqs);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, foreign, varqs, vpamms);
     }
 
     /// @dev The flags tell one kind of hook from another: a beacon of this core and of the ssAMM's kind whose
@@ -290,8 +292,9 @@ contract FactoryTest is ForkFixture {
         address gate = factory.oracleGate();
         address varqs = factory.varqBeacon();
 
+        address vpamms = address(_vpammBeaconFor(address(meta)));
         vm.expectRevert(abi.encodeWithSelector(BEACON_FLAGS_MISMATCH, address(beacon), other, _ssammHookFlags()));
-        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, address(beacon), varqs);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, address(beacon), varqs, vpamms);
     }
 
     /// @dev A beacon of this core whose hooks would carry the ssAMM's bits, but hold another kind's logic.
@@ -307,12 +310,13 @@ contract FactoryTest is ForkFixture {
         address gate = factory.oracleGate();
         address varqs = factory.varqBeacon();
 
+        address vpamms = address(_vpammBeaconFor(address(meta)));
         vm.expectRevert(
             abi.encodeWithSelector(
                 BEACON_KIND_MISMATCH, address(beacon), DataTypes.UpgradeKind.VARQHook, DataTypes.UpgradeKind.ssAMMHook
             )
         );
-        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, address(beacon), varqs);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, address(beacon), varqs, vpamms);
     }
 
     /// @dev The same three checks stand in front of the VARQ beacon.
@@ -326,20 +330,22 @@ contract FactoryTest is ForkFixture {
         address gate = factory.oracleGate();
         address ssamms = factory.ssammBeacon();
 
+        address vpamms = address(_vpammBeaconFor(address(meta)));
         vm.expectRevert(abi.encodeWithSelector(BEACON_METAVIFI_MISMATCH, foreign, stub, address(meta)));
-        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, foreign);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, foreign, vpamms);
     }
 
     function test_constructor_refusesTheSsammBeaconAsTheVARQBeacon() public {
         address gate = factory.oracleGate();
         address ssamms = factory.ssammBeacon();
 
+        address vpamms = address(_vpammBeaconFor(address(meta)));
         vm.expectRevert(
             abi.encodeWithSelector(
                 BEACON_KIND_MISMATCH, ssamms, DataTypes.UpgradeKind.ssAMMHook, DataTypes.UpgradeKind.VARQHook
             )
         );
-        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, ssamms);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, ssamms, vpamms);
     }
 
     function test_constructor_refusesAVARQBeaconWithOtherFlags() public {
@@ -352,8 +358,36 @@ contract FactoryTest is ForkFixture {
         address gate = factory.oracleGate();
         address ssamms = factory.ssammBeacon();
 
+        address vpamms = address(_vpammBeaconFor(address(meta)));
         vm.expectRevert(abi.encodeWithSelector(BEACON_FLAGS_MISMATCH, address(beacon), other, Deploy.VARQ_HOOK_FLAGS));
-        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, address(beacon));
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, address(beacon), vpamms);
+    }
+
+    /// @dev The same checks stand in front of the vpAMM beacon.
+    function test_constructor_refusesAvpAMMBeaconOfAnotherCore() public {
+        address stub = address(_rentStub());
+        address logic = address(uint160(uint256(keccak256("foreign vpamm logic")) << 14) | Deploy.VPAMM_HOOK_FLAGS);
+        deployCodeTo("src/hooks/vpAMMHook.sol:vpAMMHook", abi.encode(stub), logic);
+        address foreign = address(Deploy.vpammHookBeacon(stub, logic));
+        address gate = factory.oracleGate();
+        address ssamms = factory.ssammBeacon();
+        address varqs = factory.varqBeacon();
+
+        vm.expectRevert(abi.encodeWithSelector(BEACON_METAVIFI_MISMATCH, foreign, stub, address(meta)));
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs, foreign);
+    }
+
+    function test_constructor_refusesTheVARQBeaconAsTheVpammBeacon() public {
+        address gate = factory.oracleGate();
+        address ssamms = factory.ssammBeacon();
+        address varqs = factory.varqBeacon();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                BEACON_KIND_MISMATCH, varqs, DataTypes.UpgradeKind.VARQHook, DataTypes.UpgradeKind.vpAMMHook
+            )
+        );
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs, varqs);
     }
 
     function test_createCurrency_requiresAFreshAdmissionOnTheGate() public {

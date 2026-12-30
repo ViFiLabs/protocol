@@ -15,7 +15,6 @@ import {MAX_ALPHA_BPS} from "src/interfaces/core/IRent.sol";
 import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
-import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IHookBeacon} from "src/interfaces/IHookBeacon.sol";
 import {IViFiFactory} from "src/interfaces/IViFiFactory.sol";
@@ -115,27 +114,25 @@ contract ViFiFactory is IViFiFactory {
 
     /// @dev The PoolManager is read off MetaVifi rather than passed in, so the factory cannot open a pool
     /// on a PoolManager the core does not use, where navL could not see it.
-    /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain. Both
-    /// are proxies of a beacon, ssammBeacon_ and varqBeacon_, each taken and checked once here. The vpAMM
-    /// hook serves every currency, so it is taken and checked once here. The beacons' logic and the vpAMM hook
-    /// are built against the core's address, so the core deploys first, they second and this factory third.
+    /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain, while
+    /// one vpAMM hook serves every currency. All are proxies of a beacon, one per kind of hook, each taken and
+    /// checked once here. The beacons' logic is built against the core's address, so the core deploys first, the
+    /// beacons and the vpAMM hook second and this factory third.
     constructor(
         MetaVifi meta_,
         uint256 maxGamma_,
         address vpammHook_,
         address _oracleGate,
         address ssammBeacon_,
-        address varqBeacon_
+        address varqBeacon_,
+        address vpammBeacon_
     ) {
         require(_oracleGate.code.length != 0, Errors.Factory__OracleGateRequired());
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert Errors.Factory__FeeCeilingOutOfRange(maxGamma_);
-        _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
-        address doorMetaVifi = vpAMMHook(vpammHook_).metaVifi();
-        if (doorMetaVifi != address(meta_)) {
-            revert Errors.Factory__vpAMMHookMetaVifiMismatch(vpammHook_, doorMetaVifi, address(meta_));
-        }
         _checkBeacon(ssammBeacon_, address(meta_), DataTypes.UpgradeKind.ssAMMHook, SSAMM_HOOK_FLAGS);
         _checkBeacon(varqBeacon_, address(meta_), DataTypes.UpgradeKind.VARQHook, VARQ_HOOK_FLAGS);
+        _checkBeacon(vpammBeacon_, address(meta_), DataTypes.UpgradeKind.vpAMMHook, VPAMM_HOOK_FLAGS);
+        require(IHookBeacon(vpammBeacon_).isProxy(vpammHook_), Errors.Factory__HookNotProxy(vpammHook_));
         meta = meta_;
         ssammBeacon = ssammBeacon_;
         varqBeacon = varqBeacon_;

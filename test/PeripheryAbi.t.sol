@@ -188,6 +188,15 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         _read(hook, 0x00bbf1e4, abi.encode(poolId), 2 * WORD); // reserves(bytes32)
         _read(hook, 0x9d97e062, abi.encode(poolId), 2 * WORD); // priceReserves(bytes32)
         assertEq(_addressAt(_read(hook, 0xd003d695, "", WORD), 0), address(meta), "metaVifi()");
+        // upgradeId(), which the beacon reads of a logic it is given
+        _read(hook, 0xa233aa9c, "", 3 * WORD);
+        // initialize(bytes), the call the beacon proxy's constructor made and nobody can make again
+        _refused(
+            hook,
+            0x439fab91,
+            abi.encode(bytes("")),
+            abi.encodeWithSelector(Initializable.InvalidInitialization.selector)
+        );
 
         bytes memory notCore =
             abi.encodeWithSelector(Errors.vpAMM__UnauthorizedvpAMMLiquidity.selector, address(stranger));

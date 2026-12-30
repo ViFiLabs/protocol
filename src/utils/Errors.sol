@@ -264,8 +264,7 @@ library Errors {
     /// and zero is what a missing config key parses to.
     error Factory__FeeCeilingOutOfRange(uint256 maxGamma);
     error Factory__AlphaShareOutOfRange(uint256 alphaBps);
-    /// @notice The vpAMM door was built for a different core, so it would refuse this core's
-    /// genesis depth and every vpAMM swap.
+    /// @notice DEPRECATED: the factory admits only a proxy of its vpAMM beacon - see Factory__HookNotProxy
     error Factory__vpAMMHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
     /// @notice DEPRECATED: the factory admits only a proxy of its VARQ beacon - see Factory__HookNotProxy
     error Factory__VARQHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
