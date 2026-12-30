@@ -667,6 +667,29 @@ contract ssAMMHookTest is ForkFixture {
         _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, a1, lp))));
     }
 
+    /// @dev Legs that v4 can pay one by one, so that only the reserve write can refuse the fourth.
+    function test_addLiquidity_refusesDepositsThatAddUpPastUint128() public {
+        ft.mint(lp, 4 * OVERSIZE_HALF_FT_LEG);
+        fundCNGN(lp, 4 * OVERSIZE_HALF_FT_LEG / 1e12);
+        for (uint256 i = 0; i < 3; i++) {
+            _deposit(lp, OVERSIZE_HALF_FT_LEG, OVERSIZE_HALF_FT_LEG / 1e12);
+        }
+        (uint256 r0, uint256 r1) = hook.reserves();
+        assertEq(ftIsCurrency0 ? r0 : r1, 3 * OVERSIZE_HALF_FT_LEG, "three fit");
+        (uint256 a0, uint256 a1) = _legs(OVERSIZE_HALF_FT_LEG, OVERSIZE_HALF_FT_LEG / 1e12);
+        PoolKey memory k = hook.poolKey();
+        (address t0, address t1) = (V4Currency.unwrap(k.currency0), V4Currency.unwrap(k.currency1));
+        vm.startPrank(lp);
+        IERC20(t0).transfer(address(rentStub), a0);
+        IERC20(t1).transfer(address(rentStub), a1);
+        vm.stopPrank();
+        rentStub.approve(t0, address(hook), a0);
+        rentStub.approve(t1, address(hook), a1);
+
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, a1, lp))));
+    }
+
     /// @dev The discriminator between "pro-rata on D" and "pro-rata on the sum of the legs".
     /// Both deposits carry the same total value in WAD; the skewed one moves D less, so it
     /// must mint strictly fewer shares. A ledger that added the legs would mint the same.

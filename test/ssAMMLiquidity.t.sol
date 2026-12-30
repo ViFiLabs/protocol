@@ -585,7 +585,7 @@ contract ssAMMLiquidityTest is ssAMMLiquidityFixture {
         _admit(p);
     }
 
-    function test_factoryRefusesAHookWithTauOfMaxUint() public {
+    function test_factoryRefusesAHookWithTauOfMaxUint64() public {
         ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, type(uint64).max));
         vm.expectRevert(abi.encodeWithSelector(LOCK_TOO_LONG, type(uint64).max));
         _admit(p);
