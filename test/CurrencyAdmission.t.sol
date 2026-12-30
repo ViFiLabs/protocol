@@ -21,6 +21,7 @@ import {ProposeCurrencyAdmission} from "script/propose/ProposeCurrencyAdmission.
 import {SignIssuerPermit} from "script/interactions/SignIssuerPermit.s.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
@@ -81,6 +82,17 @@ contract IssuerPermitFileWrapper is ScriptUtils {
 contract CuratorSimulationWrapper is ScriptUtils {
     function simulate(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls, uint32 delay) external {
         _simulateCuratorBatch(gov, curator, calls, delay);
+    }
+}
+
+/// @dev A HookBeacon from another source: the same behaviour and one more function.
+contract OtherBuildBeacon is HookBeacon {
+    constructor(address core, DataTypes.UpgradeKind kind, uint160 flags, address implementation)
+        HookBeacon(core, kind, flags, implementation)
+    {}
+
+    function otherBuild() external pure returns (bool) {
+        return true;
     }
 }
 
@@ -642,6 +654,38 @@ contract CurrencyAdmissionTest is Test {
 
         vm.expectRevert(bytes("ssamm hook params"));
         hooks.check(stale, h.varq, h.a, h.tau, staleSalt, h.varqSalt, g.metaVifi);
+    }
+
+    /// @dev Upgrades `beacon` to a mock logic of its own kind and permission bits, which is not this build's.
+    function _runOtherLogic(HookBeacon beacon, string memory mock) internal {
+        address other = address(uint160(uint256(keccak256("other logic")) << 14) | beacon.flags());
+        deployCodeTo(mock, abi.encode(address(g.metaVifi), beacon.kind()), other);
+        vm.prank(address(g.upgradeTimelock));
+        beacon.upgradeTo(other);
+    }
+
+    function test_checkAdmissionHooks_refusesSsammLogicOfAnotherBuild() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
+        _runOtherLogic(g.ssammBeacon, "test/utils/BeaconHookMocks.sol:MockSsammFlagsLogic");
+        HookCheckWrapper hooks = new HookCheckWrapper();
+
+        vm.expectRevert(bytes("ssamm logic code"));
+        hooks.check(h.ssamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
+    }
+
+    /// @dev The factory's beacon built from another source. Its code is put at the live beacon's address, which
+    /// keeps the beacon's storage.
+    function test_checkAdmissionHooks_refusesASsammBeaconOfAnotherBuild() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
+        HookBeacon beacon = g.ssammBeacon;
+        OtherBuildBeacon other = new OtherBuildBeacon(
+            address(g.metaVifi), DataTypes.UpgradeKind.ssAMMHook, beacon.flags(), beacon.implementation()
+        );
+        vm.etch(address(beacon), address(other).code);
+        HookCheckWrapper hooks = new HookCheckWrapper();
+
+        vm.expectRevert(bytes("ssamm beacon code"));
+        hooks.check(h.ssamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
     }
 
     /// @dev The Curator's proposal refuses a look-alike that reports the honest getters.
