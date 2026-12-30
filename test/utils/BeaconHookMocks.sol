@@ -8,6 +8,7 @@ import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
+import {IHookBeacon} from "src/interfaces/IHookBeacon.sol";
 import {IHookLogic} from "src/interfaces/IHookLogic.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {LogicId} from "src/utils/LogicId.sol";
@@ -25,7 +26,7 @@ contract MockHookLogic is BaseHook, LogicId, IHookLogic {
     constructor(address core, DataTypes.UpgradeKind kind) BaseHook(IBindings(core).poolManager()) LogicId(core, kind) {}
 
     /// @dev The config "refuse" stands for one the hook does not accept
-    function initialize(bytes calldata config_) external initializer {
+    function initialize(bytes calldata config_) external virtual initializer {
         require(keccak256(config_) != keccak256("refuse"), MockHook__Refused());
         config = config_;
         initializedBy = msg.sender;
@@ -47,6 +48,43 @@ contract MockHookLogic is BaseHook, LogicId, IHookLogic {
     function _beforeInitialize(address, PoolKey calldata, uint160) internal override returns (bytes4) {
         pools++;
         return this.beforeInitialize.selector;
+    }
+}
+
+/// @dev Adversarial logic: its initialize calls the address its config names, which anyone who asks the beacon
+/// for a proxy chooses
+contract MockProbingHookLogic is MockHookLogic {
+    constructor(address core, DataTypes.UpgradeKind kind) MockHookLogic(core, kind) {}
+
+    function initialize(bytes calldata config_) external override initializer {
+        ListingProbe(abi.decode(config_, (address))).probe();
+    }
+}
+
+/// @dev The callee of MockProbingHookLogic. Inside initialize the caller's caller is the beacon, so it records
+/// what that beacon says about the proxy being created, and asks it for the same proxy again
+contract ListingProbe {
+    IHookBeacon private immutable i_beacon;
+
+    bytes32 private s_salt;
+    address public seen;
+    bool public listedMidInitialize;
+    bool public servedMidInitialize;
+
+    constructor(IHookBeacon beacon) {
+        i_beacon = beacon;
+    }
+
+    function arm(bytes32 salt) external {
+        s_salt = salt;
+    }
+
+    function probe() external {
+        seen = msg.sender;
+        listedMidInitialize = i_beacon.isProxy(msg.sender);
+        try i_beacon.deploy(s_salt, abi.encode(address(this))) {
+            servedMidInitialize = true;
+        } catch {}
     }
 }
 

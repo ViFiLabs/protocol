@@ -13,7 +13,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
-import {MockHookLogic, MockHookLogicV2, SeededBeaconProxy} from "test/utils/BeaconHookMocks.sol";
+import {MockHookLogic, MockHookLogicV2, ListingProbe, SeededBeaconProxy} from "test/utils/BeaconHookMocks.sol";
 import {PlainLogic} from "test/utils/UpgradeMocks.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -176,6 +176,23 @@ contract HookBeaconTest is ForkFixture, IUnlockCallback {
 
         assertFalse(beacon.isProxy(predicted), "not listed");
         assertEq(predicted.code.length, 0, "no proxy");
+    }
+
+    /// @dev A proxy is listed only once it is created, so a call made from inside initialize finds it unlisted
+    /// and cannot be handed an address that has no code yet
+    function test_deploy_listsTheProxyOnlyOnceItIsCreated() public {
+        beacon.upgradeTo(_logicAt(V2_PREFIX, "MockProbingHookLogic", address(meta), KIND));
+        ListingProbe probe = new ListingProbe(beacon);
+        bytes memory config = abi.encode(address(probe));
+        (bytes32 salt, address predicted) = _mine(config);
+        probe.arm(salt);
+
+        address proxy = beacon.deploy(salt, config);
+
+        assertEq(probe.seen(), predicted, "setup: initialize ran the probe");
+        assertFalse(probe.listedMidInitialize(), "not listed yet");
+        assertFalse(probe.servedMidInitialize(), "and not handed out");
+        assertTrue(beacon.isProxy(proxy), "listed after");
     }
 
     function test_deploy_proxyCannotBeInitializedAgain() public {

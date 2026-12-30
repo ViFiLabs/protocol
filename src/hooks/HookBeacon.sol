@@ -34,12 +34,14 @@ contract HookBeacon is HookBeaconStorage {
         if (s_isProxy[proxy]) return proxy;
         _checkFlags(proxy);
 
-        s_isProxy[proxy] = true;
-        emit ProxyDeployed(proxy, salt);
-
         // The proxy's constructor runs initialize.
         //slither-disable-next-line unused-return , the address is the one computed above
         Create2.deploy(0, salt, initCode);
+
+        // Written after the create, against effects first, so a listed proxy always has its code and its
+        // initialized storage, also to a call that initialize makes.
+        s_isProxy[proxy] = true;
+        emit ProxyDeployed(proxy, salt);
     }
 
     /// @inheritdoc IHookBeacon
