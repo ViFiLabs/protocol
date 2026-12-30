@@ -21,7 +21,7 @@ import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The upgrade guard over a live core and the Base PoolManager. This test contract is the core's upgrader
 contract CoreUpgradeGuardTest is ForkFixture, IUnlockCallback {
-    DataTypes.UpgradeKind internal constant KIND = DataTypes.UpgradeKind.Keeper;
+    DataTypes.UpgradeKind internal constant KIND = DataTypes.UpgradeKind.OracleGate;
 
     MetaVifi internal meta;
     GuardedLogic internal proxy;
@@ -140,7 +140,7 @@ contract CoreUpgradeGuardTest is ForkFixture, IUnlockCallback {
     function test_checkLogicId_revertsForLogicOfAnotherKind() public {
         address next = address(new GuardedLogic(address(meta), KIND));
         vm.expectRevert(abi.encodeWithSelector(Errors.Upgrade__WrongKind.selector, KIND));
-        proxy.checkLogicId(next, DataTypes.UpgradeKind.Factory);
+        proxy.checkLogicId(next, DataTypes.UpgradeKind.OracleZk);
     }
 
     function test_checkLogicId_revertsForLogicOfAnotherCore() public {

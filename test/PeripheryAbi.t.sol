@@ -325,7 +325,7 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
 
     /// @dev The beacon reads this from every new logic, and the beacon cannot be upgraded
     function test_peripheryAbi_upgradeIdKeepsItsShape() public {
-        address logic = address(new PlainLogic(address(meta), DataTypes.UpgradeKind.Keeper));
+        address logic = address(new PlainLogic(address(meta), DataTypes.UpgradeKind.OracleGate));
         bytes memory data = _read(logic, 0xa233aa9c, "", 3 * WORD); // upgradeId()
         assertEq(data, abi.encode(uint256(4), address(meta), logic), "upgradeId()");
     }
@@ -336,11 +336,8 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         assertEq(uint256(DataTypes.UpgradeKind.ssAMMHook), 1, "ssAMMHook");
         assertEq(uint256(DataTypes.UpgradeKind.VARQHook), 2, "VARQHook");
         assertEq(uint256(DataTypes.UpgradeKind.vpAMMHook), 3, "vpAMMHook");
-        assertEq(uint256(DataTypes.UpgradeKind.Keeper), 4, "Keeper");
-        assertEq(uint256(DataTypes.UpgradeKind.Factory), 5, "Factory");
-        assertEq(uint256(DataTypes.UpgradeKind.OracleGate), 6, "OracleGate");
-        assertEq(uint256(DataTypes.UpgradeKind.OracleZk), 7, "OracleZk");
-        assertEq(uint256(DataTypes.UpgradeKind.Lens), 8, "Lens");
+        assertEq(uint256(DataTypes.UpgradeKind.OracleGate), 4, "OracleGate");
+        assertEq(uint256(DataTypes.UpgradeKind.OracleZk), 5, "OracleZk");
     }
 
     /// @dev A beacon proxy reads implementation and the factory reads the rest. The call a new proxy is created

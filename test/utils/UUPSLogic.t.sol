@@ -14,7 +14,7 @@ contract UUPSLogicTest is Test {
 
     function setUp() public {
         address core = address(new MovableCore(address(this), IPoolManager(makeAddr("poolManager"))));
-        logic = new GuardedLogic(core, DataTypes.UpgradeKind.Keeper);
+        logic = new GuardedLogic(core, DataTypes.UpgradeKind.OracleGate);
     }
 
     function test_constructor_closesTheInitializerOfTheLogic() public {

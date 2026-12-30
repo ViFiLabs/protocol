@@ -291,10 +291,7 @@ library DataTypes {
         ssAMMHook,
         VARQHook,
         vpAMMHook,
-        Keeper,
-        Factory,
         OracleGate,
-        OracleZk,
-        Lens
+        OracleZk
     }
 }
