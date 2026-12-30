@@ -2171,10 +2171,6 @@ library Deploy {
         uint256 varqSalt,
         MetaVifi _metaVifi
     ) internal {
-        require(ssamm.code.length != 0, "ssamm hook has no code");
-        require(varq.code.length != 0, "varq hook has no code");
-        require(uint160(ssamm) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS, "ssamm hook bits");
-        require(uint160(varq) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS, "varq hook bits");
         HookBeacon beacon = ssammBeaconOf(_metaVifi);
         checkSsammBeacon(beacon, address(_metaVifi));
         require(beacon.isProxy(ssamm), "ssamm hook proxy");

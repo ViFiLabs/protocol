@@ -137,8 +137,6 @@ Source: `script/interactions/SignIssuerPermit.s.sol`, `script/helpers/Deploy.sol
 |---|---|---|
 | `keeper`, `ssamm hook`, `varq hook` | The address has no code. | Pass the `VifiKeeper` and the two hooks `deploy-currency-hooks` printed. |
 | `deadline` | `PERMIT_DEADLINE` is not later than the block time. | Pass a later unix time. It must also outlast the Curator's delay. |
-| `ssamm hook has no code`, `varq hook has no code` | A hook address has no code. | Deploy the hooks first. |
-| `ssamm hook bits`, `varq hook bits` | The address does not carry the hook's permission bits. | Pass the address `deploy-currency-hooks` printed. |
 | `ssamm beacon code`, `ssamm logic code`, `varq beacon code`, `varq logic code` | A beacon of the factory, or the logic the beacon runs, is not this checkout's build for this core. | Check out the release tag that the live beacon and logic were built from. Do not sign for code you cannot rebuild. |
 | `ssamm hook proxy`, `varq hook proxy` | The address is not a proxy that the factory's beacon for that hook deployed. | Pass the address `deploy-currency-hooks` printed. |
 | `ssamm hook params` | The proxy does not hold the amplification and the commitment lock of the currency file. The beacon ran another logic when the proxy was deployed. | Run `deploy-currency-hooks` again. It passes over this proxy and prints a new salt. |
@@ -163,7 +161,7 @@ Source: `script/propose/ProposeCurrencyAdmission.s.sol`, `script/helpers/Deploy.
 | Message | Cause | Fix |
 |---|---|---|
 | `keeper`, `oracle zk`, `rwa` | The address has no code. | Check `KEEPER` and the currency file. |
-| `ssamm hook has no code`, `varq hook has no code`, `ssamm hook bits`, `varq hook bits`, `ssamm beacon code`, `ssamm logic code`, `ssamm hook proxy`, `ssamm hook address`, `ssamm hook params`, `varq beacon code`, `varq logic code`, `varq hook proxy`, `varq hook address` | The hook check of `sign-issuer-permit`, run again. | See the `sign-issuer-permit` rows. |
+| `ssamm beacon code`, `ssamm logic code`, `ssamm hook proxy`, `ssamm hook address`, `ssamm hook params`, `varq beacon code`, `varq logic code`, `varq hook proxy`, `varq hook address` | The hook check of `sign-issuer-permit`, run again. | See the `sign-issuer-permit` rows. |
 | `ssamm hook bound`, `varq hook bound`, `ssamm pool bound`, `varq pool bound` | The hook already serves a currency or a pool. | Deploy new hooks with a fresh salt. |
 | `currency already registered on the gate` | The gate already holds this currency's rate. | The currency is admitted, or an admission half ran. Check `OracleGate` before you go on. |
 | `float short of the vault leg: run fund-float` | `deployableFloat()` is below 90% of the provision. | Fund the float (`fund-float`) with more than the provision, because the entry fee and the buffer come out of the deposit. |
