@@ -72,7 +72,9 @@ interface IssAMMHook {
     /// reads theta go wrong. It never reverts and uses bounded gas, whatever the reserves hold. An empty or one-sided
     /// pool reads zero. It is never above the sum of the two reserves in WAD. Wherever the curve can solve D, and to
     /// within its rounding: two equal reserves of x WAD read 2x, k times both reserves reads k times D, and a swap
-    /// never lowers it
+    /// never lowers it. The core also reaches this from inside the hook's own swap, after the swap has stored its
+    /// reserves and before it settles its claims, so a curve reads its stored reserves, never balances or claims,
+    /// and puts no view reentrancy guard here
     /// @return The invariant, WAD
     function invariantD() external view returns (uint256);
 }

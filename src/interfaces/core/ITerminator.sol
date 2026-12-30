@@ -109,8 +109,9 @@ interface ITerminator {
     /// @notice Returns the theta of id: the ssAMM pool's invariant D now over its D at genesis
     /// @dev Moves with the pool's size: a Guarantor withdrawal, the sweep that empties the pool and a deposit.
     /// A swap, an expansion or a contraction does not move it beyond rounding. Reads as type(uint256).max
-    /// before the genesis D is recorded and as zero for an empty or one-sided pool; never reverts. It does not
-    /// measure how much rwaFiat the pool can pay out
+    /// before the genesis D is recorded and as zero for an empty or one-sided pool. The D comes from the pool's
+    /// hook, and the read reverts only if the hook's does, which the hook undertakes not to. It does not measure
+    /// how much rwaFiat the pool can pay out
     /// @param id The currency
     /// @return The theta, WAD
     function theta(bytes32 id) external view returns (uint256);

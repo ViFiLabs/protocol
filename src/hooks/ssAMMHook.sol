@@ -784,8 +784,8 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
 
     /// @notice Returns the decimal scales both legs were frozen at, in the key's currency order; zero
     /// until the pool is initialized
-    /// @dev The factory reads these to size the genesis seed, and the core to measure theta, so both use
-    /// the pool's own frozen factor rather than a live decimals() read
+    /// @dev The factory reads these to size the genesis seed, so it uses the pool's own frozen factor rather
+    /// than a live decimals() read
     function wadScales() external view returns (uint256 scale0, uint256 scale1) {
         return (wadScale0, wadScale1);
     }

@@ -109,11 +109,10 @@ library TerminationLib {
         emit ITerminator.Claimed(id, msg.sender, fiatAmount, 0, usdcOut);
     }
 
-    /// @dev The body of MetaVifi.theta, WAD: the ssAMM pool's invariant D now over its D at genesis. D is
-    /// solved over the hook's reserves at its own fixed scales, not a live decimals() read, and at the hook's
-    /// amplification; the circulating FT is no input. Never reverts: a currency with no genesis D yet reads as
-    /// type(uint256).max, above any floor, and an empty or one-sided pool reads as zero. A pool whose D settles
-    /// in neither reserve order reads the sum of its reserves, an upper bound of D, so no pool reads low
+    /// @dev The body of MetaVifi.theta, WAD: the ssAMM pool's invariant D now over its D at genesis. D is what
+    /// the pool's hook returns from invariantD; the circulating FT is no input. A currency with no genesis D yet
+    /// reads as type(uint256).max, above any floor, and an empty or one-sided pool reads as zero. The read
+    /// reverts only if invariantD does, which every hook logic undertakes not to
     function theta(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         mapping(bytes32 => uint256) storage genesisDOf,
