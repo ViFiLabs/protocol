@@ -26,7 +26,8 @@ interface IHookBeacon is IBeacon {
 
     /// @notice Sets the logic that every proxy of this beacon runs, from the next call on
     /// @dev Only the core's upgrader, and not inside a v4 lock. The logic must be built for this beacon's kind and
-    /// core, must be the logic contract itself and not a proxy of it, and its address bits must equal flags
+    /// core, must be the logic contract itself and not a proxy of it, and its address bits must equal flags. The
+    /// beacon cannot check that the logic has initialize: without it, deploy reverts until the next upgrade
     /// @param next The new logic
     function upgradeTo(address next) external;
 
