@@ -504,9 +504,9 @@ contract VARQHookTest is ForkFixture {
         VARQHook(logic).initialize("");
     }
 
-    /// @notice A VARQ hook has no parameters: anyone may ask the beacon for a proxy, but only with an empty
-    /// config.
-    function test_initialize_revertsOnAnyConfig() public {
+    /// @notice A VARQ hook has no parameters: initialize reads no config, so a proxy asked for with one is a hook
+    /// like any other, at its own address.
+    function test_initialize_readsNoConfig() public {
         HookBeacon beacon = HookBeacon(factory.varqBeacon());
         bytes[2] memory configs = [bytes(hex"00"), abi.encodeCall(IHookLogic.initialize, (""))];
         for (uint256 i = 0; i < configs.length; i++) {
@@ -517,8 +517,13 @@ contract VARQHookTest is ForkFixture {
                 uint160(vm.computeCreate2Address(bytes32(salt), initCodeHash, address(beacon))) & Hooks.ALL_HOOK_MASK
                     != Deploy.VARQ_HOOK_FLAGS
             ) salt++;
-            vm.expectRevert(abi.encodeWithSelector(Errors.VARQ__ConfigLength.selector, configs[i].length));
-            beacon.deploy(bytes32(salt), configs[i]);
+
+            VARQHook fresh = VARQHook(beacon.deploy(bytes32(salt), configs[i]));
+
+            assertEq(fresh.currencyId(), bytes32(0), "bound to no currency");
+            assertEq(address(fresh.metaVifi()), address(metaVifi), "it runs the beacon's logic");
+            vm.expectRevert(Initializable.InvalidInitialization.selector);
+            fresh.initialize("");
         }
     }
 

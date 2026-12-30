@@ -70,10 +70,8 @@ contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLog
     }
 
     /// @inheritdoc IHookLogic
-    /// @dev A VARQ hook has no parameters, so config must be empty
-    function initialize(bytes calldata config) external initializer {
-        if (config.length != 0) revert Errors.VARQ__ConfigLength(config.length);
-    }
+    /// @dev A VARQ hook has no parameters, so config is not read
+    function initialize(bytes calldata) external initializer {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    External functions                      */

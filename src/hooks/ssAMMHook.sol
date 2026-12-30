@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {SafeCast as OZSafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
 import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
@@ -88,9 +87,6 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
     /// most this much, and its leg is held for a claim, which forwards all the gas it has.
     uint256 internal constant PAYOUT_ATTEMPT_GAS = 500_000;
 
-    /// @dev The bytes of initialize's config: the amplification and the commitment lock
-    uint256 internal constant CONFIG_LENGTH = 64;
-
     /// @dev The core fixes the PoolManager, and the bound factory and upgrader are read from it. BaseHook refuses
     /// an address that does not encode getHookPermissions, so the logic is mined as each proxy is
     constructor(address _core)
@@ -102,11 +98,10 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
     /// @dev config is abi.encode(amplification, commitmentLock), the lock in seconds. The factory refuses an
     /// amplification or a lock outside its bounds when it admits the currency
     function initialize(bytes calldata config) external initializer {
-        if (config.length != CONFIG_LENGTH) revert Errors.ssAMM__ConfigLength(config.length);
-        (uint256 a, uint256 lock) = abi.decode(config, (uint256, uint256));
+        (uint64 a, uint64 lock) = abi.decode(config, (uint64, uint64));
         if (a == 0) revert Errors.ssAMM__ZeroAmplification();
-        s_amplification = OZSafeCast.toUint64(a);
-        s_commitmentLock = OZSafeCast.toUint64(lock);
+        s_amplification = a;
+        s_commitmentLock = lock;
     }
 
     /// @dev Admits only the factory bound to the hook's core, read at the call, so a stranger cannot bind

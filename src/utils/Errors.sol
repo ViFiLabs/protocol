@@ -307,8 +307,6 @@ library Errors {
     error VARQ__LiquidityNotAllowed();
     /// @notice The key has no USDC leg or charges a pool fee
     error VARQ__KeyNotVARQ();
-    /// @notice initialize was given a config, and the hook takes none
-    error VARQ__ConfigLength(uint256 length);
 
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
@@ -318,8 +316,6 @@ library Errors {
     error ssAMM__NothingEscrowed();
     error ssAMM__EscrowRefused();
     error ssAMM__ZeroAmplification();
-    /// @notice initialize was given a config that is not the hook's two parameters
-    error ssAMM__ConfigLength(uint256 length);
     /// @notice A pool naming this hook was initialized, or the hook was bound, by an address other than the core's
     /// bound factory
     error ssAMM__NotFactory();

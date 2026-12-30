@@ -245,8 +245,7 @@ contract ssAMMHookTest is ForkFixture {
     uint256 internal constant Q192 = 1 << 192;
 
     // As bytes rather than the symbols, so the tests pin the errors' signatures.
-    bytes4 internal constant CONFIG_LENGTH_ERROR = bytes4(keccak256("ssAMM__ConfigLength(uint256)"));
-    bytes4 internal constant DOWNCAST_OVERFLOW = bytes4(keccak256("SafeCastOverflowedUintDowncast(uint8,uint256)"));
+    bytes4 internal constant FAILED_CALL = bytes4(keccak256("FailedCall()"));
 
     // A tenth of the balanced pool, and the two legs of it are the same size in WAD. Big
     // enough that a wrong curve shows in the output: 1:1 would return 100 of the other leg,
@@ -346,32 +345,42 @@ contract ssAMMHookTest is ForkFixture {
 
         (, uint256 salt) = Deploy.minessAMMHook(beacon, tooLarge, SSAMM_TAU, 0);
         bytes memory config = abi.encode(tooLarge, SSAMM_TAU);
-        vm.expectRevert(abi.encodeWithSelector(DOWNCAST_OVERFLOW, uint8(64), tooLarge));
+        vm.expectRevert(abi.encodeWithSelector(FAILED_CALL));
         beacon.deploy(bytes32(salt), config);
 
         (, salt) = Deploy.minessAMMHook(beacon, SSAMM_A, tooLarge, 0);
         config = abi.encode(SSAMM_A, tooLarge);
-        vm.expectRevert(abi.encodeWithSelector(DOWNCAST_OVERFLOW, uint8(64), tooLarge));
+        vm.expectRevert(abi.encodeWithSelector(FAILED_CALL));
         beacon.deploy(bytes32(salt), config);
     }
 
-    /// @dev Only the two parameters are accepted: a config of any other length is refused, a call to another
-    /// function of the hook included, and nothing of it runs.
-    function test_initialize_revertsOnAConfigOfAnyOtherLength() public {
+    /// @dev A config too short for the two parameters reverts in the decoder, a call to another function of the hook
+    /// included, and no proxy is left behind.
+    function test_initialize_revertsOnAShortConfig() public {
         HookBeacon beacon = _ssammBeaconFor(address(rentStub));
-        bytes[4] memory configs = [
-            bytes(""),
-            abi.encodeCall(ssAMMHook.bindCurrency, (STUB_CURRENCY_ID)),
-            abi.encodePacked(SSAMM_A, SSAMM_TAU, uint8(0)),
-            abi.encode(SSAMM_A, SSAMM_TAU, uint256(0))
-        ];
+        bytes[3] memory configs =
+            [bytes(""), abi.encode(SSAMM_A), abi.encodeCall(ssAMMHook.bindCurrency, (STUB_CURRENCY_ID))];
         for (uint256 i = 0; i < configs.length; i++) {
-            // The mine asks the beacon for the hash of this config's proxy, so it takes the config as it is.
+            // The mine hashes this config's proxy, so it takes the config as it is.
             (address candidate, uint256 salt) = _mineConfig(beacon, configs[i]);
-            vm.expectRevert(abi.encodeWithSelector(CONFIG_LENGTH_ERROR, configs[i].length));
+            vm.expectRevert(abi.encodeWithSelector(FAILED_CALL));
             beacon.deploy(bytes32(salt), configs[i]);
             assertEq(candidate.code.length, 0, "no hook was left behind");
         }
+    }
+
+    /// @dev Bytes past the two parameters are not read: such a config gives another proxy with the same
+    /// parameters.
+    function test_initialize_readsOnlyTheTwoParameters() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        bytes memory config = abi.encode(SSAMM_A, SSAMM_TAU, uint256(1));
+        (, uint256 salt) = _mineConfig(beacon, config);
+
+        ssAMMHook longer = ssAMMHook(beacon.deploy(bytes32(salt), config));
+
+        assertEq(longer.amplification(), SSAMM_A, "amplification");
+        assertEq(longer.commitmentLock(), SSAMM_TAU, "lock");
+        assertEq(longer.currencyId(), bytes32(0), "bound to no currency");
     }
 
     /// @dev initialize runs once, inside the proxy's constructor. No call can run it again on the proxy, and the
