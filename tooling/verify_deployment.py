@@ -415,8 +415,8 @@ def storage_address(cast, root, core, label):
 
 
 def check_door(cast, root, factory, names, errors):
-    """The factory's vpAMM hook is a proxy that a HookBeacon of this build lists, and that beacon runs the
-    recorded logic."""
+    """The factory's vpAMM hook is a proxy that a HookBeacon of this build lists. That beacon obeys the core,
+    holds its PoolManager and runs the recorded logic."""
     door = address(cast.call(factory, "vpammHook()(address)")[0])
     beacon = "0x" + format(int(cast.storage(door, BEACON_SLOT), 16) % 2**160, "040x")
     reasons = []
@@ -424,6 +424,10 @@ def check_door(cast, root, factory, names, errors):
     if reasons:
         errors.extend(reasons)
         return
+    # The code comparison masks the immutables, and the core is who may upgrade the hook.
+    core = names["MetaVifi"]
+    held = {core, cast.call(core, "poolManager()(address)")[0]}
+    check_immutable_addresses(cast, root, "HookBeacon", beacon, held, errors)
     check_pointer(errors, "the vpAMM beacon's logic", cast.call(beacon, "implementation()(address)")[0],
                   names["vpAMMHook"])
     if cast.call(beacon, "isProxy(address)(bool)", door)[0] != "true":

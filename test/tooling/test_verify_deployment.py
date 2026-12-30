@@ -60,7 +60,8 @@ LIMITS = {"i_rrMax": 1_500_000_000_000_000_000, "i_pauseMax": 604_800, "i_defend
           "i_thetaMinCeiling": 500_000_000_000_000_000, "i_graceWindow": 604_800, "i_pendingLossWindow": 604_800}
 CONSTRUCTOR_ONLY = ("i_graceWindowFloor", "i_graceWindowCeiling")
 # Immutable slots per build. Every other build has one slot, which holds its own address.
-IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7}
+IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7,
+                   "HookBeacon": 4}
 CURRENCY = "0x" + "c1" * 32
 CONFIG = (
     f"[governance.{CHAIN}]\n"
@@ -127,6 +128,8 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
         "MetaVifi": [governance, usdc, pm, TIMELOCK, where, *LIMITS.values()],
         "OracleGate": [governance, NAMES["OracleZk"]],
         "OracleZk": [NAMES["OracleGate"]],
+        # The core, its PoolManager, then the kind and the permission bits, which are numbers.
+        "HookBeacon": [CORE, pm, 3, 0x2A88],
         "VifiKeeper": [pm, CORE, NAMES["ViFiFactory"], permit2, usdc, governance],
         # The asset twice (the ERC-4626 base and the vault's own), the core, the governance, the cached EIP-712
         # address, then a decimals count and a hash, which are not addresses.
@@ -256,6 +259,7 @@ class FakeCast:
             self.pointers[key] = value
         for name in ("MetaVifi", "VifiKeeper", "VifiUSDC"):
             self.codes[NAMES[name]] = onchain_code(name, NAMES[name], usdc=usdc, pm=pm, permit2=permit2)
+        self.codes.update({where: onchain_code("HookBeacon", where, pm=pm) for where in BEACONS})
 
     def chain_id(self):
         return self.chain
@@ -703,6 +707,12 @@ class DeploymentVerifierTest(unittest.TestCase):
     def test_a_vpamm_beacon_that_runs_another_logic_is_refused(self):
         self.cast.door_logic = addr(0xBAD)
         self.assertRefused(self.run_verify()[0], "the vpAMM beacon's logic")
+
+    def test_a_vpamm_beacon_that_obeys_another_core_is_refused(self):
+        code = bytearray.fromhex(self.cast.codes[VPAMM_BEACON][2:])
+        code[17:49] = int(addr(0xBAD), 16).to_bytes(32, "big")
+        self.cast.codes[VPAMM_BEACON] = "0x" + code.hex()
+        self.assertRefused(self.run_verify()[0], f"holds {addr(0xBAD)} as an immutable")
 
     def test_a_vpamm_beacon_that_is_not_this_build_is_refused(self):
         self.cast.codes[VPAMM_BEACON] = onchain_code("vpAMMHook", VPAMM_BEACON)
