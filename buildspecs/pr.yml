@@ -96,6 +96,8 @@ phases:
       - python3 tooling/check_contract_layout.py
       # The core runs behind a proxy: its storage layout only grows.
       - python3 tooling/check_storage_layout.py
+      # `forge script` refuses a script that reads its own address, and `forge test` does not.
+      - python3 tooling/check_script_self_address.py
       - python3 -m unittest discover -s test/tooling -p 'test_*.py'
       # Regression tripwire for the Denaria class (unchecked signed-to-unsigned
       # casts): forge's own lint rule, scoped to this one rule so it does not

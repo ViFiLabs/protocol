@@ -2151,12 +2151,13 @@ library Deploy {
     /// @notice Refuses an ssAMM beacon whose code, or whose logic's code, is not this checkout's build for
     /// `core`.
     /// @dev A beacon and a logic built from this checkout are deployed by the caller to compare against. A
-    /// script that does not broadcast them sends nothing.
+    /// script that does not broadcast them sends nothing. The logic goes through `Addresses.CREATE2_PROXY`
+    /// because a script may not read its own address, which mining for a direct `new` needs.
     function checkSsammBeacon(HookBeacon beacon, address core) internal {
         address logic = beacon.implementation();
         require(address(beacon).codehash == address(ssammHookBeacon(core, logic)).codehash, "ssamm beacon code");
-        (, uint256 salt) = minessAMMLogic(address(this), core, 0);
-        address own = address(ssammLogic(core, bytes32(salt)));
+        (, uint256 salt) = minessAMMLogic(Addresses.CREATE2_PROXY, core, 0);
+        address own = address(ssammLogicViaProxy(core, bytes32(salt)));
         // A logic's own address is the one value in its code that differs between two builds for one core.
         require(keccak256(_replaceAddress(own.code, own, logic)) == logic.codehash, "ssamm logic code");
     }
