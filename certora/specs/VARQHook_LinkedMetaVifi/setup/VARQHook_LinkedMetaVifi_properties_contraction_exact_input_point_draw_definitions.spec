@@ -71,7 +71,7 @@ function qmContractionAnswersAtThePointButTheTake(env e, mathint usdcOut, mathin
     uint256 seedD = readDSsAMMMathCVL(13290000000000000000000000, 13290000000000000000000000,
         require_uint256(ghostSsCvlAmplification256[ssHook]));
     require(ghostMvOneThetaMinOf256 == 100000000000000000
-        && _MetaVifi.genesisDOf(eG, ghostMvCurrencyIdOne) == seedD,
+        && _MetaVifi.genesisDOfView(eG, ghostMvCurrencyIdOne) == seedD,
         "SCOPE: the naira's theta floor of 0.1 over the seed's D");
 }
 

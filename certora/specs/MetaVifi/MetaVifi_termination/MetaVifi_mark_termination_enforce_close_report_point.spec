@@ -65,7 +65,7 @@ function mvPinEnforceClosePoint(env e) {
         && ghostSsCvlReserve1128[ssHook] == 1000000000000 && ghostSsCvlWadScale164[ssHook] == 1000000000000,
         "UNSAFE: the ssAMM drained to 1e24 WAD a side, the FT sorted first");
     require(ghostMvOneThetaMinOf256 == 100000000000000000
-        && _MetaVifi.genesisDOf(e, ghostMvCurrencyIdOne) == 26580000000000000000000000,
+        && _MetaVifi.genesisDOfView(e, ghostMvCurrencyIdOne) == 26580000000000000000000000,
         "UNSAFE: the naira's theta floor of 0.1 over a genesis D of the seed's two legs at par");
     require(ghostMvAycVenuesLength == 0, "SCOPE: no venue listed, as the Base deployment's approved list is empty");
     require(!ghostMvAycListed[ghostMvVenueOne] && !ghostMvAycListed[ghostMvVenueTwo]

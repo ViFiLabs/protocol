@@ -5,6 +5,7 @@ import "../../shared/tokens/erc20.spec";
 import "../setup/waterfall/MetaVifi_waterfall_slice_venues.spec";
 import "../setup/depth/MetaVifi_raise_slice_pulls_definitions.spec";
 import "../setup/venues/MetaVifi_ayc_fund_dispatch.spec";
+import "../setup/depth/MetaVifi_raise_slice_upgrade_surface.spec";
 
 methods {
     // The core's own registry getter, which refuses a slot past the end, unlike the harness's currencyAt

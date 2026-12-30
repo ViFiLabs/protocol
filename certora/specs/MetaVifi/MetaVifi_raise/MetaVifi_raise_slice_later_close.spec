@@ -4,6 +4,7 @@ import "../../shared/math.spec";
 import "../../shared/tokens/erc20.spec";
 import "../setup/waterfall/MetaVifi_waterfall_slice_venues.spec";
 import "../setup/depth/MetaVifi_raise_slice_close_writes_check_definitions.spec";
+import "../setup/depth/MetaVifi_raise_slice_close_upgrade_surface.spec";
 
 // --- high_level ---
 

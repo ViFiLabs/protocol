@@ -48,7 +48,7 @@ function mvUnplacedLossVaultBooks(env e) {
     require(ghostMvTU256 == 1500000000, "SCOPE: 1,000 USDC of entry fees and 500 of the exit fee are booked");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == MV_UNPLACED_IDLE(),
         "SCOPE: the core's idle USDC at 110,000");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise yet");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise yet");
     require(ghostMvAdapter == 0, "SCOPE: no deprecated adapter");
 }
 

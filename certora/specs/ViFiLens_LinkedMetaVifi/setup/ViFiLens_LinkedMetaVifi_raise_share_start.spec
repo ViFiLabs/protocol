@@ -8,7 +8,7 @@ methods {
     function _MetaVifi.poolManager() external returns (address) envfree;
     function _MetaVifi.adapters(uint256) external returns (address) envfree;
     function _MetaVifi.aycMarked(address) external returns (uint256) envfree;
-    function _MetaVifi.pendingLossSince() external returns (uint256) envfree;
+    function _MetaVifi.pendingLossSinceView() external returns (uint256) envfree;
 }
 
 // The need of the start's loss: 65,000 USDC less the free float of 10,504.699248 and the headroom of 50,000.
@@ -44,7 +44,7 @@ function pinLensStartVault(env e) {
         "SCOPE: the float, the manager's fees and the reserve after the redemption's exit fee");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 60000 * 10^6,
         "SCOPE: 560,000 USDC came in and 500,000 went to the venue");
-    require(_MetaVifi.pendingLossSince() == 0, "SCOPE: no loss is pending before the call");
+    require(_MetaVifi.pendingLossSinceView() == 0, "SCOPE: no loss is pending before the call");
 }
 
 // The venue: 500,000 USDC deposited, 435,000 left, its price read in this block

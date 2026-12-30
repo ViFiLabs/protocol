@@ -97,7 +97,7 @@ function msSeedExampleEmptyPool(env e, address issuer) {
     require(ghostERC6909Balances128[pm][_ssAMMHook][require_uint256(to_mathint(ft))] == 0
         && ghostERC6909Balances128[pm][_ssAMMHook][require_uint256(to_mathint(rwaFiat))] == 0,
         "SCOPE: the hook has no claims in the PoolManager yet");
-    require(_MetaVifi.genesisDOf(e, ghostMvCurrencyIdOne) == 0, "SCOPE: no depth recorded before the seed");
+    require(_MetaVifi.genesisDOfView(e, ghostMvCurrencyIdOne) == 0, "SCOPE: no depth recorded before the seed");
     require(to_mathint(readDSsAMMMathCVL(require_uint256(MS_SEED_FT()),
         require_uint256(MS_SEED_RWA_FIAT() * 1000000000000), 1000)) == MS_SEED_DEPTH(),
         "SAFE: the seed's depth, by the pool's own formula the sum of its two equal legs");
@@ -147,7 +147,7 @@ function msPayoutExampleStablePool(env e, address issuer) {
     require(ghostERC6909Balances128[pm][_ssAMMHook][require_uint256(to_mathint(ft))] == MS_STABLE_POOL_FIAT()
         && ghostERC6909Balances128[pm][_ssAMMHook][require_uint256(to_mathint(rwaFiat))] == 17954500000000,
         "SCOPE: the hook's claims in the PoolManager are the stable pool's two reserves");
-    require(_MetaVifi.genesisDOf(e, ghostMvCurrencyIdOne) == require_uint256(MS_SEED_DEPTH()),
+    require(_MetaVifi.genesisDOfView(e, ghostMvCurrencyIdOne) == require_uint256(MS_SEED_DEPTH()),
         "SCOPE: the depth recorded at the seed is the seed's own");
     require(to_mathint(readDSsAMMMathCVL(4977562068546849653599762, 8977250000000000000000000, 1000))
         == MS_SEED_DEPTH() - MS_ASKED_SHARES(),

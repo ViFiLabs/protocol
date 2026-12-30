@@ -97,7 +97,7 @@ function mvClosingPointCore(env e) {
     require(ghostWfVenueValue[venue] == 72190687385 && _MetaVifiRaise.aycMarked(e, venue) == 73190687387,
         "SCOPE: the venue's value under its watermark by the unplaced loss");
     // (config: config.toml -, governance.windows.pending_loss_window, -)
-    require(_MetaVifiRaise.pendingLossSince(e) == 1794614400 && _MetaVifiRaise.pendingLossWindow(e) == 604800
+    require(_MetaVifiRaise.pendingLossSinceView(e) == 1794614400 && _MetaVifiRaise.pendingLossWindow(e) == 604800
         && e.block.timestamp == 1795219201,
         "SCOPE: the loss pending for the seven-day window and one second");
 }

@@ -16,7 +16,7 @@ function mvDeadVenueBooks(env e) {
         "SCOPE: the float of 309,000 USDC less the loss of 100,000, the entry fees of 1,000, nothing reserved");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 310000000000,
         "SCOPE: the core's idle USDC, the 410,000 it was paid less the 100,000 it deployed");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise, since the float took it all");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise, since the float took it all");
     mvRealGenesisBooks();
 }
 

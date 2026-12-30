@@ -43,7 +43,7 @@ function mvSecondRegistrationLimits(env e) {
 
 // No venue, no loss, no pause, and the factory's own call.
 function mvSecondRegistrationCore(env e) {
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise");
     require(ghostMvAycVenuesLength == 0 && !ghostMvAycExemptionSpent && ghostMvAdapter == 0,
         "SCOPE: no venue ever listed, as the Base deployment's approved list is empty");
     require(!ghostMvAycListed[ghostMvVenueOne] && !ghostMvAycListed[ghostMvVenueTwo]
@@ -135,7 +135,7 @@ function mvSecondRegistrationNgnStablePool(env e) {
         "SCOPE: no exit from the stable pool waiting and nothing held back from one");
     require(ERC20_ACCOUNT_BOUNDS(rwaFiat, ssHook) && ghostERC20Balances128[rwaFiat][ssHook] == 13954500000000,
         "SCOPE: the hook holds the Issuer's half of the seed too");
-    require(_MetaVifi.genesisDOf(e, ngn) == 27909000000000000000000000,
+    require(_MetaVifi.genesisDOfView(e, ngn) == 27909000000000000000000000,
         "SCOPE: the depth recorded at the seed is the seed's own");
 }
 

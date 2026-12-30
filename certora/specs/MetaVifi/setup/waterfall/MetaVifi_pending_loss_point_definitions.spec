@@ -41,7 +41,7 @@ function mvPendingLossVaultBooks(env e) {
         "SCOPE: the core's idle USDC, which neither the mark nor the raise moves");
     require(ghostMvAdapter == 0, "SCOPE: no deprecated adapter");
     // (config: config.toml -, governance.windows.pending_loss_window, -)
-    require(_MetaVifi.pendingLossSince(e) == 1794960000 && _MetaVifi.pendingLossWindow(e) == 604800
+    require(_MetaVifi.pendingLossSinceView(e) == 1794960000 && _MetaVifi.pendingLossWindow(e) == 604800
         && e.block.timestamp == 1795046400,
         "SCOPE: the record opened by the mark one day before, inside the window of seven days");
 }

@@ -13,6 +13,7 @@ import "../../shared/libraries/GenesisMath.spec";
 import "../../shared/libraries/ssAMMMath.spec";
 import "core/MetaVifi_storage.spec";
 import "venues/MetaVifi_ayc_fund_dispatch.spec";
+import "core/MetaVifi_upgrade_surface.spec";
 
 using MetaVifiHarness as _MetaVifi;
 

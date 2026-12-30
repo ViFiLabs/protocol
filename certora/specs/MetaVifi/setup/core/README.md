@@ -45,7 +45,8 @@ Files:
 - `MetaVifi_solo.spec`: the neighbours of the baseline: its one currency's neighbours as models, from the scalar
   mirrors.
 - `MetaVifi_storage.spec`: mirrors of the core's storage, slot by slot.
+- `MetaVifi_upgrade_surface.spec`: the proxied core's upgrade entries, removed from the scenes of `MetaVifiHarness`.
 - `MetaVifi_valid_state_custody_gap_definitions.spec`: the custody gap spec's definitions.
-- `MetaVifi_vault_views_nondet.spec`: the vault's two views the core reads in _checkDepthWindow, answered free.
+- `MetaVifi_vault_views_nondet.spec`: the vault's two views the core reads in `AirlockLib.checkDepthWindow`, answered free.
 - `MetaVifi_whole_reserved_float_example_definitions.spec`: the start of the example where one claim draws the whole
   float.

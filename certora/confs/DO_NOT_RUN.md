@@ -7,8 +7,6 @@ this list when it builds and a reachability rule passes on the prover. All paths
 - The list comes from a text search and a review, so it can be incomplete.
 - One rule stays valid: run `MetaVifi/MetaVifi_high_level/high_level_round_trip_equal_rates_light.conf` with `--rule hlMvBuyingFiatAndSellingItBackAtEqualRatesGainsNothing` only.
 - Some configurations outside this list start from books that keep v4's rounding. Their labels say so.
-- This list covers the vpAMM model only. The specs do not yet match the proxied core, so other configurations
-  can fail to build on `main`.
 
 ## Row A (22)
 

@@ -136,7 +136,7 @@ function mvLeftoverClocks(env e) {
     dbHookFlags(ghostMvOneCurrencySsammKeyHooks, DB_SSAMM_HOOK_FLAGS());
     dbHookFlags(ghostMvOneCurrencyVarqKeyHooks, DB_VARQ_HOOK_FLAGS());
     dbOneCurrencyClockState(e);
-    require(_MetaVifi.depthNextAt(e) == e.block.timestamp,
+    require(_MetaVifi.depthNextAtView(e) == e.block.timestamp,
         "SCOPE: the seven days between two depth calls have just passed");
     require(ghostMvPausedUntil256 == 0 && ghostMvPausedUntilOfZero256 == 0 && ghostMvOnePausedUntilOf256 == 0,
         "SCOPE: no pause ever set");
