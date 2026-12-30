@@ -63,6 +63,8 @@ Files:
 - `MetaVifiRaiseHarness.sol`: the raise and one forced termination as entries of their own.
 - `MetaVifiRecordStandIn.sol`: the core as the factory's seed view reads it: a store of currency records.
 - `MetaVifiRegistrationStandIn.sol`: the core as the factory's creation calls it, recording nothing.
+- `MetaVifiUpgradeableHarness.sol`: the base of every core harness: the ramp `initialize` writes, and views for the
+  getters the core dropped.
 - `MintLibLegsHarness.sol`: the two legs of a mint over free storage.
 - `OracleZkPrefixReader.sol`: reads one word of a stored URL prefix.
 - `OracleZkPrefixWordReader.sol`: reads a stored URL prefix's length and one word of it in one call.

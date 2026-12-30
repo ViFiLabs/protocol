@@ -61,7 +61,7 @@ function msSecondReserves(env e) {
         "SCOPE: the PoolManager holds the stable pool's rwaFiat");
     require(ghostERC20Balances128[ft][ghostMsSecondGuarantor] == MS_BOUGHT_FIAT() - MS_SECOND_FT(),
         "SCOPE: the second Guarantor holds the fiat tokens it did not deposit, all there are outside the pools");
-    require(_MetaVifi.genesisDOf(e, ghostMvCurrencyIdOne) == require_uint256(MS_SEED_DEPTH()),
+    require(_MetaVifi.genesisDOfView(e, ghostMvCurrencyIdOne) == require_uint256(MS_SEED_DEPTH()),
         "SCOPE: the depth recorded at the seed is the seed's own");
 }
 

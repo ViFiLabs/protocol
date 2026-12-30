@@ -630,7 +630,7 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
 }
 
 // MV-VS-61: the exposure ramp's initial cap is positive.
-// UNSAFE: registration of a currency is not checked; we lose a break inside it
+// UNSAFE: registration of a currency is not checked; we lose a break inside it. MV-VS-61 to 67 also leave initialize out.
 invariant rampInitialCapPositive(env e)
     ghostMvAycRampInitialBps256 > 0
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {

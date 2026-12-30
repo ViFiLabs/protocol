@@ -157,7 +157,7 @@ function msExampleStablePool(env e, address issuer) {
     require(readDSsAMMMathCVL(9955124137093699307199523, 17954500000000000000000000, 1000)
         == 27909000000000000000000000,
         "SAFE: the pool's depth after the purchase, by its own formula the seed's to the last digit");
-    require(_MetaVifi.genesisDOf(e, ghostMvCurrencyIdOne) == 27909000000000000000000000,
+    require(_MetaVifi.genesisDOfView(e, ghostMvCurrencyIdOne) == 27909000000000000000000000,
         "SCOPE: the depth recorded at the seed is the seed's own");
 }
 

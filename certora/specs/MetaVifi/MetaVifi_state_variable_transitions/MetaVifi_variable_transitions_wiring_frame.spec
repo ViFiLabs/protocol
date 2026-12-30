@@ -27,8 +27,8 @@ filtered {
 }
 
 // MV-VT-54: no external function changes the governance address the core was built with.
-// NOTE: No setup: from any state; the swaps run in their own confs, every other function in one.
-// UNSAFE: the mark, the write-down, the raise and termination are not checked
+// NOTE: No setup: from any state; the swaps run in their own confs, every other function in one. It cannot fail in this scene: governance() returns an immutable.
+// UNSAFE: the mark, write-down, raise, termination and upgrade are not checked; an upgrade can change the address
 rule vtMvNoCallMovesTheGovernance(env e, method f, calldataarg args) {
     address governanceBefore = governance();
 

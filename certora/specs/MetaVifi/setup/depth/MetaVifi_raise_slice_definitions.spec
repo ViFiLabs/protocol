@@ -1,6 +1,7 @@
 // The contract alias, methods entries, cuts and helpers of the MetaVifi raise slice spec, which imports this file.
 
 import "../venues/MetaVifi_ayc_fund_dispatch.spec";
+import "MetaVifi_raise_slice_upgrade_surface.spec";
 
 // Own scene over the core's forced realization: MetaVifi._raise and _forceTermination run as written on a free
 // registry, with WaterfallLib, AycLib and the venue model real; the pull, the capacity and a termination run are cut.

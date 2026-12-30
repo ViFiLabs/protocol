@@ -58,7 +58,7 @@ rule hlMvAFirstLossAndItsClaimLeaveTheBooksTheSecondStartsFrom(env e, env eClaim
         && MV_BETWEEN_LOSSES_SECOND(cb.terminated, cb.sU, cb.hU, cb.qU, cb.bU, cb.sLossU, cb.bLossU,
             ghostERC20TotalSupply256[cb.rt])
         && MV_BETWEEN_LOSSES_CORE(_MetaVifiRaise.aU(e), _MetaVifiRaise.aResU(e), _MetaVifiRaise.tU(e),
-            ghostERC20Balances128[_MetaVifiRaise.usdc()][_MetaVifiRaise], _MetaVifiRaise.pendingLossSince(e),
+            ghostERC20Balances128[_MetaVifiRaise.usdc()][_MetaVifiRaise], _MetaVifiRaise.pendingLossSinceView(e),
             ghostWfVenueValue[venue], _MetaVifiRaise.aycMarked(e, venue)),
         "the path ends in the state where the next loss is measured");
 }

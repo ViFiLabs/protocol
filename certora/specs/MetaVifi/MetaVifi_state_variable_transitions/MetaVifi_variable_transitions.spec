@@ -224,7 +224,7 @@ filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
 // MV-VT-12: apart from swaps, no call moves the exposure ramp fixed at construction.
 // NOTE: The three setters always refuse from this start, so no example shows one returning. Their own rules prove
 // it: rvMvASecondVaultBindingReverts for the vault, and its twins for the factory and the keeper.
-// UNSAFE: registration, the mark, the write-down, the raise and termination are not checked; we lose a break in them
+// UNSAFE: initialize, the ramp's only writer, is not in the scene. Registration, mark, write-down, raise, termination and upgrade are not checked; an upgrade can move the ramp
 rule vtMvRampNeverMoves(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_MV(f) && !REGISTRATION_DOOR_MV(f) } {
     SETUP_MV(e, e);

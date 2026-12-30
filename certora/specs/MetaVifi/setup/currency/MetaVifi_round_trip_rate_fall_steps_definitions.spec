@@ -91,7 +91,7 @@ function setupMvSaleAfterARateFall(env e, bytes32 id, bytes data) {
     uint256 seedD = readDSsAMMMathCVL(13954500000000000000000000, 13954500000000000000000000,
         require_uint256(ghostSsCvlAmplification256[ghostMvOneCurrencySsammKeyHooks]));
     // (config: config/ngn.config.toml currency.theta_min)
-    require(ghostMvOneThetaMinOf256 == 100000000000000000 && _MetaVifi.genesisDOf(eG, ghostMvCurrencyIdOne) == seedD,
+    require(ghostMvOneThetaMinOf256 == 100000000000000000 && _MetaVifi.genesisDOfView(eG, ghostMvCurrencyIdOne) == seedD,
         "SCOPE: the theta floor of 0.1 over the seed's D, as the deployment's config sets");
     require(mvTripFallParametersHold(e, id) && mvTripFallBooksAfterThePurchase()
         && mvTripFallTokensAfterThePurchase(e.msg.sender) && mvTripFallPoolsAfterThePurchase(),

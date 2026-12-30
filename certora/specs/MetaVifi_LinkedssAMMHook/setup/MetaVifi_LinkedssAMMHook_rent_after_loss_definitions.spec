@@ -112,7 +112,7 @@ function msRentStablePool(env e) {
         && ghostERC6909Balances128[pm][_ssAMMHook][require_uint256(to_mathint(rwaFiat))]
             == MS_SECOND_RESERVE_RWA_FIAT(),
         "SCOPE: the hook's claims in the PoolManager are the stable pool's two reserves");
-    require(_MetaVifi.genesisDOf(e, ghostMvCurrencyIdOne) == require_uint256(MS_SEED_DEPTH()),
+    require(_MetaVifi.genesisDOfView(e, ghostMvCurrencyIdOne) == require_uint256(MS_SEED_DEPTH()),
         "SCOPE: the depth recorded at the seed is the seed's own");
 }
 
@@ -157,7 +157,7 @@ function msRentNothingElseHappened(env e) {
         "SCOPE: the two pinned venues' rows empty: a delisting deletes the row and its watermark");
     msExampleNoVenueOnTheList();
     require(ghostMvAycExemptionSpent, "SCOPE: the lost venue's listing spent the first listing's exemption");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise");
 }
 
 // The two people: the Issuer, and the second Guarantor, which made both purchases and claims for itself.

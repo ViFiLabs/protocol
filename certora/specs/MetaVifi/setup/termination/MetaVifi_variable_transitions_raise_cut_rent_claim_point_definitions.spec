@@ -132,7 +132,7 @@ function mvRentNothingElseHappened(env e) {
         "SCOPE: the two pinned venues' rows empty: a delisting deletes the row and its watermark");
     require(ghostMvAycCapRaisedAt256[ghostMvVenueOne] == 1794528000 && ghostMvAycCapRaisedAt256[ghostMvVenueTwo] == 0,
         "SCOPE: the lost venue listed a day before the co-sign, a time its delisting keeps; the other never listed");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise");
 }
 
 // Every contract and person at an address of its own. Anyone may claim for a holder; here the second Guarantor does.

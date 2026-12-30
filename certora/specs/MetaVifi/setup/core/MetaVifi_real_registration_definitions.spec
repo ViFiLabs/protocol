@@ -53,7 +53,7 @@ function mvRealRecordedDepth(env e) {
     require(readDSsAMMMathCVL(13954500000000000000000000, 13954500000000000000000000, 1000)
         == 27909000000000000000000000,
         "SAFE: the depth of two equal legs is their sum at any amplification, by the pool's own formula");
-    require(_MetaVifi.genesisDOf(e, ghostMvCurrencyIdOne) == 27909000000000000000000000,
+    require(_MetaVifi.genesisDOfView(e, ghostMvCurrencyIdOne) == 27909000000000000000000000,
         "SCOPE: the depth recorded at the seed is the seed's own");
 }
 

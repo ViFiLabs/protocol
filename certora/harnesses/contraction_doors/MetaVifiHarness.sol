@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import { MetaVifi } from "src/MetaVifi.sol";
+import { MetaVifiUpgradeableHarness } from "../MetaVifiUpgradeableHarness.sol";
 import { CoreLib } from "src/lib/CoreLib.sol";
 import { DataTypes } from "src/utils/DataTypes.sol";
 import { TransientSlot } from "@openzeppelin/contracts/utils/TransientSlot.sol";
@@ -11,7 +11,7 @@ import { VARQLibContractionCopy } from "../VARQLibContractionCopy.sol";
 
 // Views of internal derivations and internal state no external getter returns; each forwards to the
 // real internal body over real storage, so the harness adds no arithmetic and no storage of its own.
-contract MetaVifiHarness is MetaVifi {
+contract MetaVifiHarness is MetaVifiUpgradeableHarness {
     using TransientSlot for bytes32;
     using TransientSlot for TransientSlot.Uint256Slot;
     using SafeERC20 for IERC20;
@@ -25,10 +25,12 @@ contract MetaVifiHarness is MetaVifi {
         uint256 defendWindow_,
         uint256 defendCapBps_,
         TerminationParams memory termination_,
+        address upgrader_,
         DataTypes.RampParams memory ramp_
     )
-        MetaVifi(
-            usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, termination_, ramp_
+        MetaVifiUpgradeableHarness(
+            usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, termination_, upgrader_,
+            ramp_
         )
     { }
 

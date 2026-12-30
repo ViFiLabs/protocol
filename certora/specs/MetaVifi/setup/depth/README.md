@@ -17,6 +17,8 @@ Files:
   through its views.
 - `MetaVifi_raise_slice_between_losses_definitions.spec`: the one state between the two losses: the first raise closed
   one currency and its holder claimed.
+- `MetaVifi_raise_slice_close_upgrade_surface.spec`: the proxied core's upgrade entries, removed from the raise scene
+  whose termination writes.
 - `MetaVifi_raise_slice_close_writes_check_definitions.spec`: the raise scene whose termination writes, with each run
   noting the closing check it met.
 - `MetaVifi_raise_slice_close_writes_definitions.spec`: the alias, methods entries, cuts and helpers of the raise scene
@@ -32,5 +34,6 @@ Files:
 - `MetaVifi_raise_slice_real_registration_definitions.spec`: the parts of a real registration a raise never reads,
   pinned for the closing-order start.
 - `MetaVifi_raise_slice_registration_order_definitions.spec`: the starting state of the raise's closing-order rules.
+- `MetaVifi_raise_slice_upgrade_surface.spec`: the proxied core's upgrade entries, removed from the raise scene.
 - `MetaVifi_raise_slice_write_off_record.spec`: the raise scene with a record of whether a call wrote off any rent or
   claims.

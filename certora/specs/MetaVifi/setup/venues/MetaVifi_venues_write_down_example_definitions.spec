@@ -21,7 +21,7 @@ function mvWriteDownExampleBooks(env e) {
         "SCOPE: the float those steps leave, the deposits' entry fees of 1,000 USDC, and nothing reserved");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 210000000000,
         "SCOPE: the core's idle USDC, the 410,000 it was paid less the 200,000 it deployed");
-    require(_MetaVifi.pendingLossSince(e) == 0, "SCOPE: no loss waits for a raise");
+    require(_MetaVifi.pendingLossSinceView(e) == 0, "SCOPE: no loss waits for a raise");
     mvRealGenesisBooks();
 }
 

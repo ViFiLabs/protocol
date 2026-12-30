@@ -105,7 +105,7 @@ function mvTripPools() {
     uint256 seedD = readDSsAMMMathCVL(13954500000000000000000000, 13954500000000000000000000,
         require_uint256(ghostSsCvlAmplification256[ssHook]));
     // (config: config/ngn.config.toml currency.theta_min)
-    require(ghostMvOneThetaMinOf256 == 100000000000000000 && _MetaVifi.genesisDOf(eG, ghostMvCurrencyIdOne) == seedD,
+    require(ghostMvOneThetaMinOf256 == 100000000000000000 && _MetaVifi.genesisDOfView(eG, ghostMvCurrencyIdOne) == seedD,
         "SCOPE: the theta floor of 0.1 over the seed's D, as the deployment's config sets");
     vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 49999999999999999978180, 3322499999999999999999996);
 }

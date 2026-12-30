@@ -18,10 +18,12 @@ contract MetaVifiHarness is MetaVifiHarnessBase {
         uint256 defendWindow_,
         uint256 defendCapBps_,
         TerminationParams memory termination_,
+        address upgrader_,
         DataTypes.RampParams memory ramp_
     )
         MetaVifiHarnessBase(
-            usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, termination_, ramp_
+            usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, termination_, upgrader_,
+            ramp_
         )
     { }
 

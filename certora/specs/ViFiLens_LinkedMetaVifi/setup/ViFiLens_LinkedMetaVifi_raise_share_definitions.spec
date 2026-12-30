@@ -5,6 +5,7 @@ import "../../shared/math.spec";
 import "../../shared/tokens/erc20.spec";
 import "../../shared/libraries/ExitMath.spec";
 import "../../MetaVifi/setup/waterfall/MetaVifi_waterfall_slice_read_word.spec";
+import "../../MetaVifi/setup/depth/MetaVifi_raise_slice_upgrade_surface.spec";
 
 // The lens, the raise, the loss both read and both capacity computations run as written on a free registry; the pool
 // position's two legs, the exit root and the capacity formula answer both sides alike when asked alike.

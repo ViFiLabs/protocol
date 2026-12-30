@@ -38,7 +38,7 @@ function umPinTheHubStartSettings(env e) {
     require(ghostMvPausedUntil256 == 0 && ghostMvPausedUntilOfZero256 == 0, "SCOPE: no pause ever set");
     require(ghostMvAycVenuesLength == 0 && !ghostMvAycExemptionSpent && _MetaVifi.ayc.roundingLiability == 0
         && _MetaVifi.ayc.roundingReserve == 0 && _MetaVifi.ayc.pendingGain == 0, "SCOPE: no venue ever listed");
-    require(_MetaVifi.pendingLossSince(e) == 0 && _MetaVifi.depthNextAt(e) == 0,
+    require(_MetaVifi.pendingLossSinceView(e) == 0 && _MetaVifi.depthNextAtView(e) == 0,
         "SCOPE: no loss waits for a raise, and no depth call was ever made");
 }
 
@@ -108,7 +108,7 @@ function umPinNgnBooks(env e, bytes32 id) {
     require(ERC20_ACCOUNT_BOUNDS(rt, _MetaVifi) && ERC20_ACCOUNT_BOUNDS(rt, pm)
         && ghostERC20Balances128[rt][_MetaVifi] == 21820 && ghostERC20Balances128[rt][pm] == 49999999999999999978180,
         "SCOPE: the core holds the parked redemption tokens, the PoolManager the vpAMM's leg");
-    require(_MetaVifi.genesisDOf(e, id) == 27909000000000000000000000,
+    require(_MetaVifi.genesisDOfView(e, id) == 27909000000000000000000000,
         "SCOPE: the depth recorded at the Issuer's seed, 13,954,500 a side");
     bytes32 pid = ghostPoolManagerPoolId(ghostMvCurrencyVpammKeyCurrency0[id], ghostMvCurrencyVpammKeyCurrency1[id],
         require_uint24(ghostMvCurrencyVpammKeyFee24[id]), require_int24(ghostMvCurrencyVpammKeyTickSpacing24[id]),
