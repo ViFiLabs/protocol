@@ -61,7 +61,7 @@ function mvRefusedCurrencyBooks() {
         "SCOPE: the escrow and the fee of 2.2 USDC the purchase leaves, the hub moved into escrow before it");
     require(ghostMvOneCurrencyXR256 == 51097799999999999978180
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the pooled redemption tokens and the parked books, which the purchase leaves as registered");
+        "SCOPE: pooled redemption and parked books after the purchase, v4's registration rounding kept");
     require(ghostERC20Balances128[ft][_MetaVifi] == 49173000000000000000000004
         && ghostERC20Balances128[rt][_MetaVifi] == 21820,
         "SCOPE: the core holds the parked fiat and the parked redemption tokens, no more");
@@ -145,6 +145,7 @@ function mvRefusedPools() {
     mvRealRecordedDepth(eG);
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000, "SCOPE: the theta floor of 0.1, as the config sets");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid, 51097799999999999978180, MV_REFUSED_MANAGER_FIAT());
 }
 
 // The currency's keys and hooks as the factory writes them, and its clocks as the registration leaves them.

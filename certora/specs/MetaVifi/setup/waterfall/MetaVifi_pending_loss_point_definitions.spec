@@ -87,6 +87,7 @@ function mvPendingLossPools() {
     address ft = ghostMvOneCurrencyFt;
     address rt = ghostMvOneCurrencyRt;
     mvRealVpammAt(631967695090951409871230669035, 41532, 97612043733272539086471);
+    mvRealVpammLedger(12237370556000000000001, 778607711369389275977440);
     require(ghostERC20Balances128[ft][pm] == 778607711369389275977440
         && ghostERC20Balances128[rt][pm] == 12237370556000000000001
         && ghostERC20Balances128[ft][_MetaVifi] == 1010101958480157 && ghostERC20Balances128[rt][_MetaVifi] == 0,

@@ -22,7 +22,7 @@ function mvSweepPointBooks() {
     require(ghostMvOneCurrencyLockedD256 == 1395449999999999999999 && ghostMvOneCurrencyZF256 == 0
         && ghostMvOneCurrencyZR256 == 0, "SCOPE: the rate the close locks, and nothing parked");
     require(ghostMvOneCurrencyXR256 == 2 && ghostERC20TotalSupply256[ghostMvOneCurrencyRt] == 2,
-        "SCOPE: the two raw redemption tokens the close's rounded pull leaves in the pool");
+        "SCOPE: two raw redemption tokens in the pool, v4's residue; a close leaves none");
     require(ghostERC20Balances128[_MetaVifi.usdc()][_MetaVifi] == 410000000000,
         "SCOPE: the core's idle USDC is the float, the fees and the escrow");
     require(ghostMvAycVenuesLength == 0, "UNSAFE: only a core with no venue listed is checked");
@@ -40,11 +40,12 @@ function mvSweepPointPools() {
         && ERC20_ACCOUNT_BOUNDS(_MetaVifi.usdc(), _MetaVifi),
         "SCOPE: the core and the PoolManager among the redemption token's five holders, the core among the USDC's");
     mvRealVpammAt(645843177804368339026270910302, 41966, 7);
+    mvRealVpammDrainedAtGenesisPrice(58);
     require(ghostERC20TotalSupply256[ft] == 13954500000000000000000058,
-        "SCOPE: the fiat supply the close leaves, the dust its rounded pull keeps in the pool included");
+        "SCOPE: the fiat supply with v4's dust in the pool; a close keeps none there");
     require(ghostERC20Balances128[ft][pm] == 58 && ghostERC20Balances128[rt][pm] == 2
         && ghostERC20Balances128[ft][_MetaVifi] == 0 && ghostERC20Balances128[rt][_MetaVifi] == 0,
-        "SCOPE: the raw units the close leaves in the pool, and none of either token with the core");
+        "SCOPE: v4's raw units in the pool, which a close does not leave, and none with the core");
     require(ghostMvOneCurrencySsammKeyCurrency0 == ft
         && ghostSsCvlReserve0128[ssHook] == 12559050000000000000000000 && ghostSsCvlWadScale064[ssHook] == 1
         && ghostSsCvlReserve1128[ssHook] == 12559050000000 && ghostSsCvlWadScale164[ssHook] == 1000000000000

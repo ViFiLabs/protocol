@@ -8,9 +8,6 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -28,8 +25,6 @@ import {Errors} from "src/utils/Errors.sol";
 // script; a change to the source's blocks is a rebuild.
 library VARQLibExpansionCopy {
     using SafeERC20 for IERC20;
-    using PoolIdLibrary for PoolKey;
-    using StateLibrary for IPoolManager;
 
     /// @notice Raw USDC units added to the exact-out expansion's sized input, so the executed swap still
     /// covers the FT target after rounding
@@ -41,8 +36,8 @@ library VARQLibExpansionCopy {
         uint256 lam; // the funding rate, WAD
         uint256 budget; // the currency's headroom in WAD, 0 when lam is at or below 1e18
         uint256 sR; // the pre-trade redemption-token supply, WAD
-        uint256 xR; // the vpAMM's virtual R reserve, rounded up
-        uint256 yF; // the vpAMM's virtual F reserve, rounded down
+        uint256 xR; // the vpAMM's R reserve
+        uint256 yF; // the vpAMM's F reserve
     }
 
     // MS-VS-02's exact-in door: VARQLib.forward's exact-in branch (a negative amountSpecified), verbatim.
@@ -85,7 +80,7 @@ library VARQLibExpansionCopy {
     }
 
     /// @dev The gross USDC whose VARQ leg yields at least ftOut of FT. Computed in closed form on the
-    /// vpAMM's virtual reserves, every step rounded against the swapper, plus PAD
+    /// vpAMM's reserves, every step rounded against the swapper, plus PAD
     function _usdcInForFtOut(IPoolManager poolManager, DataTypes.Currency storage c, bytes32 id, uint256 ftOut)
         private
         view
@@ -96,20 +91,7 @@ library VARQLibExpansionCopy {
         s.lam = CoreLib.lambda(c, s.rate);
         s.budget = CoreLib.fundingBudget(c, s.lam);
         if (s.lam != 1e18) s.sR = c.rt.totalSupply();
-        {
-            PoolId pid = c.vpammKey.toId();
-            (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-            uint128 liquidity = poolManager.getLiquidity(pid);
-            // Virtual reserves from the pool's liquidity and price. R's side rounds up and F's side
-            // down, both against the swapper.
-            if (c.ftIsCurrency0) {
-                s.yF = Math.mulDiv(liquidity, 1 << 96, sqrtPriceX96);
-                s.xR = Math.mulDiv(liquidity, sqrtPriceX96, 1 << 96, Math.Rounding.Ceil);
-            } else {
-                s.xR = Math.mulDiv(liquidity, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil);
-                s.yF = Math.mulDiv(liquidity, sqrtPriceX96, 1 << 96);
-            }
-        }
+        (s.xR, s.yF) = CoreLib.reserves(poolManager, c);
         uint256 u = VARQMath.netForFtOut(ftOut, s.rate, s.lam, s.budget, s.sR, s.xR, s.yF);
         return VARQMath.grossUp(Math.ceilDiv(u, USDC_TO_WAD) + PAD, c.gamma);
     }

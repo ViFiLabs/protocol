@@ -17,11 +17,11 @@ Files:
 - `properties_pending_order.conf`: eight rules on the waiting print and the band within its budget.
 - `properties_poke_print_read.conf`: when a poke of a registered currency fails.
 - `properties_print_age_from_registration.conf`: a price older than the allowed age is refused, from NGN's registration.
-- `properties_rebind_same_print_point.conf`: from one start: the same print accepted before and after a rebind, from the
-  registration.
+- `properties_rebind_same_print_point.conf`: from one start at the registration: a print a rebind drops is not accepted
+  again, and one signed later can be.
 - `valid_state.conf`: the gate's invariants, with OracleZk and the governance as models.
 - `valid_state_band_within_budget.conf`: the band within the move budget, and an in-band print refused for the budget.
 - `valid_state_fixed_clocks.conf`: a waiting print's deadline, its age going live, the window end.
-- `valid_state_pending_order.conf`: a waiting print: signed after the live one, due after it, never unregistered.
+- `valid_state_pending_order.conf`: a waiting print: signed after the live and dropped ones, due after it, never unregistered.
 - `valid_state_pending_row.conf`: the waiting print's four invariants.
 - `valid_state_unregistered_row.conf`: the empty row of a currency that is not registered.

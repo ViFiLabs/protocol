@@ -33,7 +33,7 @@ function mvSpentCapBooks() {
         "SCOPE: the supplies the registration mints, a supply ratio of 1329");
     require(ghostMvOneCurrencyXR256 == 49999999999999999978180
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the pooled and parked books a registration leaves, which nobody has traded since");
+        "SCOPE: untraded pooled and parked books near genesis, v4's rounding kept, not the code's");
     address pm = _MetaVifi.poolManager();
     require(ghostERC20Balances128[ft][_MetaVifi] == 49173000000000000000000004
         && ghostERC20Balances128[rt][_MetaVifi] == 21820
@@ -43,7 +43,7 @@ function mvSpentCapBooks() {
     require(ghostMvAycVenuesLength == 0, "UNSAFE: no venue listed, as the Base deployment's approved list is empty");
 }
 
-// The two pools as the registration leaves them, which the vault's value and so the push's limit read.
+// The two pools near genesis, v4's rounding kept, which the vault's value and so the push's limit read.
 function mvSpentCapPools() {
     mvRealVpammAtGenesis();
     mvRealStablePoolSeed();

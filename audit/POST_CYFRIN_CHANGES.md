@@ -151,7 +151,7 @@ Acknowledged at the review with no code change. The records and tests ViFi promi
 - `bindProofRequest` now writes the dropped print's signed time to `s_droppedPublishedAt`, a mapping appended to `OracleGateStorage`, only when a print is pending. The order floor is the larger of that value and the signed time of the pending or live print. The stored gate state is unchanged: `acceptedPublishedAt` stays the signed time behind the live rate.
 - One allowance of the #27 fix is withdrawn. A proof of the new request that is signed at or before a dropped pending print now reverts with `OracleZk__ProofNotNewer`. At the review it published. A proof signed after the dropped print publishes, and a stored print the gate rejected still holds nothing back (`test_bindProofRequest_aRetiredPrintIsNeverJudged`).
 - Tests in [`OracleGate.t.sol`](../test/OracleGate.t.sol): `test_bindProofRequest_aDroppedPrintIsNeverAcceptedAgain`, `test_bindProofRequest_aLaterRebindKeepsTheDroppedFloor` and `invariant_theOrderFloorNeverFalls` in `OraclePendingInvariantTest`. `test_bindProofRequest_dropsAPendingPrintFromTheRetiredSource`, which the #27 row of `REMEDIATION.md` names, keeps its name. Its last assertions now expect the refusal.
-- Certora: no prover was run on the change, and the Certora files are unchanged except the patched copy of `OracleZk`, which repeats its source.
+- Certora: the patched copy of `OracleZk` repeats its source (PR #578). Cyfrin updated the specs for the new floor and ran the prover on `d4043c17`: rules `OG-HL-29a`, `OG-HL-29b` and `OG-RC-111` are proved. ViFi's two added properties, `OG-VS-35` and `OG-VT-19` (PR #582), have not run on the prover.
 
 ## Cyfrin #28: tests of the listing-order bound
 
@@ -251,6 +251,18 @@ A struck epoch that the float cannot pay at once stays short until a deposit, an
 - Selectors that the core still defines are unaffected: an unauthorised caller of `deployIdle(address,uint256)` still gets a named error.
 - Test: `test_deletedStubs_revertWithEmptyData` in [`MetaVifi.t.sol`](../test/MetaVifi.t.sol) calls the three selectors on a deployed `MetaVifi` and checks that each call fails with empty return data, and that the live `deployIdle(address,uint256)` refuses with a named error.
 
+## Certora formal verification: accepted findings
+
+Cyfrin's formal verification report (2026-12-29, [`certora/VIFI-FV.md`](../certora/VIFI-FV.md), code `09b858ed` plus `d4043c17`) records fv-9 as fixed (the Cyfrin #27 row above). It records the five findings below as acknowledged. Each is described in [`AUDIT_READINESS.md`](../AUDIT_READINESS.md) section 8 and pinned by a test (PR #579).
+
+| Finding | Accepted behaviour and bound | Tests | Commit |
+|---|---|---|---|
+| fv-1 | One claim's pull cost can shut other claims until a `markYield` books the loss or, with no live currency, until a USDC transfer closes it. Only while the free float is below an unbooked loss of more than 1 raw USDC unit. A pull costs at most 2 raw units per venue. No value moves. | [`test/vault/VifiUSDCIntegration.t.sol`](../test/vault/VifiUSDCIntegration.t.sol), `claimGate` tests | `baac06e6` |
+| fv-2 | Unmarked retirements of dust venues can leave up to the rounding reserve each unbooked (reserve at most 3 raw units). A mark first leaves none. | [`test/lib/AycLibRetire.t.sol`](../test/lib/AycLibRetire.t.sol), `delist` tests | `8afa2870` |
+| fv-6 | A print can go live up to `tauO` plus `ACTIVATION_DELAY` after its signed time. | [`test/OracleGate.t.sol`](../test/OracleGate.t.sol), `GoesLive` tests | `d38a1575` |
+| fv-7 | The move budget is charged up to `ACTIVATION_DELAY` before the print is live. | [`test/OracleGate.t.sol`](../test/OracleGate.t.sol), `BeforeTheResetIsLive` and `BeforeThePrintIsLive` tests | `d38a1575` |
+| fv-8 | `maxDeposit` and `maxMint` report the full limit for the vault itself, and both calls then revert. No funds at risk. | [`test/vault/VifiUSDC.t.sol`](../test/vault/VifiUSDC.t.sol) | `18eb8fa7` |
+
 ## Renamed and removed tests
 
 `REMEDIATION.md` stays as Cyfrin reviewed it, so the tests it and this file name that no function on `main` defines are mapped here to the test that holds the property now, or to the commit that removed it.
@@ -291,13 +303,13 @@ A struck epoch that the float cannot pay at once stays short until a deposit, an
 
 ## Every `src/` change since the mitigation commit
 
-The list covers every pull request merged to `main` after `36cde5ab` (2026-12-03), through PR #548 (`f1989009`) and this PR, that changes a file under `src/`. `36cde5ab` is the last `src/` commit of the round 2 branch, PR #433 (merge `9955d46a`): `src/` is identical from `36cde5ab` to that merge. It keeps the exit root and the ssAMM Newton step compilable without the IR pipeline, and neither `REMEDIATION.md` nor the entries above name it. Whether Cyfrin read it, or the theta redesign `c601b19b` that sits in the same branch, before its last comment on 2026-12-04 is not known.
+The list covers every pull request merged to `main` after `36cde5ab` (2026-12-03), through PR #578 (`0dfb7b95`), that changes a file under `src/`. `36cde5ab` is the last `src/` commit of the round 2 branch, PR #433 (merge `9955d46a`): `src/` is identical from `36cde5ab` to that merge. It keeps the exit root and the ssAMM Newton step compilable without the IR pipeline, and neither `REMEDIATION.md` nor the entries above name it. Whether Cyfrin read it, or the theta redesign `c601b19b` that sits in the same branch, before its last comment on 2026-12-04 is not known.
 
-A pull request is listed when `git diff --name-only <merge>^1 <merge> -- src/` names a file. There are 49, this PR included. Changes to `script/`, `config.toml`, `config/`, `certora/` and the tests are not listed.
+A pull request is listed when `git diff --name-only <merge>^1 <merge> -- src/` names a file. There are 51. Changes to `script/`, `config.toml`, `config/`, `certora/` and the tests are not listed.
 
 "Agent audit" means a review by an AI agent run by ViFi, written up as a working note outside this repository. It is not an external audit. "Comments only after" means the merged `src/` patch differs from the audited one only in comment lines. "Human review" means a GitHub review by a person. The only one on any listed pull request is the approval of PR #434, which PR #437 lands. The ten pull requests marked "independent agent audit in progress (2026-12-21)" are under a fresh agent audit now. Its result is not in this log yet.
 
-Three whole-tree scans cover part of this list, by the commit each one read: an Olympix re-run at `629eecb` (merges up to PR #479), and two internal agent scans at `77853251` (merges up to PR #496). PRs #499, #511, #514, #516, #523, #532, #535, #536, #537, #541 and #548, and this PR, are after every whole-tree scan.
+Three whole-tree scans cover part of this list, by the commit each one read: an Olympix re-run at `629eecb` (merges up to PR #479), and two internal agent scans at `77853251` (merges up to PR #496). PRs #499, #511, #514, #516, #523, #532, #535, #536, #537, #541, #548, #562, #575 and #578 are after every whole-tree scan.
 
 | PR | Merge | Date | What changes in `src/` | Review |
 |---|---|---|---|---|
@@ -348,5 +360,7 @@ Three whole-tree scans cover part of this list, by the commit each one read: an 
 | #537 | `79a57488` | 2026-12-16 | A lapsed pending-loss record closes only on a loss past the vault claim; a forced close skips inside the rounding allowance | Agent audit, ship with changes; comments only after |
 | #536 | `c130a622` | 2026-12-16 | `claimFiat` and `claimRent` refuse while a nonempty venue is frozen | Agent audit, ship with changes; comments only after |
 | #541 | `1481e9f0` | 2026-12-18 | Splits `_lossPastVault` so the coverage build fits the stack | Independent agent audit in progress (2026-12-21) |
-| #548 | `f1989009` | 2026-12-21 | Adds `terminateAt`, `ViFiLens.terminationBand` and the refusals around them (removed by this PR, which keeps the `realizationShare` change) | Three agent audit reports; `src/` and `certora/` at the merge equal the last audited head. Not externally audited |
-| this PR | none yet | 2026-12-22 | Removes `terminateAt`, `VifiKeeper.terminateAt`, `ViFiLens.terminationBand`, the band maths in `TerminationLib`, four errors and the `TerminationRateDeclared` event; every close locks and pays at the spot rate (breaking). `ViFiLens.realizationShare` keeps leaving the reserved float out of the claim | None yet |
+| #548 | `f1989009` | 2026-12-21 | Adds `terminateAt`, `ViFiLens.terminationBand` and the refusals around them (removed by #562, which keeps the `realizationShare` change) | Three agent audit reports; `src/` and `certora/` at the merge equal the last audited head. Not externally audited |
+| #562 | `be0b599d` | 2026-12-22 | Removes `terminateAt`, `VifiKeeper.terminateAt`, `ViFiLens.terminationBand`, the band maths in `TerminationLib`, four errors and the `TerminationRateDeclared` event; every close locks and pays at the spot rate (breaking). `ViFiLens.realizationShare` keeps leaving the reserved float out of the claim | Agent audit, ship; merged `src/` equals the audited code |
+| #575 | `056b384c` | 2026-12-29 | Comment only | None needed |
+| #578 | `0dfb7b95` | 2026-12-29 | A rebind keeps a dropped pending print's signed time as the order floor (`s_droppedPublishedAt`, appended to `OracleGateStorage`; formal verification finding fv-9); comments in `OracleZk` and `IOracleGate` | Agent audit, ship; merged `src/` equals the audited code |

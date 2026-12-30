@@ -43,8 +43,8 @@ definition MV_SAME_BLOCK_OPENING_PRICE() returns mathint = 139414325238833368074
 definition MV_SAME_BLOCK_FIAT_FROM_DESK() returns mathint = 139135496588355701338051;
 
 // The fiat tokens the same purchase gives with the desk shut, about 139,226.59, the pool's part of them.
-definition MV_SAME_BLOCK_FIAT_WITHOUT_DESK() returns mathint = 139226593804014912947165;
-definition MV_SAME_BLOCK_FIAT_FROM_POOL() returns mathint = 6592393804014912947165;
+definition MV_SAME_BLOCK_FIAT_WITHOUT_DESK() returns mathint = 139226593804014912950030;
+definition MV_SAME_BLOCK_FIAT_FROM_POOL() returns mathint = 6592393804014912950030;
 
 // The PoolManager's tokens before the purchase, the vpAMM's two legs. The stable pool's fiat is in its hook's row.
 definition MV_SAME_BLOCK_MANAGER_REDEMPTION() returns mathint = 50098999999999999978180;
@@ -83,7 +83,7 @@ function mvSameBlockDesk(env e, bytes32 id, uint256 deskPrice) {
         "SCOPE: the desk's highest street price, recorded at the purchase a day earlier");
 }
 
-// The books after the registration, a purchase of 500 USDC the day before and the sale for 399.2 USDC in this block.
+// The books after registration (v4's rounding kept), a 500 USDC purchase a day ago and this block's 399.2 USDC sale.
 function mvSameBlockBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -96,7 +96,7 @@ function mvSameBlockBooks() {
         "SCOPE: the escrow and the two trades' fees of 1.80 USDC, no hub");
     require(ghostMvOneCurrencyXR256 == MV_SAME_BLOCK_MANAGER_REDEMPTION()
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the pooled redemption tokens, and the parked books as registered");
+        "SCOPE: the pooled redemption tokens, and the parked books near genesis with v4's rounding");
     require(ghostERC20Balances128[ft][_MetaVifi] == 49173000000000000000000004
         && ghostERC20Balances128[rt][_MetaVifi] == 21820,
         "SCOPE: the core holds the parked fiat and the parked redemption tokens, no more");
@@ -138,6 +138,8 @@ function mvSameBlockPools() {
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000,
         "SCOPE: the theta floor of 0.1, as the deployment's config sets");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid,
+        MV_SAME_BLOCK_MANAGER_REDEMPTION(), MV_SAME_BLOCK_MANAGER_FIAT());
 }
 
 // The rest a real registration sets: the stable pool, the addresses and the limits.

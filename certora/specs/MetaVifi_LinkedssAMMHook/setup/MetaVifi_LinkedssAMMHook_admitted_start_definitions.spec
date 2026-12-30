@@ -22,10 +22,10 @@ definition MS_WAD_SCALE_CVL(mathint x) returns bool =
         || x == 10^17
         || x == 10^18;
 
-// v4's permission bits, the low 14 bits of a hook's address, and the four the factory demands of the vpAMM hook:
-// beforeInitialize, beforeAddLiquidity, beforeSwap and beforeDonate.
+// v4's permission bits, the low 14 bits of a hook's address, and the five the factory demands of the vpAMM hook:
+// beforeInitialize, beforeAddLiquidity, beforeSwap, beforeDonate and beforeSwapReturnDelta.
 definition MS_HOOK_MASK_CVL() returns mathint = 2^14;
-definition MS_VPAMM_HOOK_FLAGS_CVL() returns mathint = 2^13 + 2^11 + 2^7 + 2^5;
+definition MS_VPAMM_HOOK_FLAGS_CVL() returns mathint = 2^13 + 2^11 + 2^7 + 2^5 + 2^3;
 
 // What the factory, the hook and v4's dispatch hold of the registered currency's two pools, read on the storage
 // mirrors; the scene's setup already ties the hook's key to the registry's and the hook to the currency's id.
@@ -68,7 +68,7 @@ function requireMsSsammKeyAsTheFactoryBuildsIt() {
         "SAFE: createCurrency sorts the ssAMM key's legs, then keys it with SSAMM_POOL_FEE and SSAMM_TICK_SPACING");
 }
 
-// The factory's constructor makes the vpAMM hook's permission bits its four flags and refuses a vpAMM fee other than
+// The factory's constructor makes the vpAMM hook's permission bits its five flags and refuses a vpAMM fee other than
 // zero in createCurrency, and the registry checks the key names that hook, a contract apart from the core.
 function requireMsVpammKeyAsTheFactoryBuildsIt() {
     require(to_mathint(ghostMvOneCurrencyVpammKeyHooks) % MS_HOOK_MASK_CVL() == MS_VPAMM_HOOK_FLAGS_CVL()

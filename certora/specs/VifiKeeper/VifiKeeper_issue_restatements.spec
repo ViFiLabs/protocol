@@ -15,23 +15,17 @@ override function onRegisterViFiFactoryCVL(env e, bytes32 id, ViFiFactory.Curren
     mvRedrawNavCVL();
 }
 
-// The first state word a call reads from the pool manager: addDepth's price band check reads the vpAMM pool's slot0
-// there (StateLibrary.getSlot0) before any other call. Persistent, so the reading survives a reverted call.
-persistent ghost bool ghostVkBandWordRead;
+// The pair the hook's priceReserves answers, legs 0 and 1, and the sqrt price of a pair as a function of both legs.
+persistent ghost mapping(uint256 => uint256) ghostVkPair;
+persistent ghost ghostVkPriceOf(uint256, uint256) returns uint160;
 
-persistent ghost bytes32 ghostVkBandWord;
-
-hook Sload bytes32 word _UnlockRelay.words[KEY bytes32 slot] {
-    if (!ghostVkBandWordRead) {
-        ghostVkBandWordRead = true;
-        ghostVkBandWord = word;
-    }
+methods {
+    // SAFE: the pair and its price are any values, the code's among them. The hook and pool asked are not checked
+    function _.priceReserves(PoolIdLibrary.PoolId id) external => vkPairCVL() expect (uint256, uint256) UNRESOLVED;
+    function vpAMMMath.sqrtPriceX96Of(uint256 r0, uint256 r1) internal returns (uint160) => ghostVkPriceOf(r0, r1);
 }
-
-// slot0's word from its price, the low 160 bits (StateLibrary.getSlot0), and the fields above it. Every word is
-// one such pair, so a rule that names both as free arguments reads every word.
-function vkSlot0Word(uint160 price, uint96 above) returns bytes32 {
-    return to_bytes32(require_uint256(to_mathint(price) + to_mathint(above) * 2^160));
+function vkPairCVL() returns (uint256, uint256) {
+    return (ghostVkPair[0], ghostVkPair[1]);
 }
 
 // --- reverts ---
@@ -40,14 +34,12 @@ function vkSlot0Word(uint160 price, uint96 above) returns bytes32 {
 // NOTE: The keeper's own control (VifiKeeper.addDepth, Keeper__PoolPriceOutOfBand), a band the Allocator
 // chooses; the core's own addDepth (MV-HL-252c) has no band.
 rule rvVkAddDepthRefusesAPoolPriceOutsideItsBand(env e, bytes32 id, uint256 usdcFromHub,
-    uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96, uint160 price, uint96 above) {
+    uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96) {
     setupVifiKeeper(e);
-    require(!ghostVkBandWordRead, "SCOPE: binds the price word to this call's first pool read");
 
     _VifiKeeper.addDepth@withrevert(e, id, usdcFromHub, minSqrtPriceX96, maxSqrtPriceX96);
     bool reverted = lastReverted;
-
-    bool read = ghostVkBandWordRead && ghostVkBandWord == vkSlot0Word(price, above);
+    uint160 price = ghostVkPriceOf(ghostVkPair[0], ghostVkPair[1]);
     bool outside = price < minSqrtPriceX96 || price > maxSqrtPriceX96;
-    assert(read && outside => reverted, "depth is added only while the pool's price sits in the band");
+    assert(outside => reverted, "depth is added only while the pool's price sits in the band");
 }

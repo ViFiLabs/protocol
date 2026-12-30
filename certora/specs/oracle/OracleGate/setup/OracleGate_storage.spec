@@ -287,3 +287,21 @@ hook Sstore _OracleGate.s_states[KEY bytes32 id].pendingChargeBps uint32 val {
         ghostOgPendingChargeBps32 = val;
     }
 }
+
+// The newest signed time a rebind dropped, followed at every id: the rule on a print signed before registration reads
+// a currency other than the pinned one.
+
+// SAFE: the axioms restate the width of the uint64 field this ghost mirrors.
+persistent ghost mapping(bytes32 => mathint) ghostOgDroppedPublishedAt64 {
+    init_state axiom forall bytes32 id. ghostOgDroppedPublishedAt64[id] == 0;
+    axiom forall bytes32 id. ghostOgDroppedPublishedAt64[id] >= 0 && ghostOgDroppedPublishedAt64[id] <= max_uint64;
+}
+
+hook Sload uint64 val _OracleGate.s_droppedPublishedAt[KEY bytes32 id] {
+    require(require_uint64(ghostOgDroppedPublishedAt64[id]) == val,
+        "SAFE: binds the read to the currency's dropped signed time");
+}
+
+hook Sstore _OracleGate.s_droppedPublishedAt[KEY bytes32 id] uint64 val {
+    ghostOgDroppedPublishedAt64[id] = val;
+}

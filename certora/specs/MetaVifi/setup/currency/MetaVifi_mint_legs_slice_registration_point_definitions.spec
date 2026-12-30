@@ -1,4 +1,4 @@
-// The start of the mint legs' two example runs: one currency as its registration leaves it, at real addresses.
+// The start of the mint legs' two example runs: one currency near registration, v4's rounding kept, at real addresses.
 
 import "MetaVifi_mint_legs_slice_definitions.spec";
 
@@ -56,13 +56,13 @@ hook Sload address val _MintLegs.currencies[KEY bytes32 id].rt {
     require(ghostERC20TotalSupply256[val] == 50000000000000000000000,
         "SCOPE: 50,000 redemption tokens, what the registration mints");
     require(ghostERC20Balances128[val][_MintLegs] == 21820,
-        "SCOPE: the core holds the redemption tokens the pool's opening leaves over, no others");
+        "SCOPE: the core holds 21,820 raw redemption units, v4's residue; the code's registration leaves none");
 }
 
 hook Sstore _MintLegs.currencies[KEY bytes32 id].zF uint256 val (uint256 valOld) {
-    require(valOld == 49173000000000000000000004, "SCOPE: the fiat a registration parks, neither pooled nor issued");
+    require(valOld == 49173000000000000000000004, "SCOPE: parked fiat with v4's 4 raw units over the code's");
 }
 
 hook Sstore _MintLegs.currencies[KEY bytes32 id].zR uint256 val (uint256 valOld) {
-    require(valOld == 21820, "SCOPE: the redemption tokens the pool's opening leaves parked, 21,820 wei");
+    require(valOld == 21820, "SCOPE: v4's residue of 21,820 wei parked; the code's registration parks none");
 }

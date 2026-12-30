@@ -315,6 +315,8 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     mathint publishedBefore = ghostOgAcceptedPublishedAt64;
     mathint windowEndBefore = ghostOgWindowEnd64;
     mathint spentBefore = ghostOgMoveAccumBps64;
+    mathint droppedBefore = ghostOgDroppedPublishedAt64[ghostOgCurrencyId];
+    mathint otherDroppedBefore = ghostOgDroppedPublishedAt64[id2];
 
     f(e, args);
 
@@ -332,14 +334,16 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     bool rowMoved = bandAfter != bandBefore || budgetAfter != budgetBefore || tauOAfter != tauOBefore
         || tauMAfter != tauMBefore || tauStaleAfter != tauStaleBefore || rateAfter != rateBefore
         || acceptedAtAfter != acceptedAtBefore || publishedAfter != publishedBefore
-        || windowEndAfter != windowEndBefore || spentAfter != spentBefore;
+        || windowEndAfter != windowEndBefore || spentAfter != spentBefore
+        || ghostOgDroppedPublishedAt64[ghostOgCurrencyId] != droppedBefore;
     bool otherKept = otherAfter.guard.bandBps == otherBefore.guard.bandBps
         && otherAfter.guard.moveBudgetBps == otherBefore.guard.moveBudgetBps
         && otherAfter.guard.tauO == otherBefore.guard.tauO && otherAfter.guard.tauM == otherBefore.guard.tauM
         && otherAfter.guard.tauStale == otherBefore.guard.tauStale
         && otherAfter.acceptedRate == otherBefore.acceptedRate && otherAfter.acceptedAt == otherBefore.acceptedAt
         && otherAfter.acceptedPublishedAt == otherBefore.acceptedPublishedAt
-        && otherAfter.windowEnd == otherBefore.windowEnd && otherAfter.moveAccumBps == otherBefore.moveAccumBps;
+        && otherAfter.windowEnd == otherBefore.windowEnd && otherAfter.moveAccumBps == otherBefore.moveAccumBps
+        && ghostOgDroppedPublishedAt64[id2] == otherDroppedBefore;
 
     assert(rowMoved => otherKept, "a call moves one currency's row only");
 }
@@ -573,7 +577,7 @@ rule hlOgAPrintSignedBeforeRegistrationIsAcceptedWithinTheAge(env e, bytes32 id,
     DataTypes.OracleGuardParams limits)
 {
     setupOracleGateValidState(e);
-
+    requireInvariant unregisteredCurrencyHoldsNoDroppedPrint(e, id);
     address zk = _OracleGate.zk();
     mathint printRate = ghostOzCvlPrintRate256[zk][id];
     mathint printPublishedAt = ghostOzCvlPrintPublishedAt64[zk][id];

@@ -14,6 +14,9 @@ Each document lists its invariants by area, in plain words, and shows which of t
 initial invariants give the coverage in their last column, FV. The auditors' invariants give it in an FV line under
 each invariant. They are shown without their source and status notes. Those stay with the audit team.
 
+The badges in `AUDITORS-INVARIANTS.md` and `INITIAL-INVARIANTS.md` show Cyfrin's results on `09b858ed` plus
+`d4043c17`. Models and specs changed after that have no prover verdict.
+
 - **<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">**: the linked rule in `certora/specs/` is proved on this code. An invariant with these marks and no ◐ is
   covered in full by its linked rules.
 - **◐**: the linked rules cover a part of the invariant; the note under it says which part.

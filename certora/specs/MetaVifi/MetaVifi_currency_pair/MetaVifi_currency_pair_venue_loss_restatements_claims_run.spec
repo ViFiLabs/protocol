@@ -12,7 +12,8 @@ override function setupMetaVifiCurrencyMode() {
 methods {
     // SAFE: the claims read this loss only to refuse, so a free answer keeps every claim the code pays
     function TerminationLib._lossPastVault(mapping(bytes32 => DataTypes.Currency) storage, bytes32[] storage,
-        DataTypes.AycRegistry storage, mapping(address => uint256) storage, DataTypes.CoreContext memory) internal
+        DataTypes.AycRegistry storage, mapping(address => uint256) storage, DataTypes.CoreContext memory, bool)
+        internal
         returns (uint256, uint256, uint256, bool) => NONDET;
 }
 

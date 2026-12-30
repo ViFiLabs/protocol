@@ -199,7 +199,7 @@ contract AYCRoundingUnitForkTest is Test {
     uint256 internal constant MAX_PREMIUM_BPS = 2_000;
 
     function setUp() public {
-        vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+        vm.createSelectFork("base", Addresses.FORK_BLOCK);
     }
 
     function test_adapters_susdsDeclaresTheUnit() public {

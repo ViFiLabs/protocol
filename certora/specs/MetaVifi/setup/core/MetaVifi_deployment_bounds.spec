@@ -19,10 +19,10 @@ definition DB_CORE_LIBRARY(address a) returns bool =
 definition DB_HOOK_FLAGS(address hookAt) returns mathint = to_mathint(hookAt) % 16384;
 
 // The flags ViFiFactory demands of each hook, bit for bit: ssAMM 1<<13 | 1<<11 | 1<<9 | 1<<7 | 1<<3,
-// VARQ 1<<13 | 1<<11 | 1<<7 | 1<<3, vpAMM 1<<13 | 1<<11 | 1<<7 | 1<<5.
+// VARQ 1<<13 | 1<<11 | 1<<7 | 1<<3, vpAMM 1<<13 | 1<<11 | 1<<7 | 1<<5 | 1<<3.
 definition DB_SSAMM_HOOK_FLAGS() returns mathint = 10888;
 definition DB_VARQ_HOOK_FLAGS() returns mathint = 10376;
-definition DB_VPAMM_HOOK_FLAGS() returns mathint = 10400;
+definition DB_VPAMM_HOOK_FLAGS() returns mathint = 10408;
 
 // A block time the deployment's chain (Base, chain 8453, as the config names it) has passed: the first second of
 // 2026 in UTC.

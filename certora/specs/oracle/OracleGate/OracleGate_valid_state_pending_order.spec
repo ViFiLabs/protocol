@@ -26,3 +26,8 @@ filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) {
 invariant unregisteredCurrencyHoldsNoPendingPrint(env e)
     ghostOgAcceptedRate128 == 0 => ghostOgPendingRate128 == 0
 filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }
+
+// OG-VS-35: a print waiting to go live was signed after every print a rebind dropped.
+invariant pendingPrintSignedAfterTheDroppedOne(env e)
+    ghostOgPendingRate128 != 0 => ghostOgPendingPublishedAt64 > ghostOgDroppedPublishedAt64[ghostOgCurrencyId]
+filtered { f -> !EXCLUDED_FUNCTION_VS_OG(f) } { preserved with (env eFunc) { SETUP_VS_OG(e, eFunc); } }

@@ -8,7 +8,7 @@ using AycVenueStandIn as _AycVenueSeedA;
 
 // --- the value of the currency's pool position and parked books, which both starts share ---
 
-// What WaterfallLib._marks gives at the registration's price, supplies and books, each division floored as in the code.
+// What WaterfallLib._marks gives at the start's price, supplies and books, each division floored as in the code.
 function mvGenesisMarks(uint256 position, uint256 parked) {
     require(position == 4761904761904761903689 && parked == 35238095238095238096302,
         "SAFE: the vpAMM position and the parked books at the code's own value for this start");
@@ -58,7 +58,7 @@ function mvSeedEmptyPool(env e) {
         "SAFE: the depth of two equal legs is their sum at any amplification, by the pool's own formula");
 }
 
-// The registration's books, the seed still on the core.
+// The books near genesis, v4's rounding kept, the seed still on the core.
 function mvSeedBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -70,7 +70,7 @@ function mvSeedBooks() {
         && ghostMvOneCurrencyQU256 == 0 && ghostMvOneCurrencyBU256 == 0
         && ghostMvOneCurrencyXR256 == 49999999999999999978180
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004 && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the escrow, the pooled redemption tokens and the parked books a registration leaves");
+        "SCOPE: the escrow a registration leaves; the pooled and parked books with v4's rounding kept");
     require(ghostERC20Balances128[ft][_MetaVifi] == 49173000000000000000000004 + MV_SEED_LEG()
         && ghostERC20Balances128[rt][_MetaVifi] == 21820
         && ghostERC20Balances128[ft][pm] == 3322499999999999999999996

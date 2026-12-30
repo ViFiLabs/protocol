@@ -27,3 +27,4 @@ use invariant registeredWindowEndWithinLongestWindowOfNow;
 use invariant spentMoveBudgetAtMostLargestBudget;
 use invariant unregisteredCurrencyHasAnEmptyRow;
 use invariant acceptedAndPendingRatesInsideTheAdmittedRange;
+use invariant unregisteredCurrencyHoldsNoDroppedPrint;

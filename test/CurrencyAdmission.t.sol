@@ -148,7 +148,7 @@ contract CurrencyAdmissionTest is Test {
     Deploy.Genesis internal g;
 
     function setUp() public {
-        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        vm.createSelectFork("base_sepolia");
         (deployer, deployerKey) = makeAddrAndKey("deployer and issuer");
         permitCheck = new IssuerPermitCheckWrapper();
         usdc = new MockUSDC();

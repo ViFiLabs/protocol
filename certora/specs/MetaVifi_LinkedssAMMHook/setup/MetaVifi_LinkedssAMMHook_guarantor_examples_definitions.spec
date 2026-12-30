@@ -50,7 +50,7 @@ function msExampleStablePoolSettings() {
 
 // --- just before the Issuer's seed ---
 
-// The core's books and tokens as registration leaves them: the contraction example's, with the seed still in the core.
+// The books near genesis, v4's rounding kept: the contraction example's, with the seed still in the core.
 function msSeedExampleBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -62,7 +62,7 @@ function msSeedExampleBooks() {
     require(ghostMvOneCurrencySU256 == 100000000000 && ghostMvOneCurrencyHU256 == 0
         && ghostMvOneCurrencyXR256 == 49999999999999999978180
         && ghostMvOneCurrencyZF256 == MS_PARKED_FIAT() && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the escrow, the pooled redemption tokens and the parked books a registration leaves");
+        "SCOPE: the escrow a registration leaves; the pooled and parked books with v4's rounding kept");
     require(ghostERC20Balances128[ft][_MetaVifi] == MS_PARKED_FIAT() + MS_SEED_FT()
         && ghostERC20Balances128[rwaFiat][_MetaVifi] == MS_SEED_RWA_FIAT(),
         "SCOPE: the core holds the parked tokens and both legs of the seed, minted to it and pulled from the Issuer");

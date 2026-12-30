@@ -4,6 +4,7 @@ import "../tokens/erc20.spec";
 import "../tokens/erc6909.spec";
 import "../delta_word.spec";
 import "setup/PoolManager_lock_slot.spec";
+import "vpAMMHook_cvl.spec";
 
 methods {
     // UNSAFE: drops ManagerLocked, so a sync outside an open lock is answered as inside one
@@ -29,7 +30,9 @@ methods {
     function _.balanceOf(address owner, uint256 id) external
         => balanceOfERC6909CVL(calledContract, owner, id) expect uint256 UNRESOLVED;
 
-    // UNSAFE: drops ManagerLocked, SwapAmountCannotBeZero, PoolNotInitialized, delta pools' limits, hook callbacks
+    // TRUSTED: the only swap the compiled code runs is VARQLib's on a currency's vpAMM key, whose hook is vpAMMHook,
+    // so a swap answers as that hook's pool: the hook consumes the whole amount and v4 swaps nothing
+    // UNSAFE: drops ManagerLocked, PoolNotInitialized and UnauthorizedvpAMMSwap
     function _.swap(PoolIdLibrary.PoolKey key, Hooks.SwapParams params, bytes hookData) external with (env e)
         => swapPoolManagerCVL(calledContract, e.msg.sender, key, params)
         expect BalanceDeltaLibrary.BalanceDelta UNRESOLVED;
@@ -82,8 +85,7 @@ definition PM_MIN_INT256() returns mathint =
 definition PM_MAX_INT256() returns mathint =
     57896044618658097711785492504343953926634992332820282019728792003956564819967;
 
-// A hook address flags the delta returning swap callbacks in bits 3 and 2, the liquidity ones in bits 1 and 0
-definition PM_HOOK_RETURNS_SWAP_DELTA(address hooks) returns bool = to_mathint(hooks) % 16 >= 4;
+// A hook address flags the delta returning liquidity callbacks in bits 1 and 0
 definition PM_HOOK_RETURNS_LIQUIDITY_DELTA(address hooks) returns bool = to_mathint(hooks) % 4 != 0;
 
 // The PoolManager's unlock flag
@@ -303,51 +305,20 @@ function getPositionLiquidityPoolManagerCVL(address manager, StateLibrary.PoolId
     return require_uint128(ghostPoolManagerPositionLiquidity128[manager][poolId][positionId]);
 }
 
-// The caller's swap legs: the specified leg at most amountSpecified and the other of the opposite sign on a pool
-// whose hook returns no swap delta, else free in int128. Price in its band, liquidity redrawn, no position moves.
+// The caller's swap legs on a pool of the vpAMM hook: the hook prices on its ledger and returns a delta that leaves
+// v4 nothing to swap, so the caller owes the input and is owed the output and slot0 does not move. The hook's own
+// claim mint and burn net its delta to zero.
 function swapPoolManagerCVL(address pm, address caller, PoolIdLibrary.PoolKey key, Hooks.SwapParams params)
     returns BalanceDeltaLibrary.BalanceDelta {
     bytes32 pid = ghostPoolManagerPoolId(key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks);
-    bool exactIn = params.amountSpecified < 0;
-    mathint specified;
-    mathint unspecified;
-    require(specified >= PM_MIN_INT128() && specified <= PM_MAX_INT128()
-        && unspecified >= PM_MIN_INT128() && unspecified <= PM_MAX_INT128(),
-        "ASSERT: SafeCastOverflow, both swap legs fit int128");
-    if (!PM_HOOK_RETURNS_SWAP_DELTA(key.hooks)) {
-        if (exactIn) {
-            require(specified >= params.amountSpecified && specified <= 0 && unspecified >= 0,
-                "TRUSTED: an exact input swap charges at most the input and pays a non negative output");
-        } else {
-            require(specified <= params.amountSpecified && specified >= 0 && unspecified <= 0,
-                "TRUSTED: an exact output swap pays at most the output and charges a non positive input");
-        }
+    if (params.amountSpecified == 0) {
+        revert("SwapAmountCannotBeZero");
     }
-    mathint amount0 = params.zeroForOne == exactIn ? specified : unspecified;
-    mathint amount1 = params.zeroForOne == exactIn ? unspecified : specified;
-    mathint price;
-    mathint tick;
-    mathint liquidity;
-    require(price >= PM_MIN_SQRT_PRICE() && price < PM_MAX_SQRT_PRICE()
-        && tick >= PM_MIN_TICK() && tick <= PM_MAX_TICK(),
-        "TRUSTED: the canonical PoolManager leaves the price and tick inside TickMath's band");
-    if (!PM_HOOK_RETURNS_SWAP_DELTA(key.hooks)) {
-        require(params.zeroForOne
-            ? to_mathint(params.sqrtPriceLimitX96) < ghostPoolManagerSqrtPriceX96[pm][pid]
-                && to_mathint(params.sqrtPriceLimitX96) > PM_MIN_SQRT_PRICE()
-            : to_mathint(params.sqrtPriceLimitX96) > ghostPoolManagerSqrtPriceX96[pm][pid]
-                && to_mathint(params.sqrtPriceLimitX96) < PM_MAX_SQRT_PRICE(),
-            "ASSERT: PriceLimitAlreadyExceeded and PriceLimitOutOfBounds");
-        require(params.zeroForOne
-            ? price <= ghostPoolManagerSqrtPriceX96[pm][pid] && tick <= ghostPoolManagerTick[pm][pid]
-                && price >= to_mathint(params.sqrtPriceLimitX96)
-            : price >= ghostPoolManagerSqrtPriceX96[pm][pid] && tick >= ghostPoolManagerTick[pm][pid]
-                && price <= to_mathint(params.sqrtPriceLimitX96),
-            "TRUSTED: the price moves the swap's way, up to its limit");
-    }
-    ghostPoolManagerSqrtPriceX96[pm][pid] = price;
-    ghostPoolManagerTick[pm][pid] = tick;
-    ghostPoolManagerLiquidity128[pm][pid] = liquidity;
+    uint256 inAmount;
+    uint256 outAmount;
+    inAmount, outAmount = vpammExchangeCVL(key.hooks, pid, params.zeroForOne, params.amountSpecified);
+    mathint amount0 = params.zeroForOne ? 0 - inAmount : to_mathint(outAmount);
+    mathint amount1 = params.zeroForOne ? to_mathint(outAmount) : 0 - inAmount;
     accountDeltaPoolManagerCVL(pm, caller, key.currency0, amount0);
     accountDeltaPoolManagerCVL(pm, caller, key.currency1, amount1);
     BalanceDeltaLibrary.BalanceDelta delta;
@@ -421,6 +392,7 @@ function modifyLiquidityPoolManagerCVL(address pm, address caller, PoolIdLibrary
 // Binds the PoolManager a scene's contracts call.
 function setupPoolManager(address pm) {
     require(pm != 0, "TRUSTED: the deployment wires a nonzero PoolManager into every immutable");
+    require(ghostVpammPoolManager == pm, "TRUSTED: the vpAMM hook is wired to the same PoolManager as the core");
 }
 
 // A hook callback entered as the PoolManager runs inside a swap, which only an open lock admits.
@@ -437,13 +409,14 @@ function setupPoolManagerPoolInitialized(address pm, address currency0, address 
         "TRUSTED: the factory initializes every pool when it opens the currency");
 }
 
-// The core's vpAMM pool: fee free, its hook returning no delta and refusing every donation.
+// The core's vpAMM pool: fee free, its hook returning its own swap delta and refusing every donation.
 function setupPoolManagerVpammPool(address pm, address currency0, address currency1, uint24 fee,
     int24 tickSpacing, address hooks) {
     bytes32 pid = ghostPoolManagerPoolId(currency0, currency1, fee, tickSpacing, hooks);
     require(ghostPoolManagerLpFee24[pm][pid] == 0, "TRUSTED: the factory opens the vpAMM pool with a zero fee");
-    require(to_mathint(hooks) % 16 == 0,
-        "TRUSTED: BaseHook validates the vpAMM hook's address against permissions that return no delta");
+    require(to_mathint(hooks) % 16 == 8,
+        "TRUSTED: BaseHook validates the vpAMM hook's address against permissions that return a swap delta alone");
+    require(ghostVpammPoolManager == pm, "TRUSTED: the vpAMM hook is wired to the same PoolManager as the core");
     require(ghostPoolManagerDonationFree[pm][pid],
         "UNSAFE: the vpAMM hook's beforeDonate refuses every donation, owed to the vpAMMHook scene");
 }

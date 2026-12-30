@@ -33,7 +33,7 @@ function mvNextBlockDesk(env e, bytes32 id) {
         "SCOPE: the desk's highest street price, recorded at the purchase two days earlier");
 }
 
-// The books after a registration, a purchase of 8,000 USDC and, two days later, the sale of all it bought.
+// The books after a registration (v4's rounding kept), an 8,000 USDC purchase and, two days later, its sale.
 function mvNextBlockBooks() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -46,7 +46,7 @@ function mvNextBlockBooks() {
         "SCOPE: the escrow and the two trades' fees of 31.968 USDC, no hub");
     require(ghostMvOneCurrencyXR256 == MV_NEXT_BLOCK_MANAGER_REDEMPTION()
         && ghostMvOneCurrencyZF256 == MV_NEXT_BLOCK_PARKED_FIAT() && ghostMvOneCurrencyZR256 == 21820,
-        "SCOPE: the pooled redemption tokens and the parked books the sale leaves");
+        "SCOPE: pooled redemption and parked books after the sale, v4's registration rounding kept");
     require(ghostERC20Balances128[ft][_MetaVifi] == MV_NEXT_BLOCK_PARKED_FIAT()
         && ghostERC20Balances128[rt][_MetaVifi] == 21820,
         "SCOPE: the core holds the parked fiat and the parked redemption tokens, no more");
@@ -88,6 +88,8 @@ function mvNextBlockPools() {
     // (config: config/ngn.config.toml currency.theta_min)
     require(ghostMvOneThetaMinOf256 == 100000000000000000,
         "SCOPE: the theta floor of 0.1, as the deployment's config sets");
+    vpammPinLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, pid,
+        MV_NEXT_BLOCK_MANAGER_REDEMPTION(), MV_NEXT_BLOCK_MANAGER_FIAT());
 }
 
 // The whole start, and the seller of a block earlier with the USDC of its sale and no fiat tokens. The desk's running

@@ -5,8 +5,8 @@ Files:
   overflow answered.
 - `FullMath.spec`: Uniswap v4 FullMath: mulDiv answered by the exact floor it returns; LiquidityAmounts stays real.
 - `GenesisMath.spec`: GenesisMath's Issuer stake restated exactly: no path added or pruned.
-- `TickMath.spec`: Uniswap v4 TickMath: the tick's price as a monotone function in the library's range; exact values not
-  modelled.
+- `TickMath.spec`: Uniswap v4 TickMath's constants and a monotone ghost of its price for the scenes' pool pins; no
+  call is summarized.
 - `VARQMath.spec`: VARQMath's swap sizing: grossUp and fundedR exact, netForFtOut free but the same for the same input.
 - `VARQMath_rules.spec`: VARQMath's fundedR rule with no methods entry, shared by its summary and by the lemma on the
   real library.

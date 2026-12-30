@@ -1,4 +1,4 @@
-// One real start of a second registration: NGN registered a day ago and never traded, ARS about to be registered.
+// One start of a second registration: NGN near its registration and never traded, ARS about to be registered.
 
 import "MetaVifi_currency_deployment_bounds_multi.spec";
 
@@ -56,7 +56,7 @@ function mvSecondRegistrationCore(env e) {
     require(e.msg.sender == ghostMvFactory, "SCOPE: the factory calls, the only caller the code lets in");
 }
 
-// NGN's settings and its books on the day of its registration.
+// NGN's settings and its books after its registration, v4's rounding kept in the pooled and parked ones.
 function mvSecondRegistrationNgn(env e) {
     bytes32 ngn = ghostMvCurrencyIdOne;
     dbCurrencyDeploymentParametersOf(ngn);
@@ -69,7 +69,7 @@ function mvSecondRegistrationNgn(env e) {
     require(!ghostMvCurrencyTerminated[ngn] && ghostMvCurrencySU256[ngn] == 100000000000
         && ghostMvCurrencyHU256[ngn] == 0 && ghostMvCurrencyXR256[ngn] == 49999999999999999978180
         && ghostMvCurrencyZF256[ngn] == 49173000000000000000000004 && ghostMvCurrencyZR256[ngn] == 21820,
-        "SCOPE: NGN live, its escrow, pooled and parked books as its registration leaves them");
+        "SCOPE: NGN live, its escrow as registered, its pooled and parked books with v4's rounding, not the code's");
     require(ghostMvOtcFloorZF128[ngn] == 0 && ghostMvOtcFloorZR128[ngn] == 0 && ghostMvRentPerShare256[ngn] == 0
         && ghostMvDefendSpentOf256[ngn] == 0 && ghostMvDefendWindowStartOf256[ngn] == 0
         && ghostMvPausedUntilOf256[ngn] == 0 && ghostMvCosignedAtOf256[ngn] == 0,
@@ -87,7 +87,8 @@ function mvSecondRegistrationNgn(env e) {
         "SCOPE: the Issuer's token at 6 decimals, NGN's genesis rate of 1,329 accepted a day ago");
 }
 
-// NGN's tokens where its registration and the Issuer's seed left them, and its vpAMM at the opening premium.
+// NGN's tokens near where its registration and the Issuer's seed left them, and its vpAMM at the opening premium.
+// The vpAMM legs and the parked tokens keep v4's rounding, so this is not a state the code produces.
 function mvSecondRegistrationNgnTokens() {
     bytes32 ngn = ghostMvCurrencyIdOne;
     address pm = _MetaVifi.poolManager();
@@ -112,6 +113,7 @@ function mvSecondRegistrationNgnTokens() {
     require(ghostPoolManagerSqrtPriceX96[pm][pool] == 645843177804368339026270910302
         && ghostPoolManagerLiquidity128[pm][pool] == 407584347098855110096319,
         "SCOPE: NGN's vpAMM at its opening premium of 66.45, with the core's liquidity alone");
+    vpammPinLedgerCVL(ghostMvCurrencyVpammKeyHooks[ngn], pool, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // NGN's stable pool at the Issuer's genesis seed. In the code the PoolManager holds the hook's tokens and the hook
@@ -178,6 +180,7 @@ function mvSecondRegistrationArsPool(DataTypes.Currency c) {
     require(ghostPoolManagerLiquidity128[pm][pool] == 0
         && ghostPoolManagerPositionLiquidity128[pm][pool][position] == 0,
         "SCOPE: nobody has added liquidity to ARS's vpAMM yet");
+    vpammPinLedgerCVL(c.vpammKey.hooks, pool, 0, 0);
 }
 
 // An address a deployed contract or a user can have: no precompile and none of the core's libraries.
@@ -286,10 +289,10 @@ function setupMvSecondRegistration(env e, bytes32 id, DataTypes.Currency c, Gene
     mvSecondRegistrationRoles(c);
 }
 
-// What the new vpAMM took of the two tokens. The scene answers the pool's mint freely, so the books that mint decides
-// are held to v4's own charge at ARS's opening price.
+// The books the registration writes for ARS. The new vpAMM takes both genesis legs in full: the pooled redemption
+// tokens are the whole mint, none is parked, and the parked fiat is the mint less the pooled leg and the Issuer's.
 function mvSecondRegistrationMintAsCharged(bytes32 id) {
-    require(ghostMvCurrencyXR256[id] == 49999999999999999979300 && ghostMvCurrencyZR256[id] == 20700
-        && ghostMvCurrencyZF256[id] == 58000000000000000000000001,
-        "SCOPE: the pool charges what v4's arithmetic gives, one raw unit of the fiat leg under the offer");
+    require(ghostMvCurrencyXR256[id] == 50000000000000000000000 && ghostMvCurrencyZR256[id] == 0
+        && ghostMvCurrencyZF256[id] == 58000000000000000000000000,
+        "SCOPE: the books the code writes from ARS's genesis amounts, the pooled legs taken in full");
 }

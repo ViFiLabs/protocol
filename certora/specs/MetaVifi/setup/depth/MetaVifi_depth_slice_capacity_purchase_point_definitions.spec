@@ -1,4 +1,4 @@
-// A currency as its registration leaves it, and what one 1,000 USDC purchase then changes in its liquid capacity.
+// A currency near its registration, v4's rounding kept, and what one 1,000 USDC purchase changes in its capacity.
 
 using AirlockLibDepthCapacityPriceHarness as _AirlockCapacityPurchase;
 using AirlockLib as _CapacityPurchaseAirlockLib;
@@ -45,7 +45,7 @@ hook Sload address val _AirlockCapacityPurchase.currencies[KEY bytes32 id].vpamm
 }
 
 // The flags v4 reads from the low fourteen bits of the vpAMM hook's address, the ones ViFiFactory demands.
-definition MV_CAPACITY_PURCHASE_HOOK_FLAGS() returns mathint = 10400;
+definition MV_CAPACITY_PURCHASE_HOOK_FLAGS() returns mathint = 10408;
 
 // The core's eight external libraries.
 definition MV_CAPACITY_PURCHASE_CORE_LIBRARY(address a) returns bool =
@@ -57,7 +57,7 @@ definition MV_CAPACITY_PURCHASE_CORE_LIBRARY(address a) returns bool =
 definition MV_CAPACITY_PURCHASE_PLAIN_ADDRESS(address a) returns bool =
     to_mathint(a) > 65535 && a != _AirlockCapacityPurchase && !MV_CAPACITY_PURCHASE_CORE_LIBRARY(a);
 
-// The books a registration on the client's own NGN settings leaves: the supplies and the parked tokens.
+// The books near a registration on the client's NGN settings: supplies, and parked tokens with v4's rounding.
 function mvCapacityPurchaseBooks(bytes32 id) {
     address ft = _AirlockCapacityPurchase.fiatTokenOf(id);
     address rt = _AirlockCapacityPurchase.redemptionTokenOf(id);
@@ -71,10 +71,10 @@ function mvCapacityPurchaseBooks(bytes32 id) {
         "UNSAFE: the supplies the genesis set mints, a supply ratio of 1329");
     require(_AirlockCapacityPurchase.parkedFiatOf(id) == 49173000000000000000000004
         && _AirlockCapacityPurchase.parkedRedemptionOf(id) == 21820,
-        "UNSAFE: the parked books a registration leaves: the fiat neither pooled nor issued, and the RT dust");
+        "UNSAFE: the parked books with v4's rounding kept; the code's registration parks no RT");
 }
 
-// The vpAMM pool at the premium, as the registration opens it.
+// The vpAMM pool at the premium near genesis, v4's rounding kept in its legs.
 function mvCapacityPurchasePool(bytes32 id) {
     address pm = _AirlockCapacityPurchase.poolManagerOf();
     setupPoolManager(pm);
@@ -90,6 +90,7 @@ function mvCapacityPurchasePool(bytes32 id) {
     require(ghostSqrtPriceAtTick(-887220) == 4306310044
         && ghostSqrtPriceAtTick(887220) == 1457652066949847389969617340386294118487833376468,
         "SAFE: the two full-range prices at TickMath's own values, which the scene leaves to a monotone ghost");
+    vpammPinLedgerCVL(ghostCapacityPurchaseHook[id], pid, 49999999999999999978180, 3322499999999999999999996);
 }
 
 // The vpAMM key as the factory writes it, and the tokens, hook and PoolManager at addresses of their own.

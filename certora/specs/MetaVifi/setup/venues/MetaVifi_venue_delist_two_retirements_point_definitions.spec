@@ -68,7 +68,7 @@ function mvTwoDustRealRegistration(env e) {
         && ghostMvOneCurrencyZF256 == 49173000000000000000000004
         && ghostERC20TotalSupply256[ghostMvOneCurrencyFt] == 66450000000000000000000000
         && ghostERC20TotalSupply256[ghostMvOneCurrencyRt] == 50000000000000000000000,
-        "SCOPE: the token books and supplies a registration leaves");
+        "SCOPE: the supplies a registration mints; the token books with v4's rounding kept");
     // (config: config.toml ayc.gas.8453.0xbeef0e0834849acc03f0089f01f4f1eeb06873c9.write_gas)
     require(currentContract.ayc.params[_AycVenueA].writeGas == 690000
         // (config: config.toml ayc.gas.8453.0xbeef0e0834849acc03f0089f01f4f1eeb06873c9.write_gas)

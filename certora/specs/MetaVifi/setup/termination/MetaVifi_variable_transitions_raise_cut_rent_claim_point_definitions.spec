@@ -34,7 +34,8 @@ function mvRentDollarBooks() {
         "SCOPE: the core, one of the USDC's five holders, has the entry fees, the escrow and the rent left");
 }
 
-// The tokens the close leaves: the vpAMM pulled, the parked tokens burned, the rest still out.
+// The tokens after the close: the vpAMM pulled, the parked tokens burned, the rest still out. The raw units in the
+// pool are v4's residue: a close leaves an empty ledger, so this is not a state the code produces.
 function mvRentTokens() {
     address pm = _MetaVifi.poolManager();
     address ft = ghostMvOneCurrencyFt;
@@ -45,14 +46,16 @@ function mvRentTokens() {
     require(ERC20_ACCOUNT_BOUNDS(rt, _MetaVifi) && ERC20_ACCOUNT_BOUNDS(rt, pm)
         && ghostMvOneCurrencyXR256 == 2 && ghostERC20TotalSupply256[rt] == 2 && ghostERC20Balances128[rt][pm] == 2
         && ghostERC20Balances128[rt][_MetaVifi] == 0,
-        "SCOPE: the two raw redemption tokens the close's rounded pull leaves in the pool");
+        "SCOPE: two raw redemption tokens in the pool, v4's residue; a close leaves none");
     mvRealFiatHolders();
     require(ERC20_ACCOUNT_BOUNDS(ft, ghostMvRentSecondGuarantor)
         && ghostERC20TotalSupply256[ft] == MV_RENT_POOL_FT() + MV_RENT_SECOND_FT() + 22
         && ghostERC20Balances128[ft][ghostMvRentSecondGuarantor] == MV_RENT_SECOND_FT()
         && ghostERC20Balances128[ft][pm] == 22 && ghostERC20Balances128[ft][_MetaVifi] == 0,
-        "SCOPE: the fiat tokens are the stable pool's, the second Guarantor's and the 22 raw units the pull leaves");
+        "SCOPE: fiat tokens of the stable pool, the second Guarantor and v4's 22 raw units of dust");
     mvRealVpammAt(403954952341986701918866293598, 32581, 4);
+    vpammPinDrainedLedgerCVL(ghostMvOneCurrencyVpammKeyHooks, mvRealVpammPid(), 2, 22,
+        79939999999999999978180, 2078121090818113585185781);
 }
 
 // The stable pool after the seed, a purchase with 4,000,000 cNGN and the second Guarantor's deposit.

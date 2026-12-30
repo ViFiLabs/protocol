@@ -66,7 +66,11 @@ function mvTripFallPoolsAfterThePurchase() returns bool {
         && ghostMvOneCurrencySsammKeyCurrency0 == ghostMvOneCurrencyFt
         && ghostSsCvlReserve0128[ssHook] == 13954500000000000000000000 && ghostSsCvlWadScale064[ssHook] == 1
         && ghostSsCvlReserve1128[ssHook] == 13954500000000 && ghostSsCvlWadScale164[ssHook] == 1000000000000
-        && ghostSsCvlTotalShares256[ssHook] == 27909000000000000000000000;
+        && ghostSsCvlTotalShares256[ssHook] == 27909000000000000000000000
+        && ghostVpammReserve0128[ghostMvOneCurrencyVpammKeyHooks][pid] == 105954555555555555528180
+        && ghostVpammReserve1128[ghostMvOneCurrencyVpammKeyHooks][pid] == 1567889168417067694716609
+        && ghostVpammLastPrice0128[ghostMvOneCurrencyVpammKeyHooks][pid] == 0
+        && ghostVpammLastPrice1128[ghostMvOneCurrencyVpammKeyHooks][pid] == 0;
 }
 
 // The sale's start: the deployment's surroundings and the state the purchase leaves.

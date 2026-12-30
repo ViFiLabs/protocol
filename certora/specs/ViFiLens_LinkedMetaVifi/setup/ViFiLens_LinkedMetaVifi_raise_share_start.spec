@@ -14,7 +14,8 @@ methods {
 // The need of the start's loss: 65,000 USDC less the free float of 10,504.699248 and the headroom of 50,000.
 definition LENS_START_NEED() returns mathint = 4495300752;
 
-// The currency's books as its registration leaves them, and the pool position's legs
+// The currency's books near genesis, and the pool's legs. v4's rounding is kept, so this is not a state the code
+// produces.
 function pinLensStartCurrency(env e, bytes32 id) {
     DataTypes.Currency c = _MetaVifi.currency(e, id);
     require(!c.terminated && !c.ftIsCurrency0 && c.ft != 0 && c.rt != 0 && c.ft != c.rt,
@@ -24,12 +25,12 @@ function pinLensStartCurrency(env e, bytes32 id) {
     require(c.sU == 100000 * 10^6 && c.hU == 0 && c.qU == 0 && c.bU == 0,
         "SCOPE: the escrow of the provision, its hub moved into it, and no fee or rent yet");
     require(c.zF == 49173000000000000000000004 && c.zR == 21820 && c.xR == 49999999999999999978180,
-        "SCOPE: the parked books a registration leaves");
-    require(ghostLensShareRedemptionLeg(_MetaVifi.poolManager(), c.vpammKey.currency0, c.vpammKey.currency1,
-            c.vpammKey.fee, c.vpammKey.tickSpacing, c.vpammKey.hooks, false, _MetaVifi) == 49999999999999999978180
-        && ghostLensShareFiatLeg(_MetaVifi.poolManager(), c.vpammKey.currency0, c.vpammKey.currency1,
-            c.vpammKey.fee, c.vpammKey.tickSpacing, c.vpammKey.hooks, false, _MetaVifi) == 3322499999999999999999996,
-        "SCOPE: the two legs the genesis position holds");
+        "SCOPE: the parked books near genesis, v4's rounding kept");
+    require(ghostLensShareRedemptionLeg(c.vpammKey.currency0, c.vpammKey.currency1, c.vpammKey.fee,
+            c.vpammKey.tickSpacing, c.vpammKey.hooks, false) == 49999999999999999978180
+        && ghostLensShareFiatLeg(c.vpammKey.currency0, c.vpammKey.currency1, c.vpammKey.fee,
+            c.vpammKey.tickSpacing, c.vpammKey.hooks, false) == 3322499999999999999999996,
+        "SCOPE: the two legs of the ledger near genesis, v4's rounding kept");
     require(ghostOptimalR(13954500 * 10^18, 49999999999999999978180, 3322499999999999999999996, 1329 * 10^18)
         == 9884033678782713277007, "SAFE: the exit root the code computes at these books");
     require(ghostLensShareCapacity(21820, 49173000000000000000000004, 1329 * 10^18, 40115966321217286701173,
