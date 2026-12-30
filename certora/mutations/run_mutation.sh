@@ -150,13 +150,22 @@ cp "$MUT" "$TARGET"
 echo "[run_mutation] applied $MUT over $TARGET"
 [ -z "$COMPANION" ] || echo "[run_mutation] applied $COMPANION_SOL over $COMPANION"
 echo "[run_mutation] certoraRun $CONF --rule $RULES $SANITY $*"
-certoraRun "$CONF" --rule $RULES $SANITY "$@"
-status=$?
+OUT="$(mktemp)" || exit 1
+PYTHONUNBUFFERED=1 certoraRun "$CONF" --rule $RULES $SANITY "$@" | tee "$OUT"
+status=${PIPESTATUS[0]}
+# certoraRun also exits nonzero on a compile or tool error, so a kill needs a reported violation.
+VIOLATION=""
+grep -qE 'Violations were found|(^|[^A-Za-z_])(Violated|VIOLATED)([^A-Za-z_]|$)' "$OUT" && VIOLATION=1
+rm -f "$OUT"
 
 restore
 trap - EXIT INT TERM
 git -C "$TARGET_DIR" diff --quiet -- "$TARGET_BASE" || { echo "error: $TARGET did not restore cleanly"; exit 1; }
 [ -z "$COMPANION" ] || git -C "$COMPANION_DIR" diff --quiet -- "$COMPANION_BASE" \
     || { echo "error: $COMPANION did not restore cleanly"; exit 1; }
+if [ "$status" -ne 0 ] && [ -z "$VIOLATION" ]; then
+    echo "[run_mutation] error: certoraRun failed and reported no violation (a compile or tool error): the mutant is not decided, this is not a kill"
+    exit $status
+fi
 echo "[run_mutation] done: rule VIOLATED on the mutated source = mutant Killed"
 exit $status
