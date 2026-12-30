@@ -145,12 +145,13 @@ contract vpAMMHookTest is ForkFixture {
             Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
                 | Hooks.BEFORE_DONATE_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
         );
+        address beacon = address(_ssammBeaconFor(address(metaVifi)));
         vm.expectRevert(
             abi.encodeWithSelector(
                 Errors.Factory__HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
         );
-        new ViFiFactory(metaVifi, MAX_GAMMA, wrong, address(oracleGate));
+        new ViFiFactory(metaVifi, MAX_GAMMA, wrong, address(oracleGate), beacon);
     }
 
     /// @notice The factory refuses a zero door: the zero address carries none of the door's five bits.
@@ -159,10 +160,11 @@ contract vpAMMHookTest is ForkFixture {
             Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
                 | Hooks.BEFORE_DONATE_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
         );
+        address beacon = address(_ssammBeaconFor(address(metaVifi)));
         vm.expectRevert(
             abi.encodeWithSelector(Errors.Factory__HookPermissionsMismatch.selector, address(0), uint160(0), expected)
         );
-        new ViFiFactory(metaVifi, MAX_GAMMA, address(0), address(oracleGate));
+        new ViFiFactory(metaVifi, MAX_GAMMA, address(0), address(oracleGate), beacon);
     }
 
     /// @notice A door built for the zero address, which its constructor takes, is refused by the factory.
@@ -174,12 +176,13 @@ contract vpAMMHookTest is ForkFixture {
         assertEq(address(orphan), mined, "the orphan door deployed at the mined salt");
         assertEq(orphan.metaVifi(), address(0), "and admits no core");
 
+        address beacon = address(_ssammBeaconFor(address(metaVifi)));
         vm.expectRevert(
             abi.encodeWithSelector(
                 Errors.Factory__vpAMMHookMetaVifiMismatch.selector, address(orphan), address(0), address(metaVifi)
             )
         );
-        new ViFiFactory(metaVifi, MAX_GAMMA, address(orphan), address(oracleGate));
+        new ViFiFactory(metaVifi, MAX_GAMMA, address(orphan), address(oracleGate), beacon);
     }
 
     /// @notice The broadcast route `DeployVifi` runs: mine against the canonical CREATE2 proxy, then
@@ -203,12 +206,13 @@ contract vpAMMHookTest is ForkFixture {
         assertEq(address(foreign), mined, "the foreign door deployed at the mined salt");
         assertEq(foreign.metaVifi(), otherCore, "and admits the other core");
 
+        address beacon = address(_ssammBeaconFor(address(metaVifi)));
         vm.expectRevert(
             abi.encodeWithSelector(
                 Errors.Factory__vpAMMHookMetaVifiMismatch.selector, address(foreign), otherCore, address(metaVifi)
             )
         );
-        new ViFiFactory(metaVifi, MAX_GAMMA, address(foreign), address(oracleGate));
+        new ViFiFactory(metaVifi, MAX_GAMMA, address(foreign), address(oracleGate), beacon);
     }
 
     /// @notice `registerCurrency` refuses a vpAMM key that names no hook, or a door other than

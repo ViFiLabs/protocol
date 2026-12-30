@@ -17,6 +17,7 @@ import {VpammReads} from "test/utils/VpammReads.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -117,6 +118,7 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal premium;
     GenesisMath.Genesis internal g;
     uint256 internal hookSalt;
+    HookBeacon internal ssammBeacon;
 
     address internal lp = makeAddr("lp");
     address internal issuer;
@@ -169,7 +171,10 @@ contract SepoliaDeploymentTest is Test {
         assertEq(address(Deploy.getvpAMMHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
         rateSource = Deploy.oracleGate(address(governance));
         Deploy.bindOracleGate(governance, address(rateSource));
-        factory = Deploy.factory(meta, MAX_GAMMA, door, address(rateSource));
+        (, uint256 logicSalt) = Deploy.minessAMMLogic(address(this), address(meta), 0);
+        ssammBeacon =
+            Deploy.ssammHookBeacon(address(meta), address(Deploy.ssammLogic(address(meta), bytes32(logicSalt))));
+        factory = Deploy.factory(meta, MAX_GAMMA, door, address(rateSource), address(ssammBeacon));
         Deploy.bindGovernance(governance, meta);
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);
@@ -253,11 +258,8 @@ contract SepoliaDeploymentTest is Test {
         id = keeper.createCurrency(p, permit);
     }
 
-    /// @dev One mined hook per currency, against this test contract because under `forge test`
-    /// the create really is sent by it — the script path mines against `CREATE2_PROXY`
-    /// instead, and `Deploy.minessAMMHook` takes the deployer as an argument for exactly that
-    /// reason.
-    /// @dev The currency's VARQ hook (D107), mined the same way against this test contract.
+    /// @dev The currency's VARQ hook (D107), mined against this test contract because under `forge test` the
+    /// create really is sent by it -- the script path mines against `CREATE2_PROXY` instead.
     function _deployVARQHook() internal returns (VARQHook fresh) {
         address pm = address(meta.poolManager());
         (address candidate, uint256 salt) =
@@ -267,10 +269,11 @@ contract SepoliaDeploymentTest is Test {
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
     }
 
+    /// @dev One mined proxy of the ssAMM beacon per currency.
     function _deployHookFor(uint256 a) internal returns (ssAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), address(meta), a, 7 days, hookSalt);
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(ssammBeacon, a, 7 days, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.ssammHook(address(meta), a, 7 days, bytes32(salt));
+        fresh = Deploy.ssammHook(ssammBeacon, a, 7 days, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
     }
 

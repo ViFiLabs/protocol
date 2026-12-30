@@ -39,7 +39,7 @@ contract MockHookLogic is BaseHook, LogicId, IHookLogic {
         return 1;
     }
 
-    function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
+    function getHookPermissions() public pure virtual override returns (Hooks.Permissions memory p) {
         p.beforeInitialize = true;
         p.beforeAddLiquidity = true;
     }
@@ -56,6 +56,20 @@ contract MockHookLogicV2 is MockHookLogic {
 
     function version() external pure override returns (uint256) {
         return 2;
+    }
+}
+
+/// @dev Test-only hook logic with the ssAMM's permission bits, of whatever kind it is built with. Its
+/// initialize stores no amplification and no commitment lock
+contract MockSsammFlagsLogic is MockHookLogic {
+    constructor(address core, DataTypes.UpgradeKind kind) MockHookLogic(core, kind) {}
+
+    function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
+        p.beforeInitialize = true;
+        p.beforeAddLiquidity = true;
+        p.beforeRemoveLiquidity = true;
+        p.beforeSwap = true;
+        p.beforeSwapReturnDelta = true;
     }
 }
 

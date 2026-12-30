@@ -19,6 +19,7 @@ import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {PlainLogic} from "test/utils/UpgradeMocks.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 
 /// @notice The selectors and return sizes of the contracts around the core that another contract has built in: the
 /// three hooks, the keeper, the factory, the oracle gate and its zk verifier, and of the hook beacon
@@ -92,6 +93,10 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         _read(hook, 0x9d0ee77b, abi.encode(Addresses.CNGN), WORD); // wadScale(address)
         _read(hook, 0x455611f2, "", WORD); // amplification()
         _read(hook, 0x56ca5851, "", WORD); // commitmentLock()
+        _read(hook, 0x1feeece2, "", WORD); // currencyId()
+        assertEq(_addressAt(_read(hook, 0xd003d695, "", WORD), 0), address(meta), "metaVifi()");
+        // upgradeId(), which the beacon reads of a logic it is given
+        _read(hook, 0xa233aa9c, "", 3 * WORD);
     }
 
     /// @dev Called by the core, except claimEscrow, which the keeper calls, and bindCurrency, which the factory calls
@@ -112,8 +117,15 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         _refused(hook, 0xb8dc491b, abi.encode(address(meta), issuer), notCore); // sweep(address,address)
         // claimEscrow(address)
         _refused(hook, 0xf9b0631e, abi.encode(issuer), abi.encodeWithSelector(Errors.ssAMM__NotKeeper.selector));
-        // bindCurrency(address,bytes32)
-        _refused(hook, 0xc08ab6ff, abi.encode(meta, id), abi.encodeWithSelector(Errors.ssAMM__AlreadyBound.selector));
+        // bindCurrency(bytes32)
+        _refused(hook, 0x6c0e1c91, abi.encode(id), abi.encodeWithSelector(Errors.ssAMM__NotFactory.selector));
+        // initialize(bytes), the call every beacon proxy's constructor makes and nobody can make again
+        _refused(
+            hook,
+            0x439fab91,
+            abi.encode(abi.encode(uint256(1_000), uint256(SSAMM_TAU))),
+            abi.encodeWithSelector(Initializable.InvalidInitialization.selector)
+        );
     }
 
     /// @dev The sizes the core's libraries and the keeper decode from calls that move state, read as the caller. The
@@ -241,6 +253,8 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         address factory = address(factory_);
         assertEq(_addressAt(_read(factory, 0x9ae079fb, "", WORD), 0), address(vpammDoor), "vpammHook()");
         _read(factory, 0x6059cc08, abi.encode(id), 2 * WORD); // seedAmounts(bytes32)
+        // ssammBeacon(), which the deploy scripts read
+        assertEq(_addressAt(_read(factory, 0x402a36de, "", WORD), 0), address(ssammBeacons[address(meta)]));
         // createCurrency((string,address,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,
         // uint256,address,address,uint24,int24))
         _refused(factory, 0xec7c4655, abi.encode(params), abi.encodeWithSelector(Errors.Factory__NotKeeper.selector));

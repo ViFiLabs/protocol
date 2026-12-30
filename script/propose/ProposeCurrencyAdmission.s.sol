@@ -85,7 +85,7 @@ contract ProposeCurrencyAdmission is ScriptUtils {
     }
 
     /// @dev Each refusal names the step that fixes it before a batch is written.
-    function _checkPrerequisites(Context memory c, uint256 ssammSalt, uint256 varqSalt) internal view {
+    function _checkPrerequisites(Context memory c, uint256 ssammSalt, uint256 varqSalt) internal {
         Deploy.checkAdmissionHooks(
             c.params.ssammHook,
             c.params.varqHook,

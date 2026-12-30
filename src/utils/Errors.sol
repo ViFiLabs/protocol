@@ -271,6 +271,14 @@ library Errors {
     error Factory__VARQHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
     /// @notice The VARQ hook was built for a USDC other than the core's.
     error Factory__VARQHookUsdcMismatch(address hook, address hookUsdc, address usdc);
+    /// @notice A hook beacon was built for a core other than this factory's.
+    error Factory__BeaconMetaVifiMismatch(address beacon, address beaconMetaVifi, address metaVifi);
+    /// @notice A hook beacon was built for another kind of contract than the hook it is meant to deploy.
+    error Factory__BeaconKindMismatch(address beacon, DataTypes.UpgradeKind kind, DataTypes.UpgradeKind expected);
+    /// @notice A hook beacon's v4 permission bits are not those of the hook it is meant to deploy.
+    error Factory__BeaconFlagsMismatch(address beacon, uint160 flags, uint160 expected);
+    /// @notice The hook was not deployed by the factory's beacon for that kind of hook.
+    error Factory__HookNotProxy(address hook);
 
     error Lens__ZeroMetaVifi();
 
@@ -305,22 +313,26 @@ library Errors {
 
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
+    /// @notice DEPRECATED: the core is fixed in the hook's logic, so a bind names no core
     error ssAMM__ZeroMetaVifi();
     error ssAMM__NotKeeper();
     error ssAMM__NothingEscrowed();
     error ssAMM__EscrowRefused();
     error ssAMM__ZeroAmplification();
-    /// @notice A pool naming this hook was initialized by an address other than the core's bound factory
+    /// @notice initialize was given a config that is not the hook's two parameters
+    error ssAMM__ConfigLength(uint256 length);
+    /// @notice A pool naming this hook was initialized, or the hook was bound, by an address other than the core's
+    /// bound factory
     error ssAMM__NotFactory();
     error ssAMM__NoLiquidityToAdd();
     error ssAMM__InsufficientShares();
     error ssAMM__UnsupportedDecimals(address token, uint8 tokenDecimals);
     /// @notice bindCurrency was called a second time
     error ssAMM__AlreadyBound();
-    /// @notice bindCurrency was called by an address other than the one that initialized this hook's pool
+    /// @notice DEPRECATED: bindCurrency admits the core's bound factory - see ssAMM__NotFactory
     error ssAMM__NotInitializer();
     /// @notice A function only the core may call was called by someone else. An unbound hook refuses every
-    /// caller, since its core is still zero
+    /// caller, the core included
     error ssAMM__NotMetaVifi();
     /// @notice The hook was asked to run a PoolManager callback; it never opens a lock of its own
     error ssAMM__NoUnlock();

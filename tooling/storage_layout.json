@@ -1384,5 +1384,322 @@
     }
    }
   }
+ },
+ "ssAMMHook": {
+  "storage": [
+   {
+    "label": "_poolKey",
+    "slot": 0,
+    "offset": 0,
+    "type": {
+     "type": "struct PoolKey",
+     "encoding": "inplace",
+     "bytes": 96,
+     "members": [
+      {
+       "label": "currency0",
+       "slot": 0,
+       "offset": 0,
+       "type": {
+        "type": "Currency",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "currency1",
+       "slot": 1,
+       "offset": 0,
+       "type": {
+        "type": "Currency",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "fee",
+       "slot": 1,
+       "offset": 20,
+       "type": {
+        "type": "uint24",
+        "encoding": "inplace",
+        "bytes": 3
+       }
+      },
+      {
+       "label": "tickSpacing",
+       "slot": 1,
+       "offset": 23,
+       "type": {
+        "type": "int24",
+        "encoding": "inplace",
+        "bytes": 3
+       }
+      },
+      {
+       "label": "hooks",
+       "slot": 2,
+       "offset": 0,
+       "type": {
+        "type": "contract IHooks",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      }
+     ]
+    }
+   },
+   {
+    "label": "wadScale0",
+    "slot": 3,
+    "offset": 0,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "wadScale1",
+    "slot": 3,
+    "offset": 8,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "s_amplification",
+    "slot": 3,
+    "offset": 16,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "s_commitmentLock",
+    "slot": 3,
+    "offset": 24,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "reserve0",
+    "slot": 4,
+    "offset": 0,
+    "type": {
+     "type": "uint128",
+     "encoding": "inplace",
+     "bytes": 16
+    }
+   },
+   {
+    "label": "reserve1",
+    "slot": 4,
+    "offset": 16,
+    "type": {
+     "type": "uint128",
+     "encoding": "inplace",
+     "bytes": 16
+    }
+   },
+   {
+    "label": "totalShares",
+    "slot": 5,
+    "offset": 0,
+    "type": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "shares",
+    "slot": 6,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "currencyId",
+    "slot": 7,
+    "offset": 0,
+    "type": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "rentDebtOf",
+    "slot": 8,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "rentPendingOf",
+    "slot": 9,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "pendingShares",
+    "slot": 10,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "unlockAt",
+    "slot": 11,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "totalPending",
+    "slot": 12,
+    "offset": 0,
+    "type": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "escrow0Of",
+    "slot": 13,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "escrow1Of",
+    "slot": 14,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "escrowTotal0",
+    "slot": 15,
+    "offset": 0,
+    "type": {
+     "type": "uint128",
+     "encoding": "inplace",
+     "bytes": 16
+    }
+   },
+   {
+    "label": "escrowTotal1",
+    "slot": 15,
+    "offset": 16,
+    "type": {
+     "type": "uint128",
+     "encoding": "inplace",
+     "bytes": 16
+    }
+   }
+  ],
+  "namespaces": {}
  }
 }

@@ -65,7 +65,7 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 interface IssAMMHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
-    function bindCurrency(address metaVifi, bytes32 id) external;
+    function bindCurrency(bytes32 id) external;
     function settleRent(address holder) external returns (uint256 owed);
     /// @notice Returns the pool's invariant D, WAD. The core reads theta as this over the currency's genesis D
     /// @dev A swap moves it, so it is not a price. Every ssAMM curve keeps these rules, or theta and every path that

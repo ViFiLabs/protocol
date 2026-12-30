@@ -2,10 +2,12 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {ssAMMSlots} from "test/utils/ssAMMSlots.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
+import {IHookLogic} from "src/interfaces/IHookLogic.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 
 /// @notice The ssAMM hook's invariantD over any reserves, scales and amplification, held to readD taken over the
@@ -23,11 +25,33 @@ contract ssAMMHookInvariantDTest is Test {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
     address internal constant HOOK = address(FLAGS | (uint160(0x4444) << 144));
+    address internal constant LOGIC = address(FLAGS | (uint160(0x5555) << 144));
 
-    /// @dev A hook at a flagged address with the amplification a. Its pool is not initialized
+    HookBeacon internal beacon;
+
+    /// @dev This test stands in for the core the logic is built for: it answers the two calls a logic makes
+    /// where it is built
+    function upgrader() external view returns (address) {
+        return address(this);
+    }
+
+    function poolManager() external pure returns (address) {
+        return address(0xB0B);
+    }
+
+    function setUp() public {
+        deployCodeTo("src/hooks/ssAMMHook.sol:ssAMMHook", abi.encode(address(this)), LOGIC);
+        beacon = new HookBeacon(address(this), DataTypes.UpgradeKind.ssAMMHook, FLAGS, LOGIC);
+    }
+
+    /// @dev A beacon proxy at a flagged address with the amplification a. Its pool is not initialized
     function _hook(uint256 a) internal returns (ssAMMHook) {
-        bytes memory args = abi.encode(IPoolManager(address(0xB0B)), address(this), a, COMMITMENT_LOCK);
-        deployCodeTo("src/hooks/ssAMMHook.sol:ssAMMHook", args, HOOK);
+        bytes memory initialization = abi.encodeCall(IHookLogic.initialize, (abi.encode(a, COMMITMENT_LOCK)));
+        deployCodeTo(
+            "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol:BeaconProxy",
+            abi.encode(address(beacon), initialization),
+            HOOK
+        );
         return ssAMMHook(HOOK);
     }
 
@@ -51,8 +75,8 @@ contract ssAMMHookInvariantDTest is Test {
         uint256 shape
     ) public {
         shape %= 6;
-        // The constructor refuses a zero amplification.
-        a = bound(a, 1, type(uint256).max);
+        // initialize refuses a zero amplification and one above uint64.
+        a = bound(a, 1, type(uint64).max);
         if (shape == 1) r0 = 0;
         if (shape == 2) r1 = 0;
         if (shape == 3) (r0, r1) = (0, 0);
@@ -74,7 +98,7 @@ contract ssAMMHookInvariantDTest is Test {
     }
 
     function test_fuzz_invariantD_equalReservesReadTwiceOne(uint256 a, uint128 r) public {
-        ssAMMHook h = _hook(bound(a, 1, type(uint256).max));
+        ssAMMHook h = _hook(bound(a, 1, type(uint64).max));
         ssAMMSlots.store(h, SCALE_18DP, SCALE_18DP, r, r);
         assertEq(h.invariantD(), 2 * uint256(r), "2x");
     }
@@ -104,12 +128,9 @@ contract ssAMMHookInvariantDTest is Test {
         assertEq(h.invariantD(), dReverse, "the reverse order's invariant");
     }
 
-    /// @dev The largest amplification overflows the solver in both orders
+    /// @dev The largest amplification with the largest reserves and scales overflows the solver in both orders
     function test_invariantD_readsTheSumWhenNeitherOrderSettles() public {
-        ssAMMHook h = _hook(type(uint256).max);
-        ssAMMSlots.store(h, SCALE_18DP, SCALE_6DP, 1e18, 2e6);
-        assertEq(h.invariantD(), 3e18, "the sum");
-
+        ssAMMHook h = _hook(type(uint64).max);
         ssAMMSlots.store(h, type(uint64).max, type(uint64).max, type(uint128).max, 1);
         assertEq(h.invariantD(), (uint256(type(uint128).max) + 1) * type(uint64).max, "the sum of the largest reserve");
     }
