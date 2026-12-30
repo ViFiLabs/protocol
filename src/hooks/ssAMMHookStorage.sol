@@ -14,9 +14,10 @@ abstract contract ssAMMHookStorage {
     uint64 internal wadScale0;
     uint64 internal wadScale1;
 
-    /// @dev The pool's amplification, and the commitment lock in seconds. Written once by initialize
-    uint64 internal s_amplification;
-    uint64 internal s_commitmentLock;
+    /// @notice Returns the pool's amplification, set by initialize
+    uint64 public amplification;
+    /// @notice Returns how long, in seconds, a Guarantor's shares stay in the pool after they ask to withdraw
+    uint64 public commitmentLock;
 
     /// @dev Both legs in token units, never WAD: the FT is 18 dp and the fiat leg may be 6. Packed into
     /// one slot; a write that would exceed uint128 reverts rather than truncating the ledger.

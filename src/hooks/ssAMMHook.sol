@@ -100,8 +100,8 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
     function initialize(bytes calldata config) external initializer {
         (uint64 a, uint64 lock) = abi.decode(config, (uint64, uint64));
         if (a == 0) revert Errors.ssAMM__ZeroAmplification();
-        s_amplification = a;
-        s_commitmentLock = lock;
+        amplification = a;
+        commitmentLock = lock;
     }
 
     /// @dev Admits only the factory bound to the hook's core, read at the call, so a stranger cannot bind
@@ -143,7 +143,7 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
         if (amount0 == 0 || amount1 == 0) revert Errors.ssAMM__NoLiquidityToAdd();
 
         (uint256 r0, uint256 r1) = (reserve0, reserve1);
-        uint256 a = s_amplification;
+        uint256 a = amplification;
         uint256 dAfter = ssAMMMath.d(_toWad(true, r0 + amount0), _toWad(false, r1 + amount1), a);
         // Pending shares still own reserves, so a joiner is priced against the whole supply, not the
         // active shares alone; otherwise the joiner would take a slice of the pending owners' reserves.
@@ -297,7 +297,7 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
         totalShares -= sharesOut;
         pendingShares[owner] += sharesOut;
         totalPending += sharesOut;
-        unlocksAt = block.timestamp + s_commitmentLock;
+        unlocksAt = block.timestamp + commitmentLock;
         unlockAt[owner] = unlocksAt;
 
         // Re-base the debt onto the shares still active, as _mint does. What the moved shares earned
@@ -634,7 +634,7 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
         (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
         // invariantD solves D on the stored reserves in key order first, so a swap whose stored state that solve
         // cannot settle reverts here.
-        ssAMMMath.d(_toWad(true, reserve0), _toWad(false, reserve1), s_amplification);
+        ssAMMMath.d(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
         // The core's theta reads this pool's invariant, so the core re-measures it after every swap.
         IThetaSync(i_core).syncTheta(currencyId);
 
@@ -666,7 +666,7 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
         _toWad(exactInput == zeroForOne, uint256(exactInput ? -amountSpecified : amountSpecified));
         if (specifiedWad > MAX_SWAP_AMOUNT) revert Errors.ssAMM__SwapAmountTooLarge();
 
-        uint256 a = s_amplification;
+        uint256 a = amplification;
         uint256 rInWad = _toWad(zeroForOne, rIn);
         uint256 rOutWad = _toWad(!zeroForOne, rOut);
         uint256 dInvariant = ssAMMMath.d(rInWad, rOutWad, a);
@@ -741,16 +741,6 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
         return i_core;
     }
 
-    /// @notice Returns the pool's amplification, set by initialize
-    function amplification() external view returns (uint256) {
-        return s_amplification;
-    }
-
-    /// @notice Returns how long, in seconds, a Guarantor's shares stay in the pool after they ask to withdraw
-    function commitmentLock() external view returns (uint256) {
-        return s_commitmentLock;
-    }
-
     /// @notice Returns both reserves in token units, in the key's currency order
     function reserves() external view returns (uint256 r0, uint256 r1) {
         return (reserve0, reserve1);
@@ -790,6 +780,6 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
     /// that settles neither way reads the sum of its reserves. The invariant never exceeds that sum, so that
     /// fallback cannot read low, and a dust pool's sum is dust. An empty or one-sided pool reads zero
     function invariantD() external view returns (uint256) {
-        return ssAMMMath.readD(_toWad(true, reserve0), _toWad(false, reserve1), s_amplification);
+        return ssAMMMath.readD(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
     }
 }

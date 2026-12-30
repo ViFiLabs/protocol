@@ -1470,7 +1470,7 @@
     }
    },
    {
-    "label": "s_amplification",
+    "label": "amplification",
     "slot": 3,
     "offset": 16,
     "type": {
@@ -1480,7 +1480,7 @@
     }
    },
    {
-    "label": "s_commitmentLock",
+    "label": "commitmentLock",
     "slot": 3,
     "offset": 24,
     "type": {
