@@ -552,6 +552,22 @@ contract VARQHookTest is ForkFixture {
         assertEq(fresh.currencyId(), id, "the first binding stands");
     }
 
+    /// @notice A proxy that a currency uses serves no other: the mine passes over it and the deploy refuses its
+    /// salt.
+    function test_varqHook_refusesAProxyThatIsBound() public {
+        HookBeacon beacon = HookBeacon(factory.varqBeacon());
+        (, uint256 salt) = Deploy.mineVARQHook(beacon, 0);
+        VARQHook hook = Deploy.varqHook(beacon, bytes32(salt));
+        vm.prank(address(factory));
+        hook.bind(id);
+
+        (, uint256 next) = Deploy.mineVARQHook(beacon, salt);
+        assertGt(next, salt, "the bound proxy is passed over");
+
+        vm.expectRevert(bytes("hook already bound"));
+        Deploy.varqHook(beacon, bytes32(salt));
+    }
+
     /// @notice Only the core may ask the hook to pay: the callback takes from the PoolManager.
     function test_varqCallback_refusesAnyoneButTheCore() public {
         vm.expectRevert(Errors.VARQ__NotMetaVifi.selector);
