@@ -433,7 +433,7 @@ contract ssAMMHookTest is ForkFixture {
     function test_ssammHook_reusesProxiesAnotherCallerDeployedFirst() public {
         HookBeacon beacon = _ssammBeaconFor(address(rentStub));
         bytes memory config = abi.encode(SSAMM_A, SSAMM_TAU);
-        uint256 start = Deploy.ssammStartSalt("FRONTRUN");
+        uint256 start = Deploy.hookStartSalt("FRONTRUN");
         (address first, uint256 firstSalt) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, start);
 
         uint256 salt = start;
@@ -469,18 +469,18 @@ contract ssAMMHookTest is ForkFixture {
     }
 
     /// @dev Two currencies with the same parameters start their mines apart, so they get proxies of their own.
-    function test_ssammStartSalt_keepsCurrenciesWithEqualParametersApart() public {
+    function test_hookStartSalt_keepsCurrenciesWithEqualParametersApart() public {
         HookBeacon beacon = _ssammBeaconFor(address(rentStub));
-        (address ngn,) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, Deploy.ssammStartSalt("NGN"));
-        (address ars,) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, Deploy.ssammStartSalt("ARS"));
+        (address ngn,) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, Deploy.hookStartSalt("NGN"));
+        (address ars,) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, Deploy.hookStartSalt("ARS"));
         assertTrue(ngn != ars, "two proxies");
     }
 
     /// @dev The deploy checks compute the proxy's creation code from this checkout rather than ask the beacon.
-    function test_ssammProxyInitCodeHash_matchesTheBeacons() public {
+    function test_hookProxyInitCodeHash_matchesTheBeacons() public {
         HookBeacon beacon = _ssammBeaconFor(address(rentStub));
         assertEq(
-            Deploy.ssammProxyInitCodeHash(address(beacon), SSAMM_A, SSAMM_TAU),
+            Deploy.hookProxyInitCodeHash(address(beacon), Deploy.ssammConfig(SSAMM_A, SSAMM_TAU)),
             beacon.initCodeHash(abi.encode(SSAMM_A, SSAMM_TAU)),
             "the same creation code"
         );

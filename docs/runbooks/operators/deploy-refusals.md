@@ -139,8 +139,8 @@ Source: `script/interactions/SignIssuerPermit.s.sol`, `script/helpers/Deploy.sol
 | `deadline` | `PERMIT_DEADLINE` is not later than the block time. | Pass a later unix time. It must also outlast the Curator's delay. |
 | `ssamm hook has no code`, `varq hook has no code` | A hook address has no code. | Deploy the hooks first. |
 | `ssamm hook bits`, `varq hook bits` | The address does not carry the hook's permission bits. | Pass the address `deploy-currency-hooks` printed. |
-| `ssamm beacon code`, `ssamm logic code` | The factory's ssAMM beacon, or the logic the beacon runs, is not this checkout's build for this core. | Check out the release tag that the live beacon and logic were built from. Do not sign for code you cannot rebuild. |
-| `ssamm hook proxy` | The ssAMM address is not a proxy that the factory's beacon deployed. | Pass the address `deploy-currency-hooks` printed. |
+| `ssamm beacon code`, `ssamm logic code`, `varq beacon code`, `varq logic code` | A beacon of the factory, or the logic the beacon runs, is not this checkout's build for this core. | Check out the release tag that the live beacon and logic were built from. Do not sign for code you cannot rebuild. |
+| `ssamm hook proxy`, `varq hook proxy` | The address is not a proxy that the factory's beacon for that hook deployed. | Pass the address `deploy-currency-hooks` printed. |
 | `ssamm hook params` | The proxy does not hold the amplification and the commitment lock of the currency file. The beacon ran another logic when the proxy was deployed. | Run `deploy-currency-hooks` again. It passes over this proxy and prints a new salt. |
 | `ssamm hook address`, `varq hook address` | The CREATE2 address recomputed from the salt differs from the one passed. | Pass the matching address and salt, `SSAMM_SALT` and `VARQ_SALT`. Do not sign for an address you cannot recompute. |
 | `typed data digest` | The typed data the script built does not hash to the permit's digest, so no file is written. | Do not sign. The script and the Permit2 digest disagree, which is a bug: report it. |
@@ -154,7 +154,6 @@ Source: `script/deploy/DeployCurrencyHooks.s.sol`, `script/helpers/Deploy.sol`.
 | `keeper`, `core`, `rwa` | The address has no code. | Check `KEEPER` and the currency file. |
 | `commitment_lock` | `[currency.ssamm].commitment_lock` is outside the compiled range. | Fix the currency file before the mine, because the factory refuses it only after the deploy. |
 | `poolmanager` | The chain has no PoolManager. | Check `CHAIN_ID`. |
-| `create2 proxy` | The CREATE2 proxy call for the VARQ hook failed. A front-runner copied the calldata and deployed the hook first. | Rerun with `SSAMM_SALT` and `VARQ_SALT` set to the salts the failed run printed. The script reuses both addresses. |
 | `no hook salt in HOOK_MINE_LIMIT` | The mine found no salt in its search limit. | Run the recipe again. |
 
 ## `propose-currency-admission`
@@ -164,7 +163,7 @@ Source: `script/propose/ProposeCurrencyAdmission.s.sol`, `script/helpers/Deploy.
 | Message | Cause | Fix |
 |---|---|---|
 | `keeper`, `oracle zk`, `rwa` | The address has no code. | Check `KEEPER` and the currency file. |
-| `ssamm hook has no code`, `varq hook has no code`, `ssamm hook bits`, `varq hook bits`, `ssamm beacon code`, `ssamm logic code`, `ssamm hook proxy`, `ssamm hook address`, `ssamm hook params`, `varq hook address` | The hook check of `sign-issuer-permit`, run again. | See the `sign-issuer-permit` rows. |
+| `ssamm hook has no code`, `varq hook has no code`, `ssamm hook bits`, `varq hook bits`, `ssamm beacon code`, `ssamm logic code`, `ssamm hook proxy`, `ssamm hook address`, `ssamm hook params`, `varq beacon code`, `varq logic code`, `varq hook proxy`, `varq hook address` | The hook check of `sign-issuer-permit`, run again. | See the `sign-issuer-permit` rows. |
 | `ssamm hook bound`, `varq hook bound`, `ssamm pool bound`, `varq pool bound` | The hook already serves a currency or a pool. | Deploy new hooks with a fresh salt. |
 | `currency already registered on the gate` | The gate already holds this currency's rate. | The currency is admitted, or an admission half ran. Check `OracleGate` before you go on. |
 | `float short of the vault leg: run fund-float` | `deployableFloat()` is below 90% of the provision. | Fund the float (`fund-float`) with more than the provision, because the entry fee and the buffer come out of the deposit. |
@@ -197,7 +196,7 @@ Source: `src/oracle/OracleGate.sol`, `src/ViFiFactory.sol`, `src/VifiKeeper.sol`
 | `Oracle__NotAuthorized(address caller, bytes4 selector)` (the gate), `Keeper__NotAuthorized(address caller, bytes4 selector)` (`VifiKeeper`), `AccessManagerUnauthorizedCall(address caller, address target, bytes4 selector)` (`VifiGovernance`) | The sender is not the Curator Safe, or the Curator has a delay and called the target directly. | Send from the configured Curator Safe. When the Curator has a delay, use the schedule and execute pair. |
 | `OracleGate__CurrencyAlreadyRegistered(bytes32 currencyId)` | The gate already has this currency. | The admission ran, or half of it did. Read `OracleGate` before you go on. |
 | `OracleGate__BadGenesisRate()` | `genesis_rate` is outside 1e18 to 100000e18, both ends excluded. | Fix the currency file and propose again. |
-| `Factory__HookNotProxy(address hook)` | The ssAMM hook is not a proxy that the factory's beacon deployed. | Deploy the hooks with `deploy-currency-hooks` and propose again. |
+| `Factory__HookNotProxy(address hook)` | The ssAMM or VARQ hook is not a proxy that the factory's beacon for it deployed. | Deploy the hooks with `deploy-currency-hooks` and propose again. |
 | `Factory__OracleGateRequired()` | The rate is zero or stale when `createCurrency` runs, or the rate source is not the factory's gate. | Execute the batch as one transaction. After a long delay, check the rate is not stale and propose again. |
 | `Factory__ProofRequestUnbound()` | The proof request is not bound for the currency. | Execute all three calls in one transaction. |
 | `Factory__AmplificationMismatch(uint256 signed, uint256 hook)`, `Factory__CommitmentLockTooLong(uint256 commitmentLock)` | A hook's amplification differs from the signed one, or its commitment lock is above the 90-day ceiling. | Deploy the hooks again from the current currency file. |
@@ -217,5 +216,5 @@ Each drill is covered by a row above. The drills have not run on a live chain. W
 | An expired permit | `issuer permit expires before admission: re-sign it later-dated` at the proposal, `SignatureExpired(uint256)` at the execute batch |
 | A re-signed permit | The earlier version stays valid. After one is redeemed, `issuer permit nonce spent: run sign-issuer-permit` at the proposal and `InvalidNonce()` at the execute batch |
 | A stale `genesis_rate`, cancelled by the Guardian | No script refusal, because a proposal cannot see the rate days later. After the cancel, the execute batch gives `AccessManagerNotScheduled(bytes32)` |
-| A front-run hook retry | `create2 proxy` for the VARQ hook, then a rerun with the printed salts reuses the address. A front-run ssAMM deploy does not revert |
+| A front-run hook retry | No refusal. The beacon returns the proxy that the other sender deployed, and a rerun finds it again while it is unbound |
 | A second currency of the same Issuer | `issuer USDC approval: run approve-issuer` when the later approval set a lower allowance than the earlier stake, or `issuer balance` when the stake is not funded |

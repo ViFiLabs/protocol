@@ -136,6 +136,7 @@ library Deploy {
         TimelockController upgradeTimelock;
         address door;
         HookBeacon ssammBeacon; // the ssAMM hooks' beacon, holding their first logic
+        HookBeacon varqBeacon; // the VARQ hooks' beacon, holding their first logic
         ViFiFactory factory;
         VifiKeeper keeper;
         VifiUSDC vault;
@@ -1071,12 +1072,15 @@ library Deploy {
             address(g.upgradeTimelock)
         );
         g.ssammBeacon = _genesisSsammBeacon(address(g.metaVifi));
+        g.varqBeacon = _genesisVarqBeacon(address(g.metaVifi));
         address pm = address(g.metaVifi.poolManager());
         (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
         g.door = address(getvpAMMHookViaProxy(pm, address(g.metaVifi), bytes32(doorSalt)));
         g.oracleGate = oracleGate(address(g.governance));
         bindOracleGate(g.governance, address(g.oracleGate));
-        g.factory = factory(g.metaVifi, p.maxGamma, g.door, address(g.oracleGate), address(g.ssammBeacon));
+        g.factory = factory(
+            g.metaVifi, p.maxGamma, g.door, address(g.oracleGate), address(g.ssammBeacon), address(g.varqBeacon)
+        );
         bindGovernance(g.governance, g.metaVifi);
         bindFactory(g.metaVifi, g.factory);
         g.keeper = keeper(g.metaVifi, g.factory);
@@ -1177,14 +1181,18 @@ library Deploy {
     /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
     /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
     /// on its own. The guard would be unreachable.
-    /// @dev `door` is the vpAMM door `vpammHook` deployed for `meta` and `ssammBeacon_` the beacon of its
-    /// ssAMM logic, so the core comes first, they second and the factory third. The factory's constructor
-    /// checks the door's and the beacon's core and permission bits, so a wrong one reverts here.
-    function factory(MetaVifi meta, uint256 maxGamma, address door, address gate, address ssammBeacon_)
-        internal
-        returns (ViFiFactory)
-    {
-        return new ViFiFactory(meta, maxGamma, door, gate, ssammBeacon_);
+    /// @dev `door` is the vpAMM door `vpammHook` deployed for `meta`, `ssammBeacon_` the beacon of its ssAMM
+    /// logic and `varqBeacon_` that of its VARQ logic, so the core comes first, they second and the factory third.
+    /// The factory's constructor checks the core and the permission bits of each, so a wrong one reverts here.
+    function factory(
+        MetaVifi meta,
+        uint256 maxGamma,
+        address door,
+        address gate,
+        address ssammBeacon_,
+        address varqBeacon_
+    ) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta, maxGamma, door, gate, ssammBeacon_, varqBeacon_);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
@@ -1587,10 +1595,10 @@ library Deploy {
         return abi.encode(a, tau);
     }
 
-    /// @notice Where the mine of a currency's ssAMM proxy starts, so that two currencies with the same
+    /// @notice Where the mine of a currency's hook proxies starts, so that two currencies with the same
     /// parameters do not meet at one proxy.
     /// @dev Halved, so the search cannot run past the largest salt.
-    function ssammStartSalt(string memory currencyName) internal pure returns (uint256) {
+    function hookStartSalt(string memory currencyName) internal pure returns (uint256) {
         return uint256(keccak256(bytes(currencyName))) >> 1;
     }
 
@@ -1641,49 +1649,73 @@ library Deploy {
         require(hook.currencyId() == bytes32(0) && address(hook.poolKey().hooks) == address(0), "hook already bound");
     }
 
-    /// @notice Searches for a CREATE2 salt at which `VARQHook(poolManager, core, usdc)` lands on
-    /// an address whose bottom 14 bits are exactly `VARQ_HOOK_FLAGS`.
-    /// @dev `minessAMMLogic`'s shape: `deployer` is whoever really sends the create,
-    /// and `startSalt` resumes a previous mine so repeated mines stay linear. The three constructor
-    /// arguments are part of the hashed initcode, so a salt mined for one core is worthless for
-    /// another.
-    function mineVARQHook(address deployer, address poolManager, address _metaVifi, address usdc, uint256 startSalt)
+    /// @notice `minessAMMLogic` for `VARQHook(core)`, the VARQ pool's logic.
+    function mineVARQLogic(address deployer, address core, uint256 startSalt)
         internal
         view
-        returns (address hook, uint256 salt)
+        returns (address logic, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, _metaVifi, usdc));
-        bytes32 initcodeHash = keccak256(initcode);
+        bytes32 initcodeHash = keccak256(abi.encodePacked(type(VARQHook).creationCode, abi.encode(core)));
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
-            hook = _create2Address(deployer, salt, initcodeHash);
-            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS && hook.code.length == 0) {
-                return (hook, salt);
+            logic = _create2Address(deployer, salt, initcodeHash);
+            if (uint160(logic) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS && logic.code.length == 0) {
+                return (logic, salt);
             }
         }
         revert("no hook salt in HOOK_MINE_LIMIT");
     }
 
-    /// @notice Deploys a currency's VARQ hook at a salt `mineVARQHook` found for the same three
-    /// arguments. `BaseHook`'s constructor refuses an address whose bits do not match.
-    function varqHook(address poolManager, address _metaVifi, address usdc, bytes32 salt) internal returns (VARQHook) {
-        return new VARQHook{salt: salt}(IPoolManager(poolManager), MetaVifi(_metaVifi), IERC20(usdc));
+    /// @notice Deploys the VARQ logic at a salt `mineVARQLogic` found against the caller.
+    function varqLogic(address core, bytes32 salt) internal returns (VARQHook) {
+        return new VARQHook{salt: salt}(core);
     }
 
-    /// @notice Deploys a currency's VARQ hook through `Addresses.CREATE2_PROXY` at a salt
-    /// `mineVARQHook` found against the proxy.
-    /// @dev The broadcast path, for `ssammLogicViaProxy`'s reason: forge 1.8.1 records a salted `new`
-    /// in a broadcast as a plain CREATE from the signer, so the hook would land off its mined address.
-    /// @dev NO UNBOUND CHECK ON REUSE, UNLIKE `ssammHook`: `VARQHook._beforeInitialize`
-    /// refuses any sender but `i_metaVifi.factory()` (`VARQHook.sol:118-119`), so nobody who is not
-    /// the core's own factory can bind it. A front-runner can copy this call's salt and initcode to
-    /// deploy the same hook first, but cannot also bind it, so a reused address is always unbound.
-    function varqHookViaProxy(address poolManager, address _metaVifi, address usdc, bytes32 salt)
-        internal
-        returns (VARQHook)
-    {
-        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, _metaVifi, usdc));
-        return VARQHook(_deployOrReuse(initcode, salt));
+    /// @notice Deploys the VARQ logic through `Addresses.CREATE2_PROXY` at a salt mined against it, for
+    /// `ssammLogicViaProxy`'s reason.
+    function varqLogicViaProxy(address core, bytes32 salt) internal returns (VARQHook) {
+        return VARQHook(_deployOrReuse(abi.encodePacked(type(VARQHook).creationCode, abi.encode(core)), salt));
+    }
+
+    /// @notice The beacon of the VARQ hooks, holding `logic` as their first code.
+    /// @dev The beacon's constructor refuses logic of another kind, core or permission bits.
+    function varqHookBeacon(address core, address logic) internal returns (HookBeacon) {
+        return new HookBeacon(core, DataTypes.UpgradeKind.VARQHook, VARQ_HOOK_FLAGS, logic);
+    }
+
+    /// @dev Genesis's VARQ logic, mined through the CREATE2 proxy, behind a beacon of its own.
+    function _genesisVarqBeacon(address core) private returns (HookBeacon) {
+        (, uint256 salt) = mineVARQLogic(Addresses.CREATE2_PROXY, core, 0);
+        return varqHookBeacon(core, address(varqLogicViaProxy(core, bytes32(salt))));
+    }
+
+    /// @notice The VARQ beacon the core's live factory admits hooks from.
+    function varqBeaconOf(MetaVifi _metaVifi) internal view returns (HookBeacon) {
+        return HookBeacon(ViFiFactory(_metaVifi.factory()).varqBeacon());
+    }
+
+    /// @notice Searches from `startSalt` for a salt at which `beacon`'s VARQ proxy has the VARQ permission bits
+    /// and can still be bound to a currency.
+    /// @dev Every currency needs its own proxy, since a hook binds one pool. A VARQ hook has no parameters, so
+    /// the address depends on the beacon and the salt alone, and a proxy already there is accepted while it is
+    /// unbound: anyone may have the beacon deploy it first.
+    function mineVARQHook(HookBeacon beacon, uint256 startSalt) internal view returns (address hook, uint256 salt) {
+        bytes32 initcodeHash = beacon.initCodeHash("");
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = _create2Address(address(beacon), salt, initcodeHash);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS) {
+                if (!beacon.isProxy(hook) || VARQHook(hook).currencyId() == bytes32(0)) return (hook, salt);
+            }
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Has `beacon` deploy the VARQ proxy at a salt `mineVARQHook` found, or return it if it is there.
+    /// @dev Refuses a proxy that is already bound, as `ssammHook` does.
+    function varqHook(HookBeacon beacon, bytes32 salt) internal returns (VARQHook hook) {
+        hook = VARQHook(beacon.deploy(salt, ""));
+        require(hook.currencyId() == bytes32(0) && address(hook.poolKey().hooks) == address(0), "hook already bound");
     }
 
     /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an
@@ -2106,11 +2138,10 @@ library Deploy {
     /// @dev THE ADDRESS IS RECOMPUTED, NOT ASKED. A contract can report any amplification,
     /// commitment lock or pool manager it likes through its own getters - those are plain view
     /// calls to code the proposal does not control. A CREATE2 address is
-    /// `keccak256(0xff, deployer, salt, keccak256(initcode))`. A VARQ hook's initcode is its creation code
-    /// with the core's arguments, so only the real hook can be at its address. An ssAMM hook is a proxy whose
-    /// deployer is the beacon and whose initcode carries the beacon and `a` and `tau` but not the logic, so
-    /// the address proves those, and `checkSsammBeacon` proves the code the proxy runs. Which logic ran
-    /// `initialize` the address cannot prove, so the proxy's own `a` and `tau` are read too.
+    /// `keccak256(0xff, deployer, salt, keccak256(initcode))`. Both hooks are proxies whose deployer is their
+    /// beacon and whose initcode carries the beacon and the hook's parameters but not the logic, so the address
+    /// proves those, and `checkSsammBeacon` and `checkVarqBeacon` prove the code the proxies run. Which logic
+    /// ran `initialize` the address cannot prove, so the ssAMM proxy's own `a` and `tau` are read too.
     function checkHookAddresses(
         address ssamm,
         address varq,
@@ -2127,24 +2158,20 @@ library Deploy {
         HookBeacon beacon = ssammBeaconOf(_metaVifi);
         checkSsammBeacon(beacon, address(_metaVifi));
         require(beacon.isProxy(ssamm), "ssamm hook proxy");
-        require(
-            ssamm == _create2Address(address(beacon), ssammSalt, ssammProxyInitCodeHash(address(beacon), a, tau)),
-            "ssamm hook address"
-        );
+        bytes32 ssammInitcodeHash = hookProxyInitCodeHash(address(beacon), ssammConfig(a, tau));
+        require(ssamm == _create2Address(address(beacon), ssammSalt, ssammInitcodeHash), "ssamm hook address");
         require(_holdsParams(ssAMMHook(ssamm), a, tau), "ssamm hook params");
-        bytes32 varqInitcodeHash = keccak256(
-            abi.encodePacked(
-                type(VARQHook).creationCode,
-                abi.encode(address(_metaVifi.poolManager()), address(_metaVifi), address(_metaVifi.usdc()))
-            )
-        );
-        require(varq == _create2Address(Addresses.CREATE2_PROXY, varqSalt, varqInitcodeHash), "varq hook address");
+        HookBeacon varqs = varqBeaconOf(_metaVifi);
+        checkVarqBeacon(varqs, address(_metaVifi));
+        require(varqs.isProxy(varq), "varq hook proxy");
+        bytes32 varqInitcodeHash = hookProxyInitCodeHash(address(varqs), "");
+        require(varq == _create2Address(address(varqs), varqSalt, varqInitcodeHash), "varq hook address");
     }
 
-    /// @notice The hash of the creation code of `beacon`'s proxy for `a` and `tau`, built from this checkout's
+    /// @notice The hash of the creation code of `beacon`'s proxy for `config`, built from this checkout's
     /// `BeaconProxy` rather than asked of the beacon.
-    function ssammProxyInitCodeHash(address beacon, uint256 a, uint256 tau) internal pure returns (bytes32) {
-        bytes memory initialization = abi.encodeCall(IHookLogic.initialize, (ssammConfig(a, tau)));
+    function hookProxyInitCodeHash(address beacon, bytes memory config) internal pure returns (bytes32) {
+        bytes memory initialization = abi.encodeCall(IHookLogic.initialize, (config));
         return keccak256(abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(beacon, initialization)));
     }
 
@@ -2157,9 +2184,21 @@ library Deploy {
         address logic = beacon.implementation();
         require(address(beacon).codehash == address(ssammHookBeacon(core, logic)).codehash, "ssamm beacon code");
         (, uint256 salt) = minessAMMLogic(Addresses.CREATE2_PROXY, core, 0);
-        address own = address(ssammLogicViaProxy(core, bytes32(salt)));
-        // A logic's own address is the one value in its code that differs between two builds for one core.
-        require(keccak256(_replaceAddress(own.code, own, logic)) == logic.codehash, "ssamm logic code");
+        require(_isSameLogic(address(ssammLogicViaProxy(core, bytes32(salt))), logic), "ssamm logic code");
+    }
+
+    /// @notice `checkSsammBeacon` for the VARQ beacon and its logic.
+    function checkVarqBeacon(HookBeacon beacon, address core) internal {
+        address logic = beacon.implementation();
+        require(address(beacon).codehash == address(varqHookBeacon(core, logic)).codehash, "varq beacon code");
+        (, uint256 salt) = mineVARQLogic(Addresses.CREATE2_PROXY, core, 0);
+        require(_isSameLogic(address(varqLogicViaProxy(core, bytes32(salt))), logic), "varq logic code");
+    }
+
+    /// @dev Whether `logic` has the code of `own`, this checkout's build for the same core. A logic's own address
+    /// is the one value in its code that differs between the two.
+    function _isSameLogic(address own, address logic) private view returns (bool) {
+        return keccak256(_replaceAddress(own.code, own, logic)) == logic.codehash;
     }
 
     /// @dev `code` with every occurrence of the 20 bytes of `from` replaced by those of `to`, in place.

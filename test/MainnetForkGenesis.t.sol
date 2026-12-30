@@ -292,12 +292,11 @@ contract MainnetForkGenesisTest is Test {
     /// @dev `deploy-currency-hooks`: both hooks at mined salts, then the proposal's checks.
     function _deployHooks(Admission memory a, string memory toml) internal {
         uint256 tau = Deploy.resolveCommitmentLock(toml);
-        address pm = address(g.metaVifi.poolManager());
         (, uint256 ssammSalt) =
-            Deploy.minessAMMHook(g.ssammBeacon, a.p.ssammA, tau, Deploy.ssammStartSalt(a.p.currencyName));
+            Deploy.minessAMMHook(g.ssammBeacon, a.p.ssammA, tau, Deploy.hookStartSalt(a.p.currencyName));
         a.p.ssammHook = address(Deploy.ssammHook(g.ssammBeacon, a.p.ssammA, tau, bytes32(ssammSalt)));
-        (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), Addresses.USDC, 0);
-        a.p.varqHook = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), Addresses.USDC, bytes32(varqSalt)));
+        (, uint256 varqSalt) = Deploy.mineVARQHook(g.varqBeacon, Deploy.hookStartSalt(a.p.currencyName));
+        a.p.varqHook = address(Deploy.varqHook(g.varqBeacon, bytes32(varqSalt)));
         Deploy.checkAdmissionHooks(a.p.ssammHook, a.p.varqHook, a.p.ssammA, tau, ssammSalt, varqSalt, g.metaVifi);
         assertGe(
             g.metaVifi.deployableFloat(), a.p.provision - a.stake, "the float covers the vault leg: run fund-float"

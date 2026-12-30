@@ -21,6 +21,7 @@ import {ProposeCurrencyAdmission} from "script/propose/ProposeCurrencyAdmission.
 import {SignIssuerPermit} from "script/interactions/SignIssuerPermit.s.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
 import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -38,7 +39,6 @@ contract CuratorCheckWrapper {
     }
 }
 
-/// @dev A wrapper exposes `checkIssuerPermit`'s refusals to `expectRevert`.
 /// @dev The hook checks behind an external call. They deploy a reference beacon and logic before they
 /// compare, and a create that succeeds would take the place of the call `vm.expectRevert` waits for.
 contract HookCheckWrapper {
@@ -55,6 +55,7 @@ contract HookCheckWrapper {
     }
 }
 
+/// @dev A wrapper exposes `checkIssuerPermit`'s refusals to `expectRevert`.
 contract IssuerPermitCheckWrapper {
     function check(
         VifiKeeper keeper,
@@ -247,11 +248,10 @@ contract CurrencyAdmissionTest is Test {
 
     /// @dev What `deploy-currency-hooks` does: mine and deploy both hooks.
     function _deployHooks(uint256 a, uint256 tau) internal returns (address ssammHook, address varqHook) {
-        address pm = address(g.metaVifi.poolManager());
         (, uint256 ssammSalt) = Deploy.minessAMMHook(g.ssammBeacon, a, tau, 0);
         ssammHook = address(Deploy.ssammHook(g.ssammBeacon, a, tau, bytes32(ssammSalt)));
-        (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
-        varqHook = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
+        (, uint256 varqSalt) = Deploy.mineVARQHook(g.varqBeacon, 0);
+        varqHook = address(Deploy.varqHook(g.varqBeacon, bytes32(varqSalt)));
     }
 
     function test_proposal_readsTheFactoryOracleGate() public {
@@ -363,6 +363,23 @@ contract CurrencyAdmissionTest is Test {
         assertEq(next.code.length, 0, "and the next one is free");
     }
 
+    /// @dev The same for the VARQ hook, whose proxies differ by their salt alone.
+    function test_admission_secondPrepareReusesAnUnboundVarqProxyAndSkipsABoundOne() public {
+        (address first, uint256 firstSalt) = Deploy.mineVARQHook(g.varqBeacon, 0);
+        Deploy.varqHook(g.varqBeacon, bytes32(firstSalt));
+
+        (address again, uint256 againSalt) = Deploy.mineVARQHook(g.varqBeacon, 0);
+        assertEq(again, first, "an unbound proxy is found again");
+        assertEq(againSalt, firstSalt, "at the same salt");
+
+        _admit("config/ngn.config.toml");
+        assertTrue(VARQHook(first).currencyId() != bytes32(0), "the admission bound it");
+
+        (address next, uint256 nextSalt) = Deploy.mineVARQHook(g.varqBeacon, 0);
+        assertGt(nextSalt, firstSalt, "the bound proxy is skipped");
+        assertEq(next.code.length, 0, "and the next one is free");
+    }
+
     function test_admission_regeneratedBatchReusesHookCode() public {
         string memory toml = vm.readFile("config/ngn.config.toml");
         Deploy.ZkOracleParams memory oracle = Deploy.resolveZkOracle(toml);
@@ -372,14 +389,8 @@ contract CurrencyAdmissionTest is Test {
         uint256 tau = Deploy.resolveCommitmentLock(toml);
         (, uint256 ssammSalt) = Deploy.minessAMMHook(g.ssammBeacon, p.ssammA, tau, 0);
         p.ssammHook = address(Deploy.ssammHook(g.ssammBeacon, p.ssammA, tau, bytes32(ssammSalt)));
-        (, uint256 varqSalt) = Deploy.mineVARQHook(
-            Addresses.CREATE2_PROXY, address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), 0
-        );
-        p.varqHook = address(
-            Deploy.varqHookViaProxy(
-                address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), bytes32(varqSalt)
-            )
-        );
+        (, uint256 varqSalt) = Deploy.mineVARQHook(g.varqBeacon, 0);
+        p.varqHook = address(Deploy.varqHook(g.varqBeacon, bytes32(varqSalt)));
         uint256 ssammSize = p.ssammHook.code.length;
         uint256 varqSize = p.varqHook.code.length;
         Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, ssammSalt, varqSalt, g.metaVifi);
@@ -427,11 +438,10 @@ contract CurrencyAdmissionTest is Test {
     function _honestHooks(string memory toml) internal returns (HookSet memory h) {
         h.a = Deploy.resolveAdmissionCurrency(toml, block.chainid, g.metaVifi, address(0), address(0)).ssammA;
         h.tau = Deploy.resolveCommitmentLock(toml);
-        address pm = address(g.metaVifi.poolManager());
         (, h.ssammSalt) = Deploy.minessAMMHook(g.ssammBeacon, h.a, h.tau, 0);
         h.ssamm = address(Deploy.ssammHook(g.ssammBeacon, h.a, h.tau, bytes32(h.ssammSalt)));
-        (, h.varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
-        h.varq = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(h.varqSalt)));
+        (, h.varqSalt) = Deploy.mineVARQHook(g.varqBeacon, 0);
+        h.varq = address(Deploy.varqHook(g.varqBeacon, bytes32(h.varqSalt)));
     }
 
     /// @dev A look-alike of a hook of `h`, at an address with the permission bits `flags`.
@@ -597,7 +607,7 @@ contract CurrencyAdmissionTest is Test {
         HookSet memory h = _honestHooks(vm.readFile(path));
         address fake = _lookAlike(h, Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
         SignIssuerPermit script = _signIssuerScript(path);
-        vm.expectRevert(bytes("varq hook address"));
+        vm.expectRevert(bytes("varq hook proxy"));
         script.run(address(g.keeper), path, h.ssamm, fake, h.ssammSalt, h.varqSalt, block.timestamp + 1 days);
     }
 
@@ -688,6 +698,29 @@ contract CurrencyAdmissionTest is Test {
         hooks.check(h.ssamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
     }
 
+    function test_checkAdmissionHooks_refusesVarqLogicOfAnotherBuild() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
+        _runOtherLogic(g.varqBeacon, "test/utils/BeaconHookMocks.sol:MockVarqFlagsLogic");
+        HookCheckWrapper hooks = new HookCheckWrapper();
+
+        vm.expectRevert(bytes("varq logic code"));
+        hooks.check(h.ssamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
+    }
+
+    /// @dev `refusesASsammBeaconOfAnotherBuild` for the VARQ beacon.
+    function test_checkAdmissionHooks_refusesAVarqBeaconOfAnotherBuild() public {
+        HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
+        HookBeacon beacon = g.varqBeacon;
+        OtherBuildBeacon other = new OtherBuildBeacon(
+            address(g.metaVifi), DataTypes.UpgradeKind.VARQHook, beacon.flags(), beacon.implementation()
+        );
+        vm.etch(address(beacon), address(other).code);
+        HookCheckWrapper hooks = new HookCheckWrapper();
+
+        vm.expectRevert(bytes("varq beacon code"));
+        hooks.check(h.ssamm, h.varq, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
+    }
+
     /// @dev The Curator's proposal refuses a look-alike that reports the honest getters.
     function test_checkAdmissionHooks_refusesALookAlikeSsammThatReportsTheHonestGetters() public {
         HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
@@ -701,7 +734,7 @@ contract CurrencyAdmissionTest is Test {
         HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
         address fake = _lookAlike(h, Deploy.VARQ_HOOK_FLAGS, "look-alike varq");
         HookCheckWrapper hooks = new HookCheckWrapper();
-        vm.expectRevert(bytes("varq hook address"));
+        vm.expectRevert(bytes("varq hook proxy"));
         hooks.check(h.ssamm, fake, h.a, h.tau, h.ssammSalt, h.varqSalt, g.metaVifi);
     }
 

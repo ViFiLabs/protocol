@@ -111,6 +111,18 @@ contract MockSsammFlagsLogic is MockHookLogic {
     }
 }
 
+/// @dev `MockSsammFlagsLogic` with the VARQ hook's permission bits
+contract MockVarqFlagsLogic is MockHookLogic {
+    constructor(address core, DataTypes.UpgradeKind kind) MockHookLogic(core, kind) {}
+
+    function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
+        p.beforeInitialize = true;
+        p.beforeAddLiquidity = true;
+        p.beforeSwap = true;
+        p.beforeSwapReturnDelta = true;
+    }
+}
+
 /// @dev Adversarial proxy: it takes the real beacon's logic, then seeds its own storage, which the beacon's own
 /// proxies cannot be made to do
 contract SeededBeaconProxy is BeaconProxy {

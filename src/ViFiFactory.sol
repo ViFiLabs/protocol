@@ -42,7 +42,7 @@ contract ViFiFactory is IViFiFactory {
         uint256 ssammA; // ssAMM amplification
         uint256 ssammFee; // ssAMM fee; must be zero
         address ssammHook; // the ssammBeacon proxy this currency's ssAMM binds to
-        address varqHook; // the caller-mined VARQHook this currency's VARQ pool binds to
+        address varqHook; // the varqBeacon proxy this currency's VARQ pool binds to
         uint24 vpammFee; // must be zero
         int24 vpammTickSpacing;
     }
@@ -110,14 +110,23 @@ contract ViFiFactory is IViFiFactory {
     /// @inheritdoc IViFiFactory
     address public immutable ssammBeacon;
 
+    /// @inheritdoc IViFiFactory
+    address public immutable varqBeacon;
+
     /// @dev The PoolManager is read off MetaVifi rather than passed in, so the factory cannot open a pool
     /// on a PoolManager the core does not use, where navL could not see it.
-    /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain. An
-    /// ssAMM hook is a proxy of ssammBeacon_, taken and checked once here; a VARQ hook is checked at
-    /// registration. The vpAMM hook serves every currency, so it is taken and checked once here. The beacon's
-    /// logic and the vpAMM hook are built against the core's address, so the core deploys first, they second
-    /// and this factory third.
-    constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_, address _oracleGate, address ssammBeacon_) {
+    /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain. Both
+    /// are proxies of a beacon, ssammBeacon_ and varqBeacon_, each taken and checked once here. The vpAMM
+    /// hook serves every currency, so it is taken and checked once here. The beacons' logic and the vpAMM hook
+    /// are built against the core's address, so the core deploys first, they second and this factory third.
+    constructor(
+        MetaVifi meta_,
+        uint256 maxGamma_,
+        address vpammHook_,
+        address _oracleGate,
+        address ssammBeacon_,
+        address varqBeacon_
+    ) {
         require(_oracleGate.code.length != 0, Errors.Factory__OracleGateRequired());
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert Errors.Factory__FeeCeilingOutOfRange(maxGamma_);
         _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
@@ -126,8 +135,10 @@ contract ViFiFactory is IViFiFactory {
             revert Errors.Factory__vpAMMHookMetaVifiMismatch(vpammHook_, doorMetaVifi, address(meta_));
         }
         _checkBeacon(ssammBeacon_, address(meta_), DataTypes.UpgradeKind.ssAMMHook, SSAMM_HOOK_FLAGS);
+        _checkBeacon(varqBeacon_, address(meta_), DataTypes.UpgradeKind.VARQHook, VARQ_HOOK_FLAGS);
         meta = meta_;
         ssammBeacon = ssammBeacon_;
+        varqBeacon = varqBeacon_;
         poolManager = meta_.poolManager();
         i_maxGamma = maxGamma_;
         vpammHook = vpammHook_;
@@ -148,8 +159,7 @@ contract ViFiFactory is IViFiFactory {
         if (p.alphaBps > MAX_ALPHA_BPS) revert Errors.Factory__AlphaShareOutOfRange(p.alphaBps);
         // A listed proxy runs the beacon's logic, so it has the beacon's flags, core and PoolManager.
         if (!IHookBeacon(ssammBeacon).isProxy(p.ssammHook)) revert Errors.Factory__HookNotProxy(p.ssammHook);
-        _checkHookPermissions(p.varqHook, VARQ_HOOK_FLAGS);
-        _checkVARQHookMetaVifi(p.varqHook);
+        if (!IHookBeacon(varqBeacon).isProxy(p.varqHook)) revert Errors.Factory__HookNotProxy(p.varqHook);
         _checkssAMMParams(p.ssammHook, p.ssammA);
 
         id = keccak256(bytes(p.currencyName));
@@ -253,19 +263,6 @@ contract ViFiFactory is IViFiFactory {
             currency0: c0, currency1: c1, fee: p.vpammFee, tickSpacing: p.vpammTickSpacing, hooks: IHooks(vpammHook)
         });
         poolManager.initialize(key, _sqrtPriceX96(p.premium, ftIsCurrency0));
-    }
-
-    /// @dev The VARQ hook names its core and USDC in its constructor, so a hook mined for another
-    /// deployment has the right bits and still the wrong books. This mirrors the door's check in the
-    /// constructor: the hook must name this factory's core and the core's USDC.
-    function _checkVARQHookMetaVifi(address varqHook) internal view {
-        address hookMetaVifi = address(VARQHook(varqHook).metaVifi());
-        if (hookMetaVifi != address(meta)) {
-            revert Errors.Factory__VARQHookMetaVifiMismatch(varqHook, hookMetaVifi, address(meta));
-        }
-        address hookUsdc = address(VARQHook(varqHook).usdc());
-        address metaVifiUsdc = address(meta.usdc());
-        if (hookUsdc != metaVifiUsdc) revert Errors.Factory__VARQHookUsdcMismatch(varqHook, hookUsdc, metaVifiUsdc);
     }
 
     /// @dev Opens the VARQ pool: USDC against the FT, no fee, no liquidity, priced by the VARQ hook, which runs

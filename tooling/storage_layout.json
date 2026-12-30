@@ -1701,5 +1701,82 @@
    }
   ],
   "namespaces": {}
+ },
+ "VARQHook": {
+  "storage": [
+   {
+    "label": "boundKey",
+    "slot": 0,
+    "offset": 0,
+    "type": {
+     "type": "struct PoolKey",
+     "encoding": "inplace",
+     "bytes": 96,
+     "members": [
+      {
+       "label": "currency0",
+       "slot": 0,
+       "offset": 0,
+       "type": {
+        "type": "Currency",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "currency1",
+       "slot": 1,
+       "offset": 0,
+       "type": {
+        "type": "Currency",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      },
+      {
+       "label": "fee",
+       "slot": 1,
+       "offset": 20,
+       "type": {
+        "type": "uint24",
+        "encoding": "inplace",
+        "bytes": 3
+       }
+      },
+      {
+       "label": "tickSpacing",
+       "slot": 1,
+       "offset": 23,
+       "type": {
+        "type": "int24",
+        "encoding": "inplace",
+        "bytes": 3
+       }
+      },
+      {
+       "label": "hooks",
+       "slot": 2,
+       "offset": 0,
+       "type": {
+        "type": "contract IHooks",
+        "encoding": "inplace",
+        "bytes": 20
+       }
+      }
+     ]
+    }
+   },
+   {
+    "label": "currencyId",
+    "slot": 3,
+    "offset": 0,
+    "type": {
+     "type": "bytes32",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  ],
+  "namespaces": {}
  }
 }

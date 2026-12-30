@@ -401,9 +401,10 @@ contract UniversalRouterTest is ForkFixture {
         DataTypes.Currency memory c = metaVifi.currency(id);
         vm.snapshotValue("MetaVifi bytecode size", CoreProxy.implementationOf(address(metaVifi)).code.length);
         vm.snapshotValue("VifiKeeper bytecode size", address(keeper).code.length);
-        vm.snapshotValue("VARQHook bytecode size", address(varqHook).code.length);
         vm.snapshotValue("vpAMMHook bytecode size", address(vpammDoor).code.length);
-        // The pool's hook is a proxy of the ssAMM beacon, so the size recorded is its logic's.
+        // The VARQ and ssAMM hooks are proxies of their beacons, so the sizes recorded are their logics'.
+        (,, address varqLogic_) = varqHook.upgradeId();
+        vm.snapshotValue("VARQHook bytecode size", varqLogic_.code.length);
         (,, address ssammLogic_) = ssAMMHook(address(c.ssammKey.hooks)).upgradeId();
         vm.snapshotValue("ssAMMHook bytecode size", ssammLogic_.code.length);
         vm.snapshotValue("ViFiFactory bytecode size", address(factory).code.length);

@@ -37,6 +37,7 @@ BASELINE = "tooling/storage_layout.json"
 CONTRACTS = {
     "MetaVifi": ("src/MetaVifi.sol:MetaVifi", "test/utils/NamespacedLayout.sol:NamespacedLayout"),
     "ssAMMHook": ("src/hooks/ssAMMHook.sol:ssAMMHook", None),
+    "VARQHook": ("src/hooks/VARQHook.sol:VARQHook", None),
 }
 ANNOTATION = re.compile(r"@custom:storage-location\s+erc7201:(\S+)\s+struct\s+(\w+)")
 LOCATION = re.compile(r"bytes32\s+(?:\w+\s+)?constant\s+\w+_STORAGE_LOCATION\s*=\s*([^;]+);")

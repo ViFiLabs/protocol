@@ -12,9 +12,14 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {VARQHookStorage} from "src/hooks/VARQHookStorage.sol";
+import {IBindings} from "src/interfaces/core/IBindings.sol";
+import {IHookLogic} from "src/interfaces/IHookLogic.sol";
 import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {LogicId} from "src/utils/LogicId.sol";
 
 /*
 __      __             _    _             _
@@ -36,6 +41,8 @@ __      __             _    _             _
 /// ends every swap with no balance and no open delta.
 /// @dev Serves one pool. Only the core's bound factory may initialize a key naming it, only the first
 /// key binds, and the factory binds the currency id once through bind.
+/// @dev This is the logic behind the VARQ HookBeacon. Each pool's hook is a proxy of the beacon, whose
+/// upgrades change the code of every one of them at once while each keeps its own state.
 /// @dev Routers should settle the swap's input before the swap (SETTLE ahead of the swap, not SETTLE_ALL
 /// after it), for a direct FT sell and for a USDC buy. The hook takes the swap's input out of the
 /// PoolManager inside beforeSwap, so if the input is settled afterwards the take can draw only on what the
@@ -44,7 +51,7 @@ __      __             _    _             _
 /// the unused USDC back in the same unlock.
 /// @dev Supports exact-in and exact-out. On exact-out the core delivers exactly the requested output and
 /// rounds the input it charges up.
-contract VARQHook is BaseHook, IVARQCallback {
+contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLogic {
     using SafeCast for uint256;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -54,17 +61,18 @@ contract VARQHook is BaseHook, IVARQCallback {
     MetaVifi internal immutable i_metaVifi;
     IERC20 internal immutable i_usdc;
 
-    /// @dev The one key this hook serves, written by _beforeInitialize.
-    PoolKey internal boundKey;
+    /// @dev Takes no factory and no id, both of which a proxy learns later. The core fixes the PoolManager
+    /// and USDC. BaseHook refuses an address that does not encode getHookPermissions, so the logic is mined
+    /// as each proxy is
+    constructor(address _core) BaseHook(IBindings(_core).poolManager()) LogicId(_core, DataTypes.UpgradeKind.VARQHook) {
+        i_metaVifi = MetaVifi(_core);
+        i_usdc = IBindings(_core).usdc();
+    }
 
-    /// @notice The currency this pool trades, written once by the factory through bind
-    bytes32 public currencyId;
-
-    /// @dev Takes no factory and no id, so the mined address depends only on the PoolManager, the core and
-    /// USDC, all known before the currency exists.
-    constructor(IPoolManager _poolManager, MetaVifi _metaVifi, IERC20 _usdc) BaseHook(_poolManager) {
-        i_metaVifi = _metaVifi;
-        i_usdc = _usdc;
+    /// @inheritdoc IHookLogic
+    /// @dev A VARQ hook has no parameters, so config must be empty
+    function initialize(bytes calldata config) external initializer {
+        if (config.length != 0) revert Errors.VARQ__ConfigLength(config.length);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -162,13 +170,12 @@ contract VARQHook is BaseHook, IVARQCallback {
         p.beforeSwapReturnDelta = true;
     }
 
-    /// @notice Returns the core this hook runs its swaps against; the factory checks it is the core it
-    /// registers into
+    /// @notice Returns the core this hook runs its swaps against
     function metaVifi() external view returns (MetaVifi) {
         return i_metaVifi;
     }
 
-    /// @notice Returns the USDC this hook expects on its key; the factory checks it is the core's
+    /// @notice Returns the USDC this hook expects on its key, the core's
     function usdc() external view returns (IERC20) {
         return i_usdc;
     }

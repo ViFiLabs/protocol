@@ -253,8 +253,9 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         address factory = address(factory_);
         assertEq(_addressAt(_read(factory, 0x9ae079fb, "", WORD), 0), address(vpammDoor), "vpammHook()");
         _read(factory, 0x6059cc08, abi.encode(id), 2 * WORD); // seedAmounts(bytes32)
-        // ssammBeacon(), which the deploy scripts read
+        // ssammBeacon() and varqBeacon(), which the deploy scripts read
         assertEq(_addressAt(_read(factory, 0x402a36de, "", WORD), 0), address(ssammBeacons[address(meta)]));
+        assertEq(_addressAt(_read(factory, 0x92e2cb43, "", WORD), 0), address(varqBeacons[address(meta)]));
         // createCurrency((string,address,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,
         // uint256,address,address,uint24,int24))
         _refused(factory, 0xec7c4655, abi.encode(params), abi.encodeWithSelector(Errors.Factory__NotKeeper.selector));

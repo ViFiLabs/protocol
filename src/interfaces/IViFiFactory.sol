@@ -17,8 +17,9 @@ interface IViFiFactory {
     /// zero. The protocol's fee is gamma, split with alphaBps, which may be anywhere from 0 to 10_000. ssammHook
     /// must be a proxy that ssammBeacon deployed. Anyone may have one deployed with any parameters, so they are
     /// checked here: its amplification must equal ssammA, the value the Issuer signs, and its commitment lock
-    /// must lie between one day and 90 days, both inclusive. rwaFiat is not checked against USDC on purpose:
-    /// USDC is never a currency's rwaFiat
+    /// must lie between one day and 90 days, both inclusive. varqHook must be a proxy that varqBeacon deployed;
+    /// a VARQ hook has no parameters. rwaFiat is not checked against USDC on purpose: USDC is never a
+    /// currency's rwaFiat
     /// @param p The currency's parameters
     /// @return id The registered currency id, the hash of p.currencyName
     function createCurrency(ViFiFactory.CurrencyParams calldata p) external returns (bytes32 id);
@@ -39,7 +40,6 @@ interface IViFiFactory {
     function seedAmounts(bytes32 id) external view returns (uint256 wF, uint256 rwaAmount);
 
     /// @notice Returns the core this factory registers into
-    /// @dev A deploy script mines a VARQHook, whose constructor names the core, from the factory address alone
     /// @return The core
     function meta() external view returns (MetaVifi);
 
@@ -52,4 +52,8 @@ interface IViFiFactory {
     /// @notice Returns the HookBeacon whose proxies are the only ssAMM hooks this factory admits
     /// @return The beacon address
     function ssammBeacon() external view returns (address);
+
+    /// @notice Returns the HookBeacon whose proxies are the only VARQ hooks this factory admits
+    /// @return The beacon address
+    function varqBeacon() external view returns (address);
 }

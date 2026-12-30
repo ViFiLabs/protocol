@@ -673,6 +673,28 @@ abstract contract ForkFixture is Test {
     mapping(address core => HookBeacon) internal ssammBeacons;
     address private constant BEACON_DEPLOYER = address(uint160(uint256(keccak256("hook beacon deployer"))));
 
+    /// @dev `_ssammBeaconFor` for the VARQ logic and its beacon.
+    function _varqBeaconFor(address core) internal returns (HookBeacon beacon) {
+        beacon = varqBeacons[core];
+        if (address(beacon) != address(0)) return beacon;
+        address logic = address(
+            (uint160(uint256(keccak256(abi.encode("varq logic", core)))) & ~uint160(Hooks.ALL_HOOK_MASK))
+                | Deploy.VARQ_HOOK_FLAGS
+        );
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo("src/hooks/VARQHook.sol:VARQHook", abi.encode(core), logic);
+        beacon = HookBeacon(address(uint160(uint256(keccak256(abi.encode("varq beacon", core))))));
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo(
+            "src/hooks/HookBeacon.sol:HookBeacon",
+            abi.encode(core, DataTypes.UpgradeKind.VARQHook, Deploy.VARQ_HOOK_FLAGS, logic),
+            address(beacon)
+        );
+        varqBeacons[core] = beacon;
+    }
+
+    mapping(address core => HookBeacon) internal varqBeacons;
+
     /// @dev Deploys the next VARQ hook for the current keeper's core ahead of time, so the
     /// builder that names `_deployVARQHookFor()` after `vm.expectRevert` makes no call.
     function _stashVARQHook() internal {
@@ -680,9 +702,9 @@ abstract contract ForkFixture is Test {
         stashedFor = keeper;
     }
 
-    /// @dev One mined `VARQHook` for one currency of `metaVifi` (D107), through `Deploy.mineVARQHook`
+    /// @dev One mined VARQ proxy for one currency of `metaVifi` (D107), through `Deploy.mineVARQHook`
     /// for `_deployHookFor`'s reason. It resumes from `hookSalt` too: the two hooks search
-    /// different initcode, so sharing the cursor only skips salts, never repeats a match.
+    /// different beacons, so sharing the cursor only skips salts, never repeats a match.
     /// @dev IT LEAVES THE HOOK UNBOUND: the factory initializes its pool and binds the id. The
     /// no-argument form mines for the core of the most recent `keeper`, which is the one whose
     /// `createCurrency` the hook is about to be handed to.
@@ -704,13 +726,10 @@ abstract contract ForkFixture is Test {
     VifiKeeper internal stashedFor;
 
     function _deployVARQHookFor(MetaVifi metaVifi) internal returns (VARQHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineVARQHook(
-            address(this), address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), hookSalt
-        );
+        HookBeacon beacon = _varqBeaconFor(address(metaVifi));
+        (address candidate, uint256 salt) = Deploy.mineVARQHook(beacon, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.varqHook(
-            address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), bytes32(salt)
-        );
+        fresh = Deploy.varqHook(beacon, bytes32(salt));
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
     }
 
@@ -725,8 +744,9 @@ abstract contract ForkFixture is Test {
 
     function _deployFactory(MetaVifi metaVifi, address gate) internal returns (ViFiFactory) {
         vpammDoor = _deployvpAMMHookFor(metaVifi);
-        address beacon = address(_ssammBeaconFor(address(metaVifi)));
-        return new ViFiFactory(metaVifi, MAX_GAMMA, address(vpammDoor), gate, beacon);
+        address ssamms = address(_ssammBeaconFor(address(metaVifi)));
+        address varqs = address(_varqBeaconFor(address(metaVifi)));
+        return new ViFiFactory(metaVifi, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs);
     }
 
     /// @dev One mined `vpAMMHook` for `metaVifi`, through `Deploy.minevpAMMHook`, resuming from

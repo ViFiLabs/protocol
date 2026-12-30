@@ -22,11 +22,11 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// any other signer by ECDSA. Running the script again rewrites both files and empties the `signature`.
 /// @dev RUNS AFTER `deploy-currency-hooks`, because the params it writes name both hooks. It RECOMPUTES BOTH
 /// HOOKS' CREATE2 ADDRESSES from the first-party initcode, the config and the salts `deploy-currency-hooks`
-/// printed, and refuses to write when either differs from the address it was given. The ssAMM hook is a proxy,
-/// whose address does not fix its code, so it also compares the factory's ssAMM beacon and that beacon's logic
-/// with this checkout's build. The core and the factory trust a hook's own getters, so these checks are what
-/// tie the Issuer's signature to first-party hook code. They deploy a reference beacon and logic locally and
-/// send nothing. The Issuer checks the typed data against its own run of this script before it signs.
+/// printed, and refuses to write when either differs from the address it was given. Both hooks are proxies,
+/// whose addresses do not fix their code, so it also compares each of the factory's two beacons, and that
+/// beacon's logic, with this checkout's build. The core and the factory trust a hook's own getters, so these
+/// checks are what tie the Issuer's signature to first-party hook code. They deploy reference beacons and logic
+/// locally and send nothing. The Issuer checks the typed data against its own run of this script before it signs.
 ///
 ///   make sign-issuer-permit KEEPER=0x... CURRENCY=ttd SSAMM_HOOK=0x... \
 ///     VARQ_HOOK=0x... SSAMM_SALT=<salt> VARQ_SALT=<salt> PERMIT_DEADLINE=<unix seconds> CHAIN_ID=84532

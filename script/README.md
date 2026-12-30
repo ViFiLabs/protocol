@@ -218,12 +218,13 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
    `MetaVifi` logic contract, which takes the governance and the timelock as immutables, and the
    `ERC1967Proxy` over it, initialized in the same transaction. **The proxy is the core**: every later address,
    binding and `CORE=` argument means the proxy;
-4. the ssAMM logic, `ssAMMHook`, mined against the core's address, and its `HookBeacon`. Every
-   currency's ssAMM hook is a `BeaconProxy` of this beacon;
+4. the ssAMM logic, `ssAMMHook`, and the VARQ logic, `VARQHook`, both mined against the core's address,
+   and a `HookBeacon` for each. Every currency's ssAMM and VARQ hooks are `BeaconProxy` contracts of these
+   two beacons;
 5. the vpAMM door, `vpAMMHook`, mined against the core's address (D108): one hook for every
    currency's vpAMM, admitting only the core and trading on its own reserve ledger;
-6. `ViFiFactory(core, max_gamma, door, gate, beacon)`, which checks the door's bits and core and the
-   beacon's core, kind and bits;
+6. `ViFiFactory(core, max_gamma, door, gate, ssammBeacon, varqBeacon)`, which checks the door's bits and
+   core and each beacon's core, kind and bits;
 7. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
 8. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
 9. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
@@ -642,9 +643,9 @@ nothing and sends no transaction, for any Issuer. It writes two files under `out
 - **The hooks are recomputed before anything is signed.** The script rebuilds each hook's CREATE2
   address from the first-party initcode, the currency file and the salt `deploy-currency-hooks`
   printed (`SSAMM_SALT`, `VARQ_SALT`), and refuses to sign when either differs from `SSAMM_HOOK` or
-  `VARQ_HOOK`. The ssAMM hook is a proxy, so its address does not fix its code. For it the script
-  also compares the factory's beacon and the beacon's logic with this checkout's build, and reads
-  the amplification and the commitment lock from the proxy. This check is what ties the Issuer's
+  `VARQ_HOOK`. Both hooks are proxies, so an address does not fix the code. The script also compares
+  each of the factory's two beacons, and each beacon's logic, with this checkout's build, and reads
+  the amplification and the commitment lock from the ssAMM proxy. This check is what ties the Issuer's
   signature to first-party hooks. The Issuer runs it on its own machine, from a clean checkout of
   the release tag, and does not rely on the Curator's proposal for it.
 - **The amounts** are two caps, `usdcAmount` and `rwaAmount`. Genesis pulls exactly
@@ -692,14 +693,11 @@ The console output gives the Safe, chain ID, call targets and arguments, source 
 of the protocol and currency config text. The batch description carries the same source commit and
 config hash: signers compare them with this output, so an older import is not executed by mistake.
 
-**If `deploy-currency-hooks` reverts with `"create2 proxy"`, someone copied its VARQ calldata from
-the mempool and deployed first** (vifi#249): rerun with `SSAMM_SALT`/`VARQ_SALT` set to the salts
-the failed attempt printed. The script reuses both addresses. CREATE2 ties the VARQ address to the
-salt and the initcode, so the contract already there is the one this call would have deployed. A
-copied ssAMM deploy does not revert: the beacon returns the proxy it has at that salt. Nobody but
-the core's factory can open a pool on either hook, so the front-runner cannot bind it. `SSAMM_SALT`
-is where the mine starts. It passes over a proxy that a currency already uses, and one that holds
-other parameters, so read the printed salt.
+**A copied hook deploy does not revert `deploy-currency-hooks`.** Each hook is a proxy of its beacon, and
+the beacon returns the proxy it already has at that salt. Nobody but the core's factory can open a pool on
+either hook, so the front-runner cannot bind it. `HOOK_START_SALT` is where both salt searches start, and
+`0` derives the start from the currency's name. A search passes over a proxy that a currency already uses,
+and an ssAMM proxy that holds other parameters, so read the printed salts.
 
 **Every currency reuses `DeployCurrencyHooks`, so `broadcast/DeployCurrencyHooks.s.sol/<chainId>/
 run-latest.json` is overwritten by the next currency's run** (vifi#247). `deploy-currency-hooks`

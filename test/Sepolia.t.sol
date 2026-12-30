@@ -119,6 +119,7 @@ contract SepoliaDeploymentTest is Test {
     GenesisMath.Genesis internal g;
     uint256 internal hookSalt;
     HookBeacon internal ssammBeacon;
+    HookBeacon internal varqBeacon;
 
     address internal lp = makeAddr("lp");
     address internal issuer;
@@ -174,7 +175,10 @@ contract SepoliaDeploymentTest is Test {
         (, uint256 logicSalt) = Deploy.minessAMMLogic(address(this), address(meta), 0);
         ssammBeacon =
             Deploy.ssammHookBeacon(address(meta), address(Deploy.ssammLogic(address(meta), bytes32(logicSalt))));
-        factory = Deploy.factory(meta, MAX_GAMMA, door, address(rateSource), address(ssammBeacon));
+        (, uint256 varqLogicSalt) = Deploy.mineVARQLogic(address(this), address(meta), 0);
+        varqBeacon =
+            Deploy.varqHookBeacon(address(meta), address(Deploy.varqLogic(address(meta), bytes32(varqLogicSalt))));
+        factory = Deploy.factory(meta, MAX_GAMMA, door, address(rateSource), address(ssammBeacon), address(varqBeacon));
         Deploy.bindGovernance(governance, meta);
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);
@@ -258,14 +262,11 @@ contract SepoliaDeploymentTest is Test {
         id = keeper.createCurrency(p, permit);
     }
 
-    /// @dev The currency's VARQ hook (D107), mined against this test contract because under `forge test` the
-    /// create really is sent by it -- the script path mines against `CREATE2_PROXY` instead.
+    /// @dev The currency's VARQ hook (D107), one mined proxy of the VARQ beacon.
     function _deployVARQHook() internal returns (VARQHook fresh) {
-        address pm = address(meta.poolManager());
-        (address candidate, uint256 salt) =
-            Deploy.mineVARQHook(address(this), pm, address(meta), address(usdc), hookSalt);
+        (address candidate, uint256 salt) = Deploy.mineVARQHook(varqBeacon, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.varqHook(pm, address(meta), address(usdc), bytes32(salt));
+        fresh = Deploy.varqHook(varqBeacon, bytes32(salt));
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
     }
 

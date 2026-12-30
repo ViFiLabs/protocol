@@ -267,9 +267,9 @@ library Errors {
     /// @notice The vpAMM door was built for a different core, so it would refuse this core's
     /// genesis depth and every vpAMM swap.
     error Factory__vpAMMHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
-    /// @notice The VARQ hook was built for a core other than this factory's.
+    /// @notice DEPRECATED: the factory admits only a proxy of its VARQ beacon - see Factory__HookNotProxy
     error Factory__VARQHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
-    /// @notice The VARQ hook was built for a USDC other than the core's.
+    /// @notice DEPRECATED: the factory admits only a proxy of its VARQ beacon - see Factory__HookNotProxy
     error Factory__VARQHookUsdcMismatch(address hook, address hookUsdc, address usdc);
     /// @notice A hook beacon was built for a core other than this factory's.
     error Factory__BeaconMetaVifiMismatch(address beacon, address beaconMetaVifi, address metaVifi);
@@ -310,6 +310,8 @@ library Errors {
     error VARQ__LiquidityNotAllowed();
     /// @notice The key has no USDC leg or charges a pool fee
     error VARQ__KeyNotVARQ();
+    /// @notice initialize was given a config, and the hook takes none
+    error VARQ__ConfigLength(uint256 length);
 
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);

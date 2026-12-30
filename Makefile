@@ -100,11 +100,10 @@ SSAMM_HOOK ?= 0x0000000000000000000000000000000000000000
 VARQ_HOOK ?= 0x0000000000000000000000000000000000000000
 # The CREATE2 salts deploy-currency-hooks printed alongside SSAMM_HOOK / VARQ_HOOK.
 # propose-currency-admission recomputes each address from its salt and refuses a mismatch.
-# deploy-currency-hooks itself takes SSAMM_SALT as where the ssAMM mine starts (0 = derived from the
-# currency's name) and VARQ_SALT as a retry: 0 mines a fresh salt (first attempt); the exact salt a
-# front-run attempt printed reuses that address instead of mining past it (vifi#249 review).
 SSAMM_SALT ?= 0
 VARQ_SALT ?= 0
+# Where deploy-currency-hooks starts both salt searches. 0 = derived from the currency's name.
+HOOK_START_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
@@ -293,7 +292,8 @@ clean:
 	@$(FORGE) clean
 
 # Refuse an input that is not the shape it claims before a recipe expands it. See tooling/check_inputs.py.
-export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT RPC_URL
+export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT HOOK_START_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT
+export RPC_URL
 export CHECK_RPC_URL LOG_QUERY_SIZE BUILD_DIGEST BATCH SAFE_NONCE
 export USDC ADAPTER VENUE VAULT SSAMM_HOOK VARQ_HOOK GOVERNANCE STRATEGY LP_VAULT ORACLE_GATE CORE KEEPER
 check-inputs:
@@ -657,19 +657,18 @@ check-permit-deadline:
 	@test -n "$(PERMIT_DEADLINE)" || { echo "error: PERMIT_DEADLINE unset - pass the unix time the Issuer's seed permit expires, later than the Curator's delay"; exit 1; }
 
 # Deploy the two mined hooks once. The proposal takes these addresses on every later run.
-# The ssAMM hook is a proxy of the beacon: a rerun with the same SSAMM_SALT finds it again while it is
-# unbound. VARQ_SALT defaults to 0 (mine fresh). If a front-run reverted an earlier VARQ deploy, rerun
-# with the salt that attempt printed to reuse it instead of mining past it.
+# Each hook is a proxy of its beacon: a rerun with the same HOOK_START_SALT finds both again while
+# they are unbound.
 deploy-currency-hooks-simulate: check-password check-sender check-rpc check-keeper
 	@$(SIGN_VIFI) $(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
-		$(SSAMM_SALT) $(VARQ_SALT) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(HOOK_START_SALT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-currency-hooks: check-release check-password check-sender check-rpc check-keeper
 	@$(SIGN_VIFI) $(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
-		$(SSAMM_SALT) $(VARQ_SALT) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(HOOK_START_SALT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 	@mkdir -p broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)
 	@cp broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/run-latest.json \
