@@ -33,6 +33,9 @@ CORE, LOGIC, TIMELOCK = NAMES["ERC1967Proxy"], NAMES["MetaVifi"], NAMES["Timeloc
 TIMELOCK_IDS = {"PROPOSER_ROLE": "0x" + "01" * 32, "EXECUTOR_ROLE": "0x" + "02" * 32,
                 "CANCELLER_ROLE": "0x" + "03" * 32}
 VAULT_SLOT, VAULT_OFFSET = 7, 4
+# Genesis creates one beacon per hook kind, and the vpAMM one deploys the door the factory names.
+BEACONS = (addr(0x2B1), addr(0x2B2), addr(0x2B3))
+VPAMM_BEACON, DOOR = BEACONS[2], addr(0xD008)
 # Stand-ins for the pinned third-party addresses, written into the checkout's Addresses.sol so the tool reads them
 # there. PM and RECLAIM are Base Sepolia's, MAINNET_* are Base's, and Permit2 is one address on both.
 PSM3, SUSDS = addr(0x95), addr(0x5D5)
@@ -184,6 +187,8 @@ def onchain_code(name, where, **pins):
 class FakeCast:
     def __init__(self):
         self.codes = {where: onchain_code(name, where) for name, where in NAMES.items()}
+        self.codes.update({where: onchain_code("HookBeacon", where) for where in BEACONS})
+        self.door_logic, self.door_listed = NAMES["vpAMMHook"], True
         self.members = {(role, HOLDERS[key]) for role, key in zip(ROLE_IDS.values(), HOLDERS)}
         self.pointers = {
             ("core", "factory()(address)"): NAMES["ViFiFactory"],
@@ -196,7 +201,7 @@ class FakeCast:
             ("keeper", "poolManager()(address)"): PM,
             ("keeper", "permit2()(address)"): PERMIT2,
             ("keeper", "usdc()(address)"): USDC,
-            ("factory", "vpammHook()(address)"): NAMES["vpAMMHook"],
+            ("factory", "vpammHook()(address)"): DOOR,
             ("factory", "meta()(address)"): CORE,
             ("factory", "oracleGate()(address)"): NAMES["OracleGate"],
             ("gate", "zk()(address)"): NAMES["OracleZk"],
@@ -278,6 +283,9 @@ class FakeCast:
         return self.receipts[tx_hash][field]
 
     def storage(self, to, slot):
+        if str(slot) == vd.BEACON_SLOT:
+            assert to.lower() == DOOR
+            return "0x" + VPAMM_BEACON[2:].rjust(64, "0")
         assert to.lower() == CORE
         if str(slot) == vd.INITIALIZABLE_SLOT:
             return hex(self.initialized)
@@ -314,6 +322,11 @@ class FakeCast:
             if door in vd.GUARDIAN_GATE_DOORS:
                 return [str(self.guardian_door_role)]
             return [str(ROLE_IDS["CURATOR_ROLE"])]
+        if to == VPAMM_BEACON:
+            if signature == "implementation()(address)":
+                return [self.door_logic]
+            assert (signature, args) == ("isProxy(address)(bool)", (DOOR,))
+            return ["true" if self.door_listed else "false"]
         if to == TIMELOCK:
             if signature == "getMinDelay()(uint256)":
                 return [f"{self.min_delay} [{self.min_delay:e}]"]
@@ -371,6 +384,13 @@ def make_record(commit):
                 "contractAddress": NAMES["OracleGate"], "arguments": ["x"], "transaction": chain,
                 "additionalContracts": [{"transactionType": "CREATE", "contractName": "OracleZk",
                                          "address": NAMES["OracleZk"]}]})
+    for i, where in enumerate(BEACONS):
+        txs.append({"hash": tx_hash(f"HookBeacon{i}"), "transactionType": "CREATE", "contractName": "HookBeacon",
+                    "contractAddress": where, "arguments": ["x"], "transaction": chain})
+    txs.append({"hash": tx_hash("door"), "transactionType": "CALL", "contractName": "HookBeacon",
+                "contractAddress": VPAMM_BEACON, "arguments": ["x"], "transaction": chain,
+                "additionalContracts": [{"transactionType": "CREATE2", "contractName": "BeaconProxy",
+                                         "address": DOOR}]})
     libraries = [f"src/lib/{name}.sol:{name}:{NAMES[name]}" for name in vd.LIBRARIES]
     return {"commit": commit, "transactions": txs, "receipts": [{"status": "0x1"} for _ in txs], "pending": [],
             "libraries": libraries}
@@ -391,7 +411,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         git(self.root, "add", ".")
         git(self.root, "commit", "-q", "-m", "tagged source")
         self.commit = git(self.root, "rev-parse", "--short", "HEAD")
-        for name in NAMES:
+        for name in (*NAMES, "HookBeacon"):
             path = self.root / "out" / f"{name}.sol" / f"{name}.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(artifact(name)), encoding="utf-8")
@@ -675,6 +695,18 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.record["receipts"].append({"status": "0x1"})
         with self.assertRaisesRegex(ValueError, "more than once"):
             self.run_verify()
+
+    def test_a_vpamm_hook_its_beacon_does_not_list_is_refused(self):
+        self.cast.door_listed = False
+        self.assertRefused(self.run_verify()[0], "does not list")
+
+    def test_a_vpamm_beacon_that_runs_another_logic_is_refused(self):
+        self.cast.door_logic = addr(0xBAD)
+        self.assertRefused(self.run_verify()[0], "the vpAMM beacon's logic")
+
+    def test_a_vpamm_beacon_that_is_not_this_build_is_refused(self):
+        self.cast.codes[VPAMM_BEACON] = onchain_code("vpAMMHook", VPAMM_BEACON)
+        self.assertRefused(self.run_verify()[0], f"HookBeacon {VPAMM_BEACON}")
 
     def test_record_for_another_chain_is_refused(self):
         self.record["transactions"][0]["transaction"]["chainId"] = "0x2105"

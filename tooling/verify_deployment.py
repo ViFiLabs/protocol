@@ -56,6 +56,8 @@ IMPLEMENTATION = "MetaVifiImplementation"
 CODE_AT = {"MetaVifi": IMPLEMENTATION, "ERC1967Proxy": "MetaVifi"}
 # The ERC-1967 implementation slot of a proxy.
 IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+# The ERC-1967 beacon slot of a hook proxy.
+BEACON_SLOT = "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50"
 # OpenZeppelin Initializable's namespaced slot: the low 8 bytes are the version initialize ran.
 INITIALIZABLE_SLOT = "0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00"
 # The venue cap ramp: the fifth member of the registry at slot 21, one word per bound.
@@ -280,7 +282,8 @@ def deployed(record):
 
     def add(name, where):
         where = address(where)
-        if found.setdefault(name, where) != where:
+        # One address for each name the checks look up. Genesis creates a HookBeacon per hook kind.
+        if found.setdefault(name, where) != where and name in LIBRARIES + CONTRACTS:
             raise ValueError(f"record deploys {name} more than once")
 
     for tx in record["transactions"]:
@@ -411,6 +414,22 @@ def storage_address(cast, root, core, label):
     return "0x" + format((word >> (8 * int(entry["offset"]))) & (2 ** 160 - 1), "040x")
 
 
+def check_door(cast, root, factory, names, errors):
+    """The factory's vpAMM hook is a proxy that a HookBeacon of this build lists, and that beacon runs the
+    recorded logic."""
+    door = address(cast.call(factory, "vpammHook()(address)")[0])
+    beacon = "0x" + format(int(cast.storage(door, BEACON_SLOT), 16) % 2**160, "040x")
+    reasons = []
+    check_code(cast, root, "HookBeacon", beacon, {}, reasons)
+    if reasons:
+        errors.extend(reasons)
+        return
+    check_pointer(errors, "the vpAMM beacon's logic", cast.call(beacon, "implementation()(address)")[0],
+                  names["vpAMMHook"])
+    if cast.call(beacon, "isProxy(address)(bool)", door)[0] != "true":
+        errors.append(f"factory.vpammHook() is {door}, which the beacon {beacon} does not list")
+
+
 def check_wiring(cast, root, record, names, errors):
     core, factory, keeper = names["MetaVifi"], names["ViFiFactory"], names["VifiKeeper"]
     check_pointer(errors, "core.factory()", cast.call(core, "factory()(address)")[0], factory)
@@ -419,7 +438,7 @@ def check_wiring(cast, root, record, names, errors):
     check_pointer(errors, "core vault slot", storage_address(cast, root, core, "vault"), names["VifiUSDC"])
     check_pointer(errors, "keeper.metaVifi()", cast.call(keeper, "metaVifi()(address)")[0], core)
     check_pointer(errors, "keeper.factory()", cast.call(keeper, "factory()(address)")[0], factory)
-    check_pointer(errors, "factory.vpammHook()", cast.call(factory, "vpammHook()(address)")[0], names["vpAMMHook"])
+    check_door(cast, root, factory, names, errors)
     check_pointer(errors, "gate.zk()", cast.call(names["OracleGate"], "zk()(address)")[0], names["OracleZk"])
     check_pointer(errors, "zk.gate()", cast.call(names["OracleZk"], "gate()(address)")[0], names["OracleGate"])
     check_pointer(errors, "factory.meta()", cast.call(factory, "meta()(address)")[0], core)
