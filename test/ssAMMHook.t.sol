@@ -481,7 +481,7 @@ contract ssAMMHookTest is ForkFixture {
         HookBeacon beacon = _ssammBeaconFor(address(rentStub));
         assertEq(
             Deploy.hookProxyInitCodeHash(address(beacon), Deploy.ssammConfig(SSAMM_A, SSAMM_TAU)),
-            beacon.initCodeHash(abi.encode(SSAMM_A, SSAMM_TAU)),
+            Deploy.hookProxyInitCodeHash(address(beacon), abi.encode(SSAMM_A, SSAMM_TAU)),
             "the same creation code"
         );
     }
@@ -1707,7 +1707,7 @@ contract ssAMMHookTest is ForkFixture {
     /// caller and the only context the hook's liquidity doors admit (D115).
     /// @dev The first salt at which the beacon's proxy for `config` has the ssAMM's bits.
     function _mineConfig(HookBeacon beacon, bytes memory config) internal view returns (address at, uint256 salt) {
-        bytes32 initCodeHash = beacon.initCodeHash(config);
+        bytes32 initCodeHash = Deploy.hookProxyInitCodeHash(address(beacon), config);
         for (;; salt++) {
             at = vm.computeCreate2Address(bytes32(salt), initCodeHash, address(beacon));
             if (uint160(at) & Hooks.ALL_HOOK_MASK == _ssammHookFlags()) return (at, salt);

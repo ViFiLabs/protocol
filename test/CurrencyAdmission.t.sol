@@ -23,6 +23,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {HookBeacon} from "src/hooks/HookBeacon.sol";
+import {IUpgradeId} from "src/interfaces/IUpgradeId.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
@@ -666,10 +667,16 @@ contract CurrencyAdmissionTest is Test {
         hooks.check(stale, h.varq, h.a, h.tau, staleSalt, h.varqSalt, g.metaVifi);
     }
 
+    /// @dev The v4 permission bits an address carries
+    function _bits(address account) internal pure returns (uint160) {
+        return uint160(account) & Hooks.ALL_HOOK_MASK;
+    }
+
     /// @dev Upgrades `beacon` to a mock logic of its own kind and permission bits, which is not this build's.
     function _runOtherLogic(HookBeacon beacon, string memory mock) internal {
-        address other = address(uint160(uint256(keccak256("other logic")) << 14) | beacon.flags());
-        deployCodeTo(mock, abi.encode(address(g.metaVifi), beacon.kind()), other);
+        (DataTypes.UpgradeKind kind,, address logic) = IUpgradeId(beacon.implementation()).upgradeId();
+        address other = address(uint160(uint256(keccak256("other logic")) << 14) | _bits(logic));
+        deployCodeTo(mock, abi.encode(address(g.metaVifi), kind), other);
         vm.prank(address(g.upgradeTimelock));
         beacon.upgradeTo(other);
     }
@@ -689,7 +696,10 @@ contract CurrencyAdmissionTest is Test {
         HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
         HookBeacon beacon = g.ssammBeacon;
         OtherBuildBeacon other = new OtherBuildBeacon(
-            address(g.metaVifi), DataTypes.UpgradeKind.ssAMMHook, beacon.flags(), beacon.implementation()
+            address(g.metaVifi),
+            DataTypes.UpgradeKind.ssAMMHook,
+            _bits(beacon.implementation()),
+            beacon.implementation()
         );
         vm.etch(address(beacon), address(other).code);
         HookCheckWrapper hooks = new HookCheckWrapper();
@@ -712,7 +722,7 @@ contract CurrencyAdmissionTest is Test {
         HookSet memory h = _honestHooks(vm.readFile("config/ngn.config.toml"));
         HookBeacon beacon = g.varqBeacon;
         OtherBuildBeacon other = new OtherBuildBeacon(
-            address(g.metaVifi), DataTypes.UpgradeKind.VARQHook, beacon.flags(), beacon.implementation()
+            address(g.metaVifi), DataTypes.UpgradeKind.VARQHook, _bits(beacon.implementation()), beacon.implementation()
         );
         vm.etch(address(beacon), address(other).code);
         HookCheckWrapper hooks = new HookCheckWrapper();

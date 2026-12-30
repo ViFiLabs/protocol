@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BeaconProxy} from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -345,20 +346,27 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
     /// @dev A beacon proxy reads implementation and the factory reads the rest. The call a new proxy is created
     /// with is initialize(bytes), for every logic there will be
     function test_peripheryAbi_hookBeaconKeepsItsSelectors() public {
-        uint160 flags = 0x2000;
+        // MockHookLogic's permissions: beforeInitialize and beforeAddLiquidity
+        uint160 flags = 0x2800;
         address logic = address(uint160(0x4444 << 14) | flags);
-        deployCodeTo("test/utils/UpgradeMocks.sol:PlainLogic", abi.encode(meta, DataTypes.UpgradeKind.ssAMMHook), logic);
+        deployCodeTo(
+            "test/utils/BeaconHookMocks.sol:MockHookLogic", abi.encode(meta, DataTypes.UpgradeKind.ssAMMHook), logic
+        );
         address beacon = address(new HookBeacon(address(meta), DataTypes.UpgradeKind.ssAMMHook, flags, logic));
 
         assertEq(_addressAt(_read(beacon, 0x5c60da1b, "", WORD), 0), logic, "implementation()");
-        assertEq(_addressAt(_read(beacon, 0xf2f4eb26, "", WORD), 0), address(meta), "core()");
-        assertEq(_read(beacon, 0x64cc4aa5, "", WORD), abi.encode(flags), "flags()");
         _read(beacon, 0x29710388, abi.encode(stranger), WORD); // isProxy(address)
 
         bytes memory config = abi.encode(uint256(7));
         bytes memory data = abi.encodeWithSelector(0x439fab91, config); // initialize(bytes)
         bytes32 expected = keccak256(abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(beacon, data)));
-        assertEq(HookBeacon(beacon).initCodeHash(config), expected, "initialize(bytes)");
+        bytes32 salt;
+        address predicted = vm.computeCreate2Address(salt, expected, beacon);
+        while (uint160(predicted) & Hooks.ALL_HOOK_MASK != flags) {
+            salt = bytes32(uint256(salt) + 1);
+            predicted = vm.computeCreate2Address(salt, expected, beacon);
+        }
+        assertEq(HookBeacon(beacon).deploy(salt, config), predicted, "initialize(bytes)");
     }
 
     /// @dev A deposit for the Issuer, with the core holding both legs and approving the hook as it does

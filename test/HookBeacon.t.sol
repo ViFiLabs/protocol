@@ -16,6 +16,7 @@ import {ForkFixture} from "test/ForkFixture.sol";
 import {MockHookLogic, MockHookLogicV2, ListingProbe, SeededBeaconProxy} from "test/utils/BeaconHookMocks.sol";
 import {PlainLogic} from "test/utils/UpgradeMocks.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {IHookBeacon} from "src/interfaces/IHookBeacon.sol";
@@ -54,15 +55,12 @@ contract HookBeaconTest is ForkFixture, IUnlockCallback {
     /*                         Constructor                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_constructor_recordsTheLogicTheCoreTheKindAndTheFlags() public {
+    function test_constructor_recordsTheLogic() public {
         vm.expectEmit();
         emit IHookBeacon.Upgraded(logic);
         HookBeacon fresh = new HookBeacon(address(meta), KIND, FLAGS, logic);
 
         assertEq(fresh.implementation(), logic, "implementation");
-        assertEq(fresh.core(), address(meta), "core");
-        assertEq(uint256(fresh.kind()), uint256(KIND), "kind");
-        assertEq(fresh.flags(), FLAGS, "flags");
     }
 
     function test_constructor_revertsForLogicOfAnotherKind() public {
@@ -151,7 +149,7 @@ contract HookBeaconTest is ForkFixture, IUnlockCallback {
 
     function test_deploy_revertsForASaltWithoutTheFlags() public {
         bytes memory config = abi.encode(uint256(7));
-        bytes32 hash = beacon.initCodeHash(config);
+        bytes32 hash = _initCodeHash(config);
         bytes32 salt = bytes32(0);
         address predicted = Create2.computeAddress(salt, hash, address(beacon));
         assertNotEq(uint160(predicted) & Hooks.ALL_HOOK_MASK, FLAGS, "setup: salt 0 misses");
@@ -163,7 +161,7 @@ contract HookBeaconTest is ForkFixture, IUnlockCallback {
     /// @dev A salt mined for one config does not serve another: the address follows the config
     function test_deploy_addressFollowsTheConfig() public {
         (bytes32 salt, address first) = _mine(abi.encode(uint256(7)));
-        address other = Create2.computeAddress(salt, beacon.initCodeHash(abi.encode(uint256(8))), address(beacon));
+        address other = Create2.computeAddress(salt, _initCodeHash(abi.encode(uint256(8))), address(beacon));
         assertNotEq(other, first, "another address");
     }
 
@@ -230,12 +228,15 @@ contract HookBeaconTest is ForkFixture, IUnlockCallback {
         assertFalse(beacon.isProxy(logic), "the logic");
     }
 
-    function test_initCodeHash_isTheHashOfABeaconProxyThatRunsInitialize() public view {
+    /// @dev The salts are mined over this creation code, so deploy must create exactly it
+    function test_deploy_createsABeaconProxyThatRunsInitialize() public {
         bytes memory config = abi.encode(uint256(7));
         bytes memory data = abi.encodeCall(IHookLogic.initialize, (config));
         bytes32 expected =
             keccak256(abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(address(beacon), data)));
-        assertEq(beacon.initCodeHash(config), expected, "init code hash");
+        (bytes32 salt,) = _mine(config);
+
+        assertEq(beacon.deploy(salt, config), Create2.computeAddress(salt, expected, address(beacon)), "address");
     }
 
     /// @dev The PoolManager reads the proxy's address bits and runs the logic through it
@@ -375,9 +376,14 @@ contract HookBeaconTest is ForkFixture, IUnlockCallback {
         return _logicAt(V2_PREFIX, "MockHookLogicV2", address(meta), KIND);
     }
 
+    /// @dev The creation code hash of the beacon's proxy for config, as the deploy scripts compute it
+    function _initCodeHash(bytes memory config) internal view returns (bytes32) {
+        return Deploy.hookProxyInitCodeHash(address(beacon), config);
+    }
+
     /// @dev The first salt whose proxy address carries the flags
     function _mine(bytes memory config) internal view returns (bytes32 salt, address proxy) {
-        bytes32 hash = beacon.initCodeHash(config);
+        bytes32 hash = _initCodeHash(config);
         for (uint256 i = 0;; i++) {
             proxy = Create2.computeAddress(bytes32(i), hash, address(beacon));
             if (uint160(proxy) & Hooks.ALL_HOOK_MASK == FLAGS) return (bytes32(i), proxy);

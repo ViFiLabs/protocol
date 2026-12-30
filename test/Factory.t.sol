@@ -170,8 +170,8 @@ contract FactoryTest is ForkFixture {
     bytes4 internal constant HOOK_NOT_PROXY = bytes4(keccak256("Factory__HookNotProxy(address)"));
     bytes4 internal constant BEACON_METAVIFI_MISMATCH =
         bytes4(keccak256("Factory__BeaconMetaVifiMismatch(address,address,address)"));
-    bytes4 internal constant BEACON_FLAGS_MISMATCH =
-        bytes4(keccak256("Factory__BeaconFlagsMismatch(address,uint160,uint160)"));
+    bytes4 internal constant HOOK_PERMISSIONS_MISMATCH =
+        bytes4(keccak256("Factory__HookPermissionsMismatch(address,uint160,uint160)"));
     bytes4 internal constant BEACON_KIND_MISMATCH =
         bytes4(keccak256("Factory__BeaconKindMismatch(address,uint8,uint8)"));
 
@@ -293,7 +293,7 @@ contract FactoryTest is ForkFixture {
         address varqs = factory.varqBeacon();
 
         address vpamms = address(_vpammBeaconFor(address(meta)));
-        vm.expectRevert(abi.encodeWithSelector(BEACON_FLAGS_MISMATCH, address(beacon), other, _ssammHookFlags()));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_PERMISSIONS_MISMATCH, logic, other, _ssammHookFlags()));
         new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, address(beacon), varqs, vpamms);
     }
 
@@ -359,7 +359,7 @@ contract FactoryTest is ForkFixture {
         address ssamms = factory.ssammBeacon();
 
         address vpamms = address(_vpammBeaconFor(address(meta)));
-        vm.expectRevert(abi.encodeWithSelector(BEACON_FLAGS_MISMATCH, address(beacon), other, Deploy.VARQ_HOOK_FLAGS));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_PERMISSIONS_MISMATCH, logic, other, Deploy.VARQ_HOOK_FLAGS));
         new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, address(beacon), vpamms);
     }
 

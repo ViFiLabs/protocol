@@ -17,6 +17,7 @@ import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IHookBeacon} from "src/interfaces/IHookBeacon.sol";
+import {IUpgradeId} from "src/interfaces/IUpgradeId.sol";
 import {IViFiFactory} from "src/interfaces/IViFiFactory.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -310,12 +311,8 @@ contract ViFiFactory is IViFiFactory {
         return ftIsCurrency0 ? _sqrtRatioX96(fiatUnit, FT_UNIT) : _sqrtRatioX96(FT_UNIT, fiatUnit);
     }
 
-    /// @dev Checks a caller-supplied hook's permission bits, the low bits of its address, exactly as v4 reads
-    /// them, and refuses anything but the expected set. This also refuses address(0), which v4 would accept
-    /// as a plain pool with no hook.
-    /// @dev It catches a mistake, not a hostile hook: any contract mined to the same bits passes. The caller is
-    /// the Curator, so only a nonzero Curator delay, which lets the Guardian cancel the admission, guards
-    /// against a hostile one. MetaVifi.registerCurrency then makes the hook confirm the key it is bound to.
+    /// @dev v4 reads a hook's callbacks from the low bits of its address, so the logic behind a beacon must carry
+    /// the bits of the hook that the beacon is for.
     function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
         if (flags != expected) revert Errors.Factory__HookPermissionsMismatch(hook, flags, expected);
@@ -334,18 +331,18 @@ contract ViFiFactory is IViFiFactory {
     }
 
     /// @dev A beacon built for another core would deploy hooks that answer to it. A beacon of another kind, or
-    /// with other permission bits, holds the logic of another hook.
+    /// with other permission bits, holds the logic of another hook. A beacon takes only logic of its own core,
+    /// kind and bits, so the logic answers for it.
     function _checkBeacon(address beacon, address metaVifi, DataTypes.UpgradeKind kind, uint160 expected)
         internal
         view
     {
-        address beaconMetaVifi = IHookBeacon(beacon).core();
+        address logic = IHookBeacon(beacon).implementation();
+        (DataTypes.UpgradeKind beaconKind, address beaconMetaVifi,) = IUpgradeId(logic).upgradeId();
         if (beaconMetaVifi != metaVifi) {
             revert Errors.Factory__BeaconMetaVifiMismatch(beacon, beaconMetaVifi, metaVifi);
         }
-        DataTypes.UpgradeKind beaconKind = IHookBeacon(beacon).kind();
         if (beaconKind != kind) revert Errors.Factory__BeaconKindMismatch(beacon, beaconKind, kind);
-        uint160 flags = IHookBeacon(beacon).flags();
-        if (flags != expected) revert Errors.Factory__BeaconFlagsMismatch(beacon, flags, expected);
+        _checkHookPermissions(logic, expected);
     }
 }

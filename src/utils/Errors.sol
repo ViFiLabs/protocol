@@ -274,8 +274,6 @@ library Errors {
     error Factory__BeaconMetaVifiMismatch(address beacon, address beaconMetaVifi, address metaVifi);
     /// @notice A hook beacon was built for another kind of contract than the hook it is meant to deploy.
     error Factory__BeaconKindMismatch(address beacon, DataTypes.UpgradeKind kind, DataTypes.UpgradeKind expected);
-    /// @notice A hook beacon's v4 permission bits are not those of the hook it is meant to deploy.
-    error Factory__BeaconFlagsMismatch(address beacon, uint160 flags, uint160 expected);
     /// @notice The hook was not deployed by the factory's beacon for that kind of hook.
     error Factory__HookNotProxy(address hook);
 

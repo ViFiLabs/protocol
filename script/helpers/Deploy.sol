@@ -1628,7 +1628,7 @@ library Deploy {
         view
         returns (address hook, uint256 salt)
     {
-        bytes32 initcodeHash = beacon.initCodeHash(ssammConfig(a, tau));
+        bytes32 initcodeHash = hookProxyInitCodeHash(address(beacon), ssammConfig(a, tau));
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
             hook = _create2Address(address(beacon), salt, initcodeHash);
@@ -1708,7 +1708,7 @@ library Deploy {
     /// the address depends on the beacon and the salt alone, and a proxy already there is accepted while it is
     /// unbound: anyone may have the beacon deploy it first.
     function mineVARQHook(HookBeacon beacon, uint256 startSalt) internal view returns (address hook, uint256 salt) {
-        bytes32 initcodeHash = beacon.initCodeHash("");
+        bytes32 initcodeHash = hookProxyInitCodeHash(address(beacon), "");
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
             hook = _create2Address(address(beacon), salt, initcodeHash);
@@ -2185,7 +2185,7 @@ library Deploy {
     }
 
     /// @notice The hash of the creation code of `beacon`'s proxy for `config`, built from this checkout's
-    /// `BeaconProxy` rather than asked of the beacon.
+    /// `BeaconProxy`.
     function hookProxyInitCodeHash(address beacon, bytes memory config) internal pure returns (bytes32) {
         bytes memory initialization = abi.encodeCall(IHookLogic.initialize, (config));
         return keccak256(abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(beacon, initialization)));

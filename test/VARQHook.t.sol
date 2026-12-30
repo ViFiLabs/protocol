@@ -511,7 +511,7 @@ contract VARQHookTest is ForkFixture {
         bytes[2] memory configs = [bytes(hex"00"), abi.encodeCall(IHookLogic.initialize, (""))];
         for (uint256 i = 0; i < configs.length; i++) {
             // The beacon checks the address bits before it creates, so the salt is mined for this config.
-            bytes32 initCodeHash = beacon.initCodeHash(configs[i]);
+            bytes32 initCodeHash = Deploy.hookProxyInitCodeHash(address(beacon), configs[i]);
             uint256 salt;
             while (
                 uint160(vm.computeCreate2Address(bytes32(salt), initCodeHash, address(beacon))) & Hooks.ALL_HOOK_MASK

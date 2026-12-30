@@ -14,8 +14,10 @@ abstract contract HookBeaconStorage is CoreUpgradeGuard, IHookBeacon {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
     DataTypes.UpgradeKind internal immutable i_kind;
     uint160 internal immutable i_flags;
-    address internal s_implementation;
-    mapping(address proxy => bool listed) internal s_isProxy;
+    /// @inheritdoc IHookBeacon
+    address public implementation;
+    /// @inheritdoc IHookBeacon
+    mapping(address proxy => bool listed) public isProxy;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Constructor                        */
@@ -28,7 +30,7 @@ abstract contract HookBeaconStorage is CoreUpgradeGuard, IHookBeacon {
         i_flags = _flags;
         _checkLogicId(_implementation, _kind);
         _checkFlags(_implementation);
-        s_implementation = _implementation;
+        implementation = _implementation;
         emit Upgraded(_implementation);
     }
 

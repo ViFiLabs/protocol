@@ -28,10 +28,13 @@ contract HookBeacon is HookBeaconStorage {
 
     /// @inheritdoc IHookBeacon
     function deploy(bytes32 salt, bytes calldata config) external returns (address proxy) {
-        bytes memory initCode = _initCode(config);
+        // The call is built here, so config cannot name another function of the logic.
+        bytes memory initialization = abi.encodeCall(IHookLogic.initialize, (config));
+        bytes memory initCode =
+            abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(address(this), initialization));
         proxy = Create2.computeAddress(salt, keccak256(initCode));
         // A proxy that another caller deployed first is the same proxy, so it serves this one.
-        if (s_isProxy[proxy]) return proxy;
+        if (isProxy[proxy]) return proxy;
         _checkFlags(proxy);
 
         // The proxy's constructor runs initialize.
@@ -40,7 +43,7 @@ contract HookBeacon is HookBeaconStorage {
 
         // Written after the create, against effects first, so a listed proxy always has its code and its
         // initialized storage, also to a call that initialize makes.
-        s_isProxy[proxy] = true;
+        isProxy[proxy] = true;
         emit ProxyDeployed(proxy, salt);
     }
 
@@ -49,48 +52,7 @@ contract HookBeacon is HookBeaconStorage {
         _checkUpgrade(next, i_kind);
         _checkFlags(next);
 
-        s_implementation = next;
+        implementation = next;
         emit Upgraded(next);
-    }
-
-    /// @dev The creation code of a proxy, its constructor arguments included
-    function _initCode(bytes calldata config) internal view returns (bytes memory) {
-        // The call is built here, so config cannot name another function of the logic.
-        bytes memory initialization = abi.encodeCall(IHookLogic.initialize, (config));
-        return abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(address(this), initialization));
-    }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Getter functions                         */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @inheritdoc IHookBeacon
-    function implementation() external view returns (address) {
-        return s_implementation;
-    }
-
-    /// @inheritdoc IHookBeacon
-    function initCodeHash(bytes calldata config) external view returns (bytes32) {
-        return keccak256(_initCode(config));
-    }
-
-    /// @inheritdoc IHookBeacon
-    function isProxy(address proxy) external view returns (bool) {
-        return s_isProxy[proxy];
-    }
-
-    /// @inheritdoc IHookBeacon
-    function core() external view returns (address) {
-        return i_core;
-    }
-
-    /// @inheritdoc IHookBeacon
-    function kind() external view returns (DataTypes.UpgradeKind) {
-        return i_kind;
-    }
-
-    /// @inheritdoc IHookBeacon
-    function flags() external view returns (uint160) {
-        return i_flags;
     }
 }
