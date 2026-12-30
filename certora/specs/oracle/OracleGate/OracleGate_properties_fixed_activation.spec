@@ -197,6 +197,7 @@ rule hlOgARejectedPrintChangesNothingButAnActivation(env e) {
     mathint pendingRateBefore = ghostOgPendingRate128;
     mathint deadlineBefore = ghostOgPendingDeadline64;
     mathint pendingPublishedBefore = ghostOgPendingPublishedAt64;
+    mathint droppedBefore = ghostOgDroppedPublishedAt64[ghostOgCurrencyId];
     bool maturedBefore = ogMaturedCVL(e);
 
     bool accepted; uint256 newRate; DataTypes.RejectReason reason;
@@ -205,8 +206,8 @@ rule hlOgARejectedPrintChangesNothingButAnActivation(env e) {
     assert(!accepted => ghostOgGuardBandBps64 == bandBefore && ghostOgGuardMoveBudgetBps64 == budgetBefore
         && ghostOgGuardTauO64 == tauOBefore && ghostOgGuardTauM64 == tauMBefore
         && ghostOgGuardTauStale64 == tauStaleBefore && ghostOgWindowEnd64 == windowEndBefore
-        && ghostOgMoveAccumBps64 == spentBefore,
-        "a rejected print keeps the guard, the window and the budget");
+        && ghostOgMoveAccumBps64 == spentBefore && ghostOgDroppedPublishedAt64[ghostOgCurrencyId] == droppedBefore,
+        "a rejected print keeps the guard, the window, the budget and the dropped signed time");
     assert(!accepted => ghostOgAcceptedRate128 == (maturedBefore ? pendingRateBefore : rateBefore)
         && ghostOgAcceptedAt64 == (maturedBefore ? deadlineBefore : acceptedAtBefore)
         && ghostOgAcceptedPublishedAt64 == (maturedBefore ? pendingPublishedBefore : publishedBefore)
@@ -236,6 +237,7 @@ rule hlOgAnAcceptedPrintSentAgainChangesNothingButAnActivation(env e1, env e2) {
     mathint pendingRateBefore = ghostOgPendingRate128;
     mathint deadlineBefore = ghostOgPendingDeadline64;
     mathint pendingPublishedBefore = ghostOgPendingPublishedAt64;
+    mathint droppedBefore = ghostOgDroppedPublishedAt64[ghostOgCurrencyId];
     bool maturedBefore = ogMaturedCVL(e2);
 
     bool acceptedAgain; uint256 newRateAgain; DataTypes.RejectReason reasonAgain;
@@ -244,8 +246,8 @@ rule hlOgAnAcceptedPrintSentAgainChangesNothingButAnActivation(env e1, env e2) {
     assert(accepted => ghostOgGuardBandBps64 == bandBefore && ghostOgGuardMoveBudgetBps64 == budgetBefore
         && ghostOgGuardTauO64 == tauOBefore && ghostOgGuardTauM64 == tauMBefore
         && ghostOgGuardTauStale64 == tauStaleBefore && ghostOgWindowEnd64 == windowEndBefore
-        && ghostOgMoveAccumBps64 == spentBefore,
-        "an accepted print sent again spends nothing and keeps the guard and window");
+        && ghostOgMoveAccumBps64 == spentBefore && ghostOgDroppedPublishedAt64[ghostOgCurrencyId] == droppedBefore,
+        "an accepted print sent again spends nothing and keeps the guard, window and dropped signed time");
     assert(accepted => ghostOgAcceptedRate128 == (maturedBefore ? pendingRateBefore : rateBefore)
         && ghostOgAcceptedAt64 == (maturedBefore ? deadlineBefore : acceptedAtBefore)
         && ghostOgAcceptedPublishedAt64 == (maturedBefore ? pendingPublishedBefore : publishedBefore)

@@ -1,4 +1,4 @@
-// One price offered before and after a rebind that drops it, from the registration. Own file: its one start.
+// A price a rebind drops, offered again, and one signed later, from the registration. Own file: its one start.
 
 import "setup/OracleGate_rebind_same_print_point_definitions.spec";
 
@@ -49,6 +49,31 @@ rule hlOgAWaitingPriceARebindDropsStaysRefused(env eStart, env eFirst, env eRebi
     assert(!accepted2 && ghostOgPendingRate128 == 0 && ghostOgAcceptedRate128 == OG_NGN_GENESIS_RATE()
         && floorAfter == OG_REBIND_POINT_SIGNED(),
         "the dropped price is refused, nothing waits and its signed time stays the floor");
+}
+
+// --- reachability ---
+
+// OG-RC-111: after a rebind drops a waiting price, a price signed later can be accepted.
+// UNSAFE: one currency, one price and one rebind; we lose other starts and a run of OracleZk taking the new proof
+rule rcOgAPriceSignedAfterARebindCanBeAccepted(env eStart, env eFirst, env eRebind, env eSecond,
+    DataTypes.RateProofRequestParams request, DataTypes.RateProofRequestParams requestAgain) {
+    setupOgAPriceBeforeARebind(eStart, eFirst, eRebind, eSecond, request, requestAgain);
+
+    bool accepted1; uint256 rate1; DataTypes.RejectReason reason1;
+    accepted1, rate1, reason1 = _OracleGate.poke(eFirst, ghostOgCurrencyId);
+
+    rebindOgAndPublishAPriceSignedLater(eRebind, eSecond, requestAgain);
+    mathint waitingAfterRebind = ghostOgPendingRate128;
+    mathint floorAfterRebind = _OracleGate.lastAcceptedPublishedAt(eSecond, ghostOgCurrencyId);
+
+    bool accepted2; uint256 rate2; DataTypes.RejectReason reason2;
+    accepted2, rate2, reason2 = _OracleGate.poke(eSecond, ghostOgCurrencyId);
+
+    satisfy(accepted1 && waitingAfterRebind == 0 && floorAfterRebind == OG_REBIND_POINT_SIGNED()
+        && accepted2 && ghostOgPendingRate128 == OG_NGN_FIRST_PRICE()
+        && ghostOgPendingPublishedAt64 == OG_REBIND_POINT_SIGNED_LATER()
+        && ghostOgPendingDeadline64 == OG_REBIND_POINT_SECOND() + OG_ONE_HOUR(),
+        "the rebind drops the price signed at 11:55, and the one signed at 12:35 is accepted at 12:40, due at 13:40");
 }
 
 // NOTE: in OG-HL-29a and OG-HL-29b no print is stored for the second poke, so they test the floor view. OG-HL-05a,

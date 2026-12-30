@@ -41,7 +41,7 @@ interface IERC20Meta {
 /// and a pinned Sepolia block is the first thing a public endpoint refuses to serve.
 contract SepoliaAddressesTest is Test {
     function setUp() public {
-        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        vm.createSelectFork("base_sepolia");
     }
 
     function _eq(string memory a, string memory b) internal pure returns (bool) {
@@ -123,7 +123,7 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal issuerKey;
 
     function setUp() public {
-        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        vm.createSelectFork("base_sepolia");
         (issuer, issuerKey) = makeAddrAndKey("issuer");
 
         // 1. Genesis, through the Deploy library the script uses. The escrow asset is the mock

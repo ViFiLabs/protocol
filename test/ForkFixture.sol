@@ -145,7 +145,7 @@ abstract contract ForkFixture is Test {
     VifiKeeper internal keeper;
 
     function setUp() public virtual {
-        vm.createSelectFork(vm.envString("RPC_BASE"), _forkBlock());
+        vm.createSelectFork("base", _forkBlock());
     }
 
     /// @dev The block the fork starts at. A suite that must read the chain as it is now overrides it

@@ -4,7 +4,7 @@
 
 | Report | Commit | Prover | Date | Properties | Proved | Timeout | In progress | Violations | Mutations | Mutants | Killed | Survived |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| [VIFI](./VIFI-FV.md) | `09b858ed` | 8.21.0 | December 28th, 2026 | 2255 | 1591 | 353 | 266 | 6 | [93](./VIFI-FV.md#mutation-testing) | 105 | 98 | 7 |
+| [VIFI](./VIFI-FV.md) | `09b858ed` plus the fix `d4043c17` | 8.21.0, 8.22.0 | December 29th, 2026 | 2257 | 1594 | 353 | 266 | 0 | [93](./VIFI-FV.md#mutation-testing) | 105 | 98 | 7 |
 
 Files and folders:
 - `assets/`: The pictures the report shows.

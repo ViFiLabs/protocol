@@ -1,9 +1,12 @@
-// NGN from its registration at 00:00: a price at 12:00, a rebind at 12:30, and the same proof sent again at 12:40.
+// NGN from its registration at 00:00: a price at 12:00, a rebind at 12:30, and at 12:40 the same proof or a later one.
 
 import "OracleGate_live_price_points_definitions.spec";
 
 // The price's signed time, 11:55.
 definition OG_REBIND_POINT_SIGNED() returns mathint = OG_NGN_START() + 42900;
+
+// The signed time of a new proof of the same price, 12:35, five minutes after the rebind.
+definition OG_REBIND_POINT_SIGNED_LATER() returns mathint = OG_NGN_START() + 45300;
 
 // The three blocks after the registration: 12:00, 12:30 and 12:40.
 definition OG_REBIND_POINT_FIRST() returns mathint = OG_NGN_START() + 43200;
@@ -34,7 +37,6 @@ function setupOgAPriceBeforeARebind(env eStart, env eFirst, env eRebind, env eSe
         "SCOPE: the rebind keeps the verifier and the parameters hash, so the old proof still fits");
     pinOgNgnSource(request);
     pinOgNgnSource(requestAgain);
-    requireInvariant unregisteredCurrencyHoldsNoDroppedPrint(eStart, ghostOgCurrencyId);
     registerOgNgn(eStart);
     _OracleGate.bindProofRequest(eStart, ghostOgCurrencyId, request);
     require(ogPrintRate() == OG_NGN_FIRST_PRICE() && ogPrintPublishedAt() == OG_REBIND_POINT_SIGNED(),
@@ -57,6 +59,23 @@ function rebindOgAndPublishTheSamePriceAgain(env eRebind, env eSecond, DataTypes
 
     if (signedAt > _OracleGate.lastAcceptedPublishedAt(eSecond, ghostOgCurrencyId)) {
         ghostOzCvlPrintRate256[zk][ghostOgCurrencyId] = rate;
+        ghostOzCvlPrintPublishedAt64[zk][ghostOgCurrencyId] = signedAt;
+    }
+}
+
+// The real rebind, and what OracleZk does around it: the bind deletes the stored print, and a new proof, signed after
+// the rebind, is stored only when it was signed after the gate's floor.
+function rebindOgAndPublishAPriceSignedLater(env eRebind, env eSecond, DataTypes.RateProofRequestParams requestAgain) {
+    address zk = _OracleGate.zk();
+    uint64 signedAt;
+    require(to_mathint(signedAt) == OG_REBIND_POINT_SIGNED_LATER(), "SCOPE: the signed time of the one new proof");
+
+    _OracleGate.bindProofRequest(eRebind, ghostOgCurrencyId, requestAgain);
+    ghostOzCvlPrintRate256[zk][ghostOgCurrencyId] = 0;
+    ghostOzCvlPrintPublishedAt64[zk][ghostOgCurrencyId] = 0;
+
+    if (signedAt > _OracleGate.lastAcceptedPublishedAt(eSecond, ghostOgCurrencyId)) {
+        ghostOzCvlPrintRate256[zk][ghostOgCurrencyId] = OG_NGN_FIRST_PRICE();
         ghostOzCvlPrintPublishedAt64[zk][ghostOgCurrencyId] = signedAt;
     }
 }

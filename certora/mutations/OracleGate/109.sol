@@ -3,7 +3,7 @@
  * @rules:  vtOgSpentMovesMoveOnlyThroughPokeARebindOrAReset, stOgSpentMovesGrowOnlyWithAChargedPrint, stOgAWindowAdvancedWithNoChargedPrintStartsUnspent
  * @conf:   certora/confs/oracle/OracleGate/properties_fixed_spend.conf
  * @target: src/oracle/OracleGate.sol
- * Was:     (_setGuard, :290) state.moveAccumBps = 0;
+ * Was:     (_setGuard, :316) state.moveAccumBps = 0;
  * Now:     state.moveAccumBps = state.guard.moveBudgetBps;
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -92,6 +92,8 @@ contract OracleGate is OracleGateStorage {
         // A pending print whose delay has passed is already the served rate, so it stays as the live rate.
         // One still inside its delay came from the old request and must never go live, so it is dropped.
         _activate(currencyId, state);
+        // A dropped print's proof can still fit the new request, so its signed time stays the order floor.
+        if (state.pendingRate != 0) s_droppedPublishedAt[currencyId] = state.pendingPublishedAt;
         _dropPending(state);
         // This gate's own OracleZk validates the request, replaces any earlier one and drops its stored print.
         IOracleZk(i_zk).registerProofRequest(currencyId, request);
@@ -106,7 +108,7 @@ contract OracleGate is OracleGateStorage {
         (uint256 printRate, uint64 publishedAt) = IOracleZk(i_zk).latestPrint(currencyId);
         if (printRate == 0) return _reject(currencyId, DataTypes.RejectReason.NO_PRINT, 0);
         // One print is judged once; a second poke must not spend the move budget again.
-        if (publishedAt <= _lastAcceptedPublishedAt(state)) {
+        if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
             return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
         }
         if (block.timestamp - publishedAt > state.guard.tauO) {
@@ -185,7 +187,7 @@ contract OracleGate is OracleGateStorage {
         require(printRate != 0, Errors.OracleGate__ResetNoPrint(currencyId));
         require(_admitted(printRate), Errors.OracleGate__ResetPrintOutsideAdmittedRates(printRate));
         // The print's own signed time becomes the order key, so it must be newer than any accepted print.
-        uint64 floor = _lastAcceptedPublishedAt(state);
+        uint64 floor = _lastAcceptedPublishedAt(currencyId, state);
         require(publishedAt > floor, Errors.OracleGate__ResetPrintNotNewer(publishedAt, floor));
         require(block.timestamp - publishedAt <= state.guard.tauO, Errors.OracleGate__ResetPrintStale(publishedAt));
         require(
@@ -285,7 +287,7 @@ contract OracleGate is OracleGateStorage {
 
     /// @inheritdoc IOracleGate
     function lastAcceptedPublishedAt(bytes32 currencyId) external view returns (uint64) {
-        return _lastAcceptedPublishedAt(s_states[currencyId]);
+        return _lastAcceptedPublishedAt(currencyId, s_states[currencyId]);
     }
 
     /// @inheritdoc IOracleGate
@@ -400,9 +402,15 @@ contract OracleGate is OracleGateStorage {
     }
 
     /// @dev The signed time of the newest print the gate has accepted. A pending print is always newer
-    /// than the live one, so it sets the floor while it waits.
-    function _lastAcceptedPublishedAt(DataTypes.OracleGateState storage state) internal view returns (uint64) {
-        return state.pendingRate != 0 ? state.pendingPublishedAt : state.acceptedPublishedAt;
+    /// than the live one, so it sets the floor while it waits. A print a rebind dropped still counts.
+    function _lastAcceptedPublishedAt(bytes32 currencyId, DataTypes.OracleGateState storage state)
+        internal
+        view
+        returns (uint64)
+    {
+        uint64 kept = state.pendingRate != 0 ? state.pendingPublishedAt : state.acceptedPublishedAt;
+        uint64 dropped = s_droppedPublishedAt[currencyId];
+        return kept > dropped ? kept : dropped;
     }
 
     /// @dev True when the rate lies strictly between RATE_FLOOR and RATE_CEILING.

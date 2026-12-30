@@ -4,9 +4,9 @@ Each numbered file breaks the contract above with one focused edit of a single l
 
 | # | What we test |
 |---|---|
-| [27](#oraclegate-27) | poke measures a print's age against the staleness age instead of the maximum print age, so a print older than the print age is accepted, up to the staleness age.<br>Caught by: [`hlOgAcceptedPrintWasSignedWithinThePrintAge`](../../specs/oracle/OracleGate/OracleGate_properties.spec#L363) |
+| [27](#oraclegate-27) | poke measures a print's age against the staleness age instead of the maximum print age, so a print older than the print age is accepted, up to the staleness age.<br>Caught by: [`hlOgAcceptedPrintWasSignedWithinThePrintAge`](../../specs/oracle/OracleGate/OracleGate_properties.spec#L367) |
 | [80](#oraclegate-80) | poke checks a print's age against the move window instead of the print age, so a print older than the currency's own print age is accepted as long as it is within the move window.<br>Caught by: [`acceptedPrintObservedWithinTheLongestAgeAndOneDelayOfAcceptance`](../../specs/oracle/OracleGate/OracleGate_valid_state_fixed_clocks.spec#L19) · [`pendingDeadlineWithinTheLongestAgeAndOneDelayOfItsSignature`](../../specs/oracle/OracleGate/OracleGate_valid_state_fixed_clocks.spec#L9) |
-| [84](#oraclegate-84) | registration starts a currency's first window with one move already spent, so the window shows a move spent while the currency has accepted no print.<br>Caught by: [`hlOgRegisterCurrencyStartsWithNothingSpent`](../../specs/oracle/OracleGate/OracleGate_properties.spec#L541) |
+| [84](#oraclegate-84) | registration starts a currency's first window with one move already spent, so the window shows a move spent while the currency has accepted no print.<br>Caught by: [`hlOgRegisterCurrencyStartsWithNothingSpent`](../../specs/oracle/OracleGate/OracleGate_properties.spec#L545) |
 | [105](#oraclegate-105) | the staleness test of a print measures the time since the last acceptance instead of the print's own age, so a print older than the longest print age is accepted while the last acceptance is recent.<br>Caught by: [`acceptedPrintObservedWithinTheLongestAgeAndOneDelayOfAcceptance`](../../specs/oracle/OracleGate/OracleGate_valid_state_fixed_clocks.spec#L19) · [`pendingDeadlineWithinTheLongestAgeAndOneDelayOfItsSignature`](../../specs/oracle/OracleGate/OracleGate_valid_state_fixed_clocks.spec#L9) |
 | [109](#oraclegate-109) | a guard retune after the move window ended resets the moves spent to the old move budget instead of zero, so a currency with no accepted print shows moves spent.<br>Caught by: [`vtOgSpentMovesMoveOnlyThroughPokeARebindOrAReset`](../../specs/oracle/OracleGate/OracleGate_properties_fixed_spend.spec#L16) · [`stOgSpentMovesGrowOnlyWithAChargedPrint`](../../specs/oracle/OracleGate/OracleGate_properties_fixed_spend.spec#L52) · [`stOgAWindowAdvancedWithNoChargedPrintStartsUnspent`](../../specs/oracle/OracleGate/OracleGate_properties_fixed_spend.spec#L67) |
 | [150](#oraclegate-150) | poke refuses a print whose age is exactly the currency's longest allowed age.<br>Caught by: [`rcOgAPriceAcceptedAtTheLongestAgeCanGoLiveAnHourLater`](../../specs/oracle/OracleGate/OracleGate_properties_live_price_points.spec#L15) |
@@ -17,15 +17,15 @@ Each numbered file breaks the contract above with one focused edit of a single l
 poke measures a print's age against the staleness age instead of the maximum print age, so a print older than the print age is accepted, up to the staleness age.
 
 - **Mutant:** [`27.sol`](27.sol)
-- **Caught by:** [`hlOgAcceptedPrintWasSignedWithinThePrintAge`](../../specs/oracle/OracleGate/OracleGate_properties.spec#L363)
+- **Caught by:** [`hlOgAcceptedPrintWasSignedWithinThePrintAge`](../../specs/oracle/OracleGate/OracleGate_properties.spec#L367)
 - **Reproduce (→ VIOLATED):** `./certora/mutations/run_mutation.sh OracleGate 27`
 - **Run on clean src:** `certoraRun certora/confs/oracle/OracleGate/properties_print_age_from_registration.conf --rule hlOgAcceptedPrintWasSignedWithinThePrintAge`
 
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -101,7 +101,7 @@
-         if (publishedAt <= _lastAcceptedPublishedAt(state)) {
+@@ -103,7 +103,7 @@
+         if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
              return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
          }
 -        if (block.timestamp - publishedAt > state.guard.tauO) {
@@ -47,8 +47,8 @@ poke checks a print's age against the move window instead of the print age, so a
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -101,7 +101,7 @@
-         if (publishedAt <= _lastAcceptedPublishedAt(state)) {
+@@ -103,7 +103,7 @@
+         if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
              return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
          }
 -        if (block.timestamp - publishedAt > state.guard.tauO) {
@@ -63,7 +63,7 @@ poke checks a print's age against the move window instead of the print age, so a
 registration starts a currency's first window with one move already spent, so the window shows a move spent while the currency has accepted no print.
 
 - **Mutant:** [`84.sol`](84.sol)
-- **Caught by:** [`hlOgRegisterCurrencyStartsWithNothingSpent`](../../specs/oracle/OracleGate/OracleGate_properties.spec#L541)
+- **Caught by:** [`hlOgRegisterCurrencyStartsWithNothingSpent`](../../specs/oracle/OracleGate/OracleGate_properties.spec#L545)
 - **Reproduce (→ VIOLATED):** `./certora/mutations/run_mutation.sh OracleGate 84`
 - **Run on clean src:** `certoraRun certora/confs/oracle/OracleGate/properties.conf --rule hlOgRegisterCurrencyStartsWithNothingSpent`
 
@@ -93,8 +93,8 @@ the staleness test of a print measures the time since the last acceptance instea
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -101,7 +101,7 @@
-         if (publishedAt <= _lastAcceptedPublishedAt(state)) {
+@@ -103,7 +103,7 @@
+         if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
              return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
          }
 -        if (block.timestamp - publishedAt > state.guard.tauO) {
@@ -116,7 +116,7 @@ a guard retune after the move window ended resets the moves spent to the old mov
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -311,7 +311,7 @@
+@@ -313,7 +313,7 @@
          // End an expired window under the old duration before a retune can change future windows.
          if (block.timestamp >= state.windowEnd) {
              _rollWindow(state);
@@ -139,8 +139,8 @@ poke refuses a print whose age is exactly the currency's longest allowed age.
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -101,7 +101,7 @@
-         if (publishedAt <= _lastAcceptedPublishedAt(state)) {
+@@ -103,7 +103,7 @@
+         if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
              return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
          }
 -        if (block.timestamp - publishedAt > state.guard.tauO) {
@@ -162,7 +162,7 @@ poke accepts a print without charging its move to the window's budget.
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -131,7 +131,7 @@
+@@ -133,7 +133,7 @@
  
          _rollWindow(state);
          // forge-lint: disable-next-line(unsafe-typecast) , a nonzero move passed the budget check and a zero move preserves a previously capped sum

@@ -94,7 +94,7 @@ contract MainnetForkGenesisTest is Test {
     }
 
     function setUp() public {
-        vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+        vm.createSelectFork("base", Addresses.FORK_BLOCK);
         assertEq(block.chainid, Addresses.BASE, "a Base mainnet fork");
         (issuer, issuerKey) = makeAddrAndKey("issuer");
         admin = address(new StandInSafe());
