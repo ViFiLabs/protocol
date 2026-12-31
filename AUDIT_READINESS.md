@@ -2,7 +2,7 @@
 
 **Status**: Not ready for an audit. Facts checked against `main` at commit `ba7913f` on 2026-10-27. Every High item in section 15 is closed. The protocol is ready when every Medium and Low item is closed or waived in writing to the auditors.
 
-**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3 and the scope table in section 5 describe commit `49dc8bd8`. The release tag in section 5 is older. The other measured figures (section 4, the `MetaVifi` size in section 5, the tool results in section 12) describe the commit above. They are re-measured only when that commit is re-pinned.
+**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3 and the scope table in section 5 describe commit `49dc8bd8`. The release that section 5 proposes for the next audit is not tagged yet. The other measured figures (section 4, the `MetaVifi` size in section 5, the tool results in section 12) describe the commit above. They are re-measured only when that commit is re-pinned.
 
 It follows the [Cyfrin audit readiness list](https://github.com/Cyfrin/security-and-auditing-full-course-s23?tab=readme-ov-file#audit-readiness): the [Simple Security Checklist](https://github.com/nascentxyz/simple-security-toolkit/blob/main/audit-readiness-checklist.md) and [The Rekt Test](https://blog.trailofbits.com/2023/08/14/can-you-pass-the-rekt-test/). It supersedes the old-design document in vfe-internal-dev-docs.
 
@@ -107,7 +107,7 @@ nSLOC by directory at `49dc8bd8`, largest first.
 
 ## 5. Security Review Scope
 
-**Commit:** release tag `v0.6.0`, commit `92e74f8f9ccda09d807691583d4495c7745890dd` (2026-12-24), proposed for the next audit. The code is not frozen yet. The scope table below and the counts in section 3 describe commit `49dc8bd8`, which has upgrade paths that `v0.6.0` lacks.
+**Commit:** release `v0.8.0`, proposed for the next audit. The tag is not cut yet. Its commit is filled in here when it is, and the measured figures are taken again at that commit. The code is not frozen yet. The scope table below and the counts in section 3 describe commit `49dc8bd8`.
 
 **Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04. The report is [audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf](./audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf), and the remediation is [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,564 in 31 files at `ba7913f` to 6,545 in 33 files at `v0.6.0`: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new. It was 6,637 in 34 files at `b731b208`, before the upgrade paths of the hooks, the oracle and the vault. It is 6,753 in 38 files at `49dc8bd8`, which has them.
 
@@ -521,6 +521,7 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 
 | Priority | Item | Issue |
 |----------|------|-------|
+| Before the audit starts | When the `v0.8.0` tag is cut, fill in its commit in section 5, then measure sections 3, 4 and 12 again at that commit | no issue |
 | Before mainnet deploy | Create the mainnet Safes and fill in the five role holders in `[governance.8453]`. After genesis the Owner Safe sets the Curator delay and the Admin Safe sets the role grant delay, both ruled at 1 day for mainnet and Base Sepolia, with `make propose-set-role-delays` (section 6) | issue #307 (Safes) |
 | Before the first upgrade and before mainnet deploy | Write an upgrade script for the core, the hook beacons, the oracle proxies and the vault proxy, rehearse each upgrade on Base Sepolia, teach `tooling/verify_deployment.py` to read an upgrade's record and to check the ssAMM and VARQ beacons, and add the vault to `tooling/check_upgrade_logic.py` (section 8) | no issue |
 | Before mainnet deploy | Update the hook, factory and vault harnesses and the oracle scenes in `certora/`, then run the ported Certora specs on the prover (sections 8 and 11) | issue #583 |
