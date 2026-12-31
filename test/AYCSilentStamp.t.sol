@@ -10,6 +10,7 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -101,7 +102,7 @@ abstract contract AYCSilentStampBase is Test {
         );
         governance.bindKeeper(address(keeper));
         metaVifi.setKeeper(address(keeper));
-        vault = new VifiUSDC(address(metaVifi), address(usdc), address(governance), COOLDOWN, EPOCH_LENGTH);
+        vault = newVault(address(metaVifi), address(usdc), address(governance), COOLDOWN, EPOCH_LENGTH);
         metaVifi.setVault(address(vault));
         governance.bindVault(address(vault));
 

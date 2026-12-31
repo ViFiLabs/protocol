@@ -158,38 +158,21 @@ abstract contract VifiUSDCStorage {
     /// @param _metaVifi The core
     /// @param _usdc The asset, USDC 6 dp
     /// @param _governance VifiGovernance, which gates setFees and setEpochTiming
-    /// @param _cooldown Seconds from an epoch's cutoff to its earliest fulfilment, within 1 to 30 days
-    /// @param _epochLength Seconds between cutoffs, within 1 to 30 days and at least _cooldown
-    constructor(address _metaVifi, address _usdc, address _governance, uint64 _cooldown, uint64 _epochLength) {
+    constructor(address _metaVifi, address _usdc, address _governance) {
         if (_metaVifi == address(0)) revert Errors.Vault__ZeroMetaVifi();
         if (_usdc == address(0)) revert Errors.Vault__ZeroAsset();
         if (_governance == address(0)) revert Errors.Vault__ZeroGovernance();
-        _checkEpochTiming(_cooldown, _epochLength);
 
         i_metaVifi = _metaVifi;
         i_usdc = _usdc;
         i_governance = _governance;
-        cooldown = _cooldown;
-        epochLength = _epochLength;
-
-        // The first epoch opens now and closes one epoch length out. settlementEpoch starts level with it,
-        // so epochs are settled in order from the first request.
-        epochIndex = 1;
-        settlementEpoch = 1;
-        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp is far below 2**64
-        epochs[1].cutoffTime = uint64(block.timestamp) + _epochLength;
-        epochs[1].eligibleTime = epochs[1].cutoffTime + _cooldown;
-
-        // Started now, so the first accrual never reads a zero timestamp and bills for all time before it.
-        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp is far below 2**64
-        lastFeeAccrual = uint64(block.timestamp);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Internal helpers                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The timing bounds, shared by the constructor and setEpochTiming. The cooldown must not exceed the
+    /// @dev The timing bounds, shared by initialize and setEpochTiming. The cooldown must not exceed the
     /// epoch length, or one epoch's cooldown runs past the next cutoff
     function _checkEpochTiming(uint64 _cooldown, uint64 _epochLength) internal pure {
         if (_cooldown < MIN_EPOCH_PARAM || _cooldown > MAX_EPOCH_PARAM) {

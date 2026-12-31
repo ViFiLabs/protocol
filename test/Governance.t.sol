@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -18,6 +19,10 @@ contract DepthFeeCoreStub {
     function pausedUntil() external pure returns (uint256) {
         return 0;
     }
+
+    /// @dev The two reads the vault's upgrade guard makes of its core
+    address public constant upgrader = address(0);
+    address public constant poolManager = address(0);
 }
 
 /// @notice `VifiGovernance` on its own: the constructor's range, the five-role topology it wires,
@@ -687,7 +692,7 @@ contract VifiGovernanceTest is Test {
     function test_sweepRoles_leavesTheVaultFeeDoorWithTheConfiguredOwner() public {
         address deployer = makeAddr("deployer");
         VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
-        VifiUSDC vault = new VifiUSDC(address(new DepthFeeCoreStub()), makeAddr("usdc"), address(gov), 7 days, 14 days);
+        VifiUSDC vault = newVault(address(new DepthFeeCoreStub()), makeAddr("usdc"), address(gov), 7 days, 14 days);
 
         vm.startPrank(deployer);
         Deploy.bindVaultGovernance(gov, vault);
@@ -722,7 +727,7 @@ contract VifiGovernanceTest is Test {
         (uint16 entry, uint16 exit_, uint16 mgmt, uint16 perf) = Deploy.vaultFees(vm.readFile("config.toml"));
         address deployer = makeAddr("deployer");
         VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
-        VifiUSDC vault = new VifiUSDC(address(new DepthFeeCoreStub()), makeAddr("usdc"), address(gov), 7 days, 14 days);
+        VifiUSDC vault = newVault(address(new DepthFeeCoreStub()), makeAddr("usdc"), address(gov), 7 days, 14 days);
 
         vm.startPrank(deployer);
         Deploy.bindVaultGovernance(gov, vault);

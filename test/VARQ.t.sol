@@ -18,6 +18,7 @@ import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Vm} from "@forge-std/Vm.sol";
@@ -857,7 +858,7 @@ contract VARQFloatReentryTest is ForkFixture {
         address rs = _gateFor("NGN");
         metaVifi = _deployGovernedCore(RR_MAX);
         strategy =
-            IERC4626(address(new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 7 days, 14 days)));
+            IERC4626(address(newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 7 days, 14 days)));
         metaVifi.setVault(address(strategy));
         factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));

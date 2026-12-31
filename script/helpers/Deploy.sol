@@ -1247,20 +1247,21 @@ library Deploy {
     /*                Share vault ( vifiUSDC )                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice `vifiUSDC`, the LP-facing ERC-7540 share vault. An LP deposits into the address
-    /// this returns.
+    /// @notice `vifiUSDC`, the LP-facing ERC-7540 share vault, behind its ERC-1967 proxy. An LP deposits into the
+    /// address this returns, and never into the logic contract.
     /// @dev THE TIMINGS COME FROM CONFIG AND THE BOUNDS ARE COMPILED. `cooldown` and
     /// `epochLength` are Curator parameters, so they belong in `config.toml`; the [1 day, 30 day]
     /// range and the `cooldown <= epochLength` ordering are bounded in `VifiUSDCStorage`, where
     /// an operator cannot retune them. The cooldown's structural floor -- at or above the slowest
     /// admitted AYC's redemption latency -- is the one bound neither place can check, because
     /// neither can see the admitted set.
-    /// @dev NO POST-DEPLOY READBACK. `metaVifi`, `usdc` and the epoch genesis are all
-    /// constructor-set, and the constructor refuses a zero address or an out-of-range timing by
-    /// name. Re-asserting what `new` already guaranteed is dead weight that reads as a real
-    /// threat model.
+    /// @dev NO POST-DEPLOY READBACK. The constructor sets `metaVifi` and `usdc` and refuses a zero address,
+    /// and `initialize` sets the epoch genesis inside the proxy's construction and refuses an out-of-range
+    /// timing, each by name. Re-asserting either is dead weight that reads as a real threat model.
     function vault(MetaVifi meta, VifiGovernance gov, uint64 cooldown, uint64 epochLength) internal returns (VifiUSDC) {
-        return new VifiUSDC(address(meta), address(meta.usdc()), address(gov), cooldown, epochLength);
+        VifiUSDC logic = new VifiUSDC(address(meta), address(meta.usdc()), address(gov));
+        bytes memory init = abi.encodeCall(VifiUSDC.initialize, (cooldown, epochLength));
+        return VifiUSDC(address(new ERC1967Proxy(address(logic), init)));
     }
 
     /// @notice Writes vifiUSDC's two parameter rows onto governance: the fees to the Owner, the

@@ -19,6 +19,7 @@ import {VARQHook} from "src/hooks/VARQHook.sol";
 import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {PlainLogic} from "test/utils/UpgradeMocks.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 
@@ -338,6 +339,20 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         assertEq(uint256(DataTypes.UpgradeKind.vpAMMHook), 3, "vpAMMHook");
         assertEq(uint256(DataTypes.UpgradeKind.OracleGate), 4, "OracleGate");
         assertEq(uint256(DataTypes.UpgradeKind.OracleZk), 5, "OracleZk");
+        assertEq(uint256(DataTypes.UpgradeKind.Vault), 6, "Vault");
+    }
+
+    /// @dev The core calls the two reads before a depth move, and the role table and a scheduled call name the two
+    /// setters, so a new vault logic keeps all four
+    function test_peripheryAbi_vaultKeepsItsSelectors() public pure {
+        assertEq(IVifiUSDC.fees.selector, bytes4(keccak256("fees()")), "fees()");
+        assertEq(
+            IVifiUSDC.eligibleUnstruckEpoch.selector,
+            bytes4(keccak256("eligibleUnstruckEpoch()")),
+            "eligibleUnstruckEpoch()"
+        );
+        assertEq(IVifiUSDC.setFees.selector, bytes4(keccak256("setFees(uint16,uint16,uint16,uint16)")), "setFees");
+        assertEq(IVifiUSDC.setEpochTiming.selector, bytes4(keccak256("setEpochTiming(uint64,uint64)")), "timing");
     }
 
     /// @dev A beacon proxy and the factory read implementation, and the factory and the scripts read isProxy. The

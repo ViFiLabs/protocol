@@ -16,6 +16,7 @@ import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault, VaultBuilder} from "test/utils/VaultProxy.sol";
 
 import {MetaVifi} from "src/MetaVifi.sol";
 
@@ -951,7 +952,7 @@ contract VifiUSDCGovernanceTest is VifiUSDCFixture {
             VifiGovernance.Delays({curator: curatorDelay, grant: 0}),
             1 days
         );
-        v = new VifiUSDC(address(metaVifi), address(usdc), address(g), COOLDOWN, EPOCH_LENGTH);
+        v = newVault(address(metaVifi), address(usdc), address(g), COOLDOWN, EPOCH_LENGTH);
         g.bindVault(address(v));
     }
 
@@ -1019,7 +1020,7 @@ contract VifiUSDCGovernanceTest is VifiUSDCFixture {
 
     function test_constructor_refusesAZeroGovernance() public {
         vm.expectRevert(Errors.Vault__ZeroGovernance.selector);
-        new VifiUSDC(address(metaVifi), address(usdc), address(0), COOLDOWN, EPOCH_LENGTH);
+        new VaultBuilder(address(metaVifi), address(usdc), address(0), COOLDOWN, EPOCH_LENGTH);
     }
 }
 

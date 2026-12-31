@@ -26,6 +26,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper, ReentrantCoreCaller} from "./TestSwapper.sol";
 
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 
@@ -594,7 +595,7 @@ contract ContractionReentryTest is ContractionFixture {
         meta = _deployGovernedHarness(RR_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         probe = new ReentrantCoreCaller(Addresses.POOL_MANAGER, address(meta));
-        vault = new VifiUSDC(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
+        vault = newVault(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
         meta.setVault(address(vault));
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
         meta.listAdapter(

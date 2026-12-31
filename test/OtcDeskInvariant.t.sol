@@ -17,6 +17,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
@@ -956,7 +957,7 @@ contract OtcCapInvariantTest is ForkFixture {
         super.setUp();
         metaVifi = _deployGovernedCore(RR_MAX);
         TestSwapper router = new TestSwapper(Addresses.POOL_MANAGER, address(metaVifi));
-        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 1 days, 2 days);
+        vault = newVault(address(metaVifi), Addresses.USDC, address(governance), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         governance.bindVault(address(vault));
         ERC4626Adapter adapter = new ERC4626Adapter(address(metaVifi), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
