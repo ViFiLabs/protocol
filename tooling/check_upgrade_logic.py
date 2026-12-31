@@ -1,9 +1,9 @@
 """Check a new core logic contract against the live proxy before its upgrade is queued, and again before it runs.
 
 The core refuses a logic contract built with another upgrader, but only at the execute, after the delay. It accepts one
-built with another governance, USDC, PoolManager or limit. This reads those values and the upgrader from the deployed
-logic contract and compares them with the proxy and with config.toml. It compares the logic contract and its
-eight libraries with the build of this checkout, so build the release tag first (make compile). It also compares the
+built with another governance, USDC, PoolManager or limit. This compares the logic contract, immutables included, with
+what the constructor of this checkout's build returns there with the proxy's addresses and config.toml's numbers, and
+its eight libraries with the build, so build the release tag first (make compile). It also compares the
 live role table with the one VifiGovernance.sol of this checkout compiles.
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from verify_deployment import (
     IMPLEMENTATION_SLOT, LIBRARIES, LOG_QUERY_SIZE, MAINNET_CHAIN_ID, MIN_MAINNET_UPGRADE_DELAY, address, chain_reader,
-    check_code, check_core_limits, check_immutable_addresses, check_role_table, read_table, section,
+    check_code, check_logic, check_role_table, core_arguments, read_table, section,
 )
 
 
@@ -51,12 +51,6 @@ def check_getters(cast, proxy, logic, upgrader, errors):
                       f"refuses it at the execute, and a core without the check hands {new} the upgrades")
 
 
-def check_immutables(cast, root, proxy, logic, upgrader, errors):
-    """The new logic holds no address as an immutable other than these four and its own."""
-    expected = {read_address(cast, proxy, getter) for getter in ("governance", "usdc", "poolManager")}
-    check_immutable_addresses(cast, root, "MetaVifi", logic, expected | {upgrader, logic}, errors)
-
-
 def check_new_upgrader(cast, config_text, chain, upgrader, errors, notes):
     delay = int(cast.call(upgrader, "getMinDelay()(uint256)")[0].split()[0])
     wanted = int(read_table(config_text, f"upgrade.{chain}")["delay"].strip('"').replace("_", ""))
@@ -91,10 +85,11 @@ def check_new_logic(root, chain, cast, proxy, logic, libraries, upgrader=None, c
     config_text = (root / config_path).read_text(encoding="utf-8")
     for name in LIBRARIES:
         section(errors, name, check_code, cast, root, name, libraries[name], libraries, errors, libraries[name])
-    section(errors, "MetaVifi", check_code, cast, root, "MetaVifi", logic, libraries, errors)
     section(errors, "getters", check_getters, cast, proxy, logic, wanted, errors)
-    section(errors, "immutables", check_immutables, cast, root, proxy, logic, wanted, errors)
-    section(errors, "limits", check_core_limits, cast, root, config_text, logic, errors, notes)
+    usdc, pool_manager, governance = (read_address(cast, proxy, getter)
+                                      for getter in ("usdc", "poolManager", "governance"))
+    section(errors, "MetaVifi", check_logic, cast, root, "MetaVifi", logic,
+            core_arguments(config_text, usdc, pool_manager, governance, wanted), libraries, errors)
     if wanted != current:
         section(errors, "upgrader", check_new_upgrader, cast, config_text, chain, wanted, errors, notes)
     section(errors, "role table", check_live_roles, cast, root, proxy, errors)

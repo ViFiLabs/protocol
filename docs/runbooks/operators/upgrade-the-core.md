@@ -53,7 +53,7 @@ Two rules:
 
 ## Release rule
 
-The deployment check compares every deployed contract with the build of one checkout. So a release must not change the bytecode of `ViFiFactory` or `VifiKeeper` unless it replaces them. The same holds for `VifiGovernance` and `HookBeacon`, which nothing can upgrade. A release that breaks this rule fails the check before the queue, and every `make` recipe with a `check-*` prerequisite refuses at its tag.
+The deployment check compares every deployed contract with the build of one checkout. So a release must not change the bytecode of `ViFiFactory` or `VifiKeeper` unless it replaces them. The same holds for `VifiGovernance`, `HookBeacon`, `TimelockController` and `ERC1967Proxy`, which nothing can upgrade. A dependency bump can change the last two. A release that breaks this rule fails the check before the queue, and every `make` recipe with a `check-*` prerequisite refuses at its tag.
 
 The check reads the factory, the keeper and the governance from the genesis record. A release that replaces one of them must also change the check.
 
@@ -102,11 +102,11 @@ The core stores when a clock started and reads its length from the logic. Before
 
 `VifiGovernance` writes its role table once, and an upgrade does not change it. A gated function that the new logic adds, or whose arguments it changes, has a selector with no row. `AccessManager` gives such a selector to the Admin, with no delay and no Guardian veto. The old role holder is refused.
 
-1. Compare `bindMetaVifi` in `src/VifiGovernance.sol` at the new tag with the live release. List each added and each changed selector with its role.
+1. List each gated function that the new logic adds or whose arguments it changes, with its selector and its role. `bindMetaVifi` in `src/VifiGovernance.sol` lists the ones that genesis mapped.
 2. Before the execute, the Admin Safe sends `setTargetFunctionRole(<Core>, [<selector>], <role>)` for each one. The upgrade timelock cannot send it: it holds no role in `VifiGovernance`.
 3. After the execute, run `make verify-genesis` from the new tag. It prints a `role table` error for each selector of the core, the keeper or the vault whose live role differs from the compiled one.
 
-**Limit.** A new row in a binder changes the bytecode of `VifiGovernance`. The check compares that bytecode with the build, so it does not pass from a tag that adds a row, before or after the execute ([Release rule](#release-rule)). Settle this before you cut such a release.
+**Limit.** A new row in a binder, and a new argument list of a gated function, both change the bytecode of `VifiGovernance`, which holds each selector. The check compares that bytecode with the build, so it does not pass from such a tag, before or after the execute ([Release rule](#release-rule)). So keep the name and the arguments of each gated function, and give a new gated function a new name. Do not add its row to `VifiGovernance.sol`: the first release that needs one adds a short list of later rows to `tooling/verify_deployment.py`. That list does not exist yet, so the check does not look for the row of a new function.
 
 ## Deploy and prove the code
 
@@ -127,7 +127,11 @@ The core reaches eight libraries by `DELEGATECALL`. A library runs with the core
 
 ## Check before you queue
 
-The timelock accepts any call. The core refuses new logic with another `upgrader()`, but only at the execute, after the delay. Run the check from the new release tag before you queue, and again before you execute:
+The timelock accepts any call. The core refuses new logic with another `upgrader()`, but only at the execute, after the delay.
+
+1. Run `make verify-genesis` from the tag of the live release. The check below does not read the live logic of a contract that `UPGRADE` names.
+2. In the checkout of the new release tag, run `git fetch --tags`, then `make compile`. The storage layout check compares with each release tag that the checkout has.
+3. Run the check from that checkout before you queue, and again before you execute:
 
 ```
 make check-upgrade CHAIN_ID=<chainId> CORE=<Core> UPGRADE=<Name>:<logic>[:<data>],...
@@ -135,10 +139,12 @@ make check-upgrade CHAIN_ID=<chainId> CORE=<Core> UPGRADE=<Name>:<logic>[:<data>
 
 `<Name>` is `MetaVifi`, `ssAMMHook`, `VARQHook`, `vpAMMHook`, `OracleGate`, `OracleZk` or `VifiUSDC`. List the upgrades in the order that they must run. Name every upgradeable contract whose code the release changes: the check fails for one that you leave out. `<data>` is the call that fills [new state](#new-state), for a proxy only. On Base mainnet set `CHECK_RPC_URL_8453` and `BUILD_DIGEST`, as for `verify-genesis`.
 
-The check puts each planned logic contract in place of the live one. Then it runs the whole deployment check over that state, with the events replayed. It reads the live logic and the eight libraries from the chain, so you pass no other address. It fails when:
+The check puts each planned logic contract in place of the live one. Then it runs the whole deployment check over that state, with the events replayed. It reads the live logic and the eight libraries from the chain, so you pass no other address. It runs the constructor of each upgradeable contract in an `eth_call` with a state override, so each RPC must support that. It fails when:
 
-- a planned logic contract, or another contract of the deployment, is not the build of this checkout;
-- an address that a logic contract holds, its `upgradeId()` or a numeric limit differs from what the deployment and `config.toml` give;
+- a planned logic contract, or the live one behind another proxy or beacon, is not what the constructor of this checkout's build returns. The arguments are the addresses of the genesis record and the numbers of `config.toml`, and every immutable must match;
+- another contract of the deployment is not the build of this checkout;
+- the `<data>` of a call is another upgrade call;
+- the RPC does not give the events of the timelock or the governance since genesis;
 - a planned logic contract already runs;
 - another operation waits on the timelock with a call to a contract of this upgrade, or to the timelock. Cancel it first;
 - a storage layout does not only append to that of the genesis release and of each later release tag in this history;
@@ -152,12 +158,13 @@ Then write the Safe batches:
 make propose-upgrade CHAIN_ID=<chainId> CORE=<Core> UPGRADE=<Name>:<logic>[:<data>],... START_SALT=<number>
 ```
 
-`make propose-upgrade` runs the check first. Then it computes the `CREATE2` address of each logic contract from this checkout, from `START_SALT` on, and refuses any other address. It simulates the queue as the Owner Safe and the execute as the Guardian Safe. It prints the operation id, and each target with its old logic, new logic and `<data>`. It writes two files to `output/safe/<chainId>/`: `upgrade.<id>.schedule.owner.json` and `upgrade.<id>.execute.guardian.json`. For an operation that waits already, it writes the execute file only. The id is the one that the check prints.
+`make propose-upgrade` runs the check first. Then it computes the `CREATE2` address of each logic contract from this checkout, from `START_SALT` on, and refuses any other address. This is a second proof of the code, apart from the constructor comparison of the check. It simulates the queue as the Owner Safe and the execute as the Guardian Safe. It prints the operation id, and each target with its old logic, new logic and `<data>`. It writes two files to `output/safe/<chainId>/`: `upgrade.<id>.schedule.owner.json` and `upgrade.<id>.execute.guardian.json`. For an operation that waits already, it writes the execute file only. The id is the one that the check prints.
+
+Read the `note:` lines. They show the checkout that ran (`git describe --dirty`), each call with its data decoded, and every other operation that waits on the timelock.
 
 The check does not prove these:
 
-- A constructor value that has no getter. `make propose-upgrade` proves it, through the `CREATE2` address.
-- That `<data>` does what you mean. `make propose-upgrade` only shows that the execute does not revert. Rehearse the exact Safe batch on a fork and read the state.
+- That the execute succeeds, or that `<data>` does what you mean. `make propose-upgrade` shows that the execute does not revert. Rehearse the exact Safe batch on a fork and read the state.
 - The storage layout against logic that was built from a commit outside this history, such as a release candidate.
 
 ## Queue, watch, execute
@@ -262,7 +269,7 @@ Before you queue:
 3. Keep every function that the core, the keeper, the lens and the factory call, and `initialize(bytes)`. Without `initialize(bytes)` the beacon cannot deploy a new hook.
 4. vpAMM: keep `reserves`, `priceReserves`, `deposit` and `withdraw` as the core calls them. The ERC-6909 claims of the hook must never fall below its reserves.
 5. VARQ: in a swap, the core syncs and pays, and the hook settles. An upgrade that changes this split must change the core and the hook in one timelock batch.
-6. Deploy the logic with [`make deploy-upgrade`](#deploy-and-prove-the-code). It mines an address with the permission bits of the beacon. The check reads `upgradeId()` on it.
+6. Deploy the logic with [`make deploy-upgrade`](#deploy-and-prove-the-code). It mines an address with the permission bits of the beacon. [The check](#check-before-you-queue) proves its constructor values.
 
 Queue and execute as in [Queue, watch, execute](#queue-watch-execute), with the beacon as the target and `upgradeTo(<logic>)` as the data. If the upgrade can move a price or theta, pause first and send the execute privately. Sign the Safe transaction with `safeTxGas = 0` and `gasPrice = 0`. Then an execute that the beacon refuses uses no Safe nonce. The beacon refuses one inside a v4 lock.
 
@@ -297,7 +304,7 @@ Before you queue:
 2. Add new variables only after the last one. Do not add a field to `OracleGuardParams`, and do not move, rename or remove a member of `SourceDateFormat`. Check the layout with `tooling/check_storage_layout.py`, as in [Before you queue](#before-you-queue).
 3. Keep every function that the core, the factory, the keeper, the lens and the other oracle contract call. `test/PeripheryAbi.t.sol` holds those selectors of `OracleGate` and `OracleZk`. Each currency holds the gate's address as its rate source. `rate`, `isStale` and `isPending` must never revert. A revert in `rate` stops `expansion`. A revert in `isStale` or `isPending` stops `expansion` only for a currency with a posted forward OTC price. Any of the three can stop exits of a currency with a posted reverse OTC price. To end those OTC reads, the Allocator sets both OTC prices to zero.
 4. Compare `Deploy.bindOracleGate` with the live release. For each new or changed gated function of the gate, the Admin Safe sends `setTargetFunctionRole(<OracleGate>, [<selector>], <role>)` before the execute ([Gated functions](#gated-functions)). If `RateProofRequestParams` changes, upgrade both proxies in one `scheduleBatch`.
-5. Deploy the logic with [`make deploy-upgrade`](#deploy-and-prove-the-code). It builds `OracleGate(<Core>)` or `OracleZk(<Core>)`. The check reads `upgradeId()` on it.
+5. Deploy the logic with [`make deploy-upgrade`](#deploy-and-prove-the-code). It builds `OracleGate(<Core>)` or `OracleZk(<Core>)`. [The check](#check-before-you-queue) proves its constructor values.
 6. `<data>` is `0x`, or the call that fills [new state](#new-state). Add it to the `UPGRADE` entry: `<Name>:<logic>:<data>`.
 7. Rehearse the exact Safe batch on a fork of the live chain at the latest block.
 
@@ -343,7 +350,7 @@ Before you queue:
 7. Keep `fees()` with its four values and `eligibleUnstruckEpoch()`, which the core calls before each depth move. Keep the selectors of `setFees` and `setEpochTiming`, which carry the roles. `test/PeripheryAbi.t.sol` holds the four selectors. If a function that both the core and the vault use changes, upgrade both in one `scheduleBatch`.
 8. If the fee maths changes, the Owner settles the fees first with `setFees`, before any pause: it reverts during a global pause. It also reverts while a venue loss is not marked, so call `markYield` first in that case. For the time after that call, the new logic's migration must accrue with the old maths, or the Owner accepts the new maths.
 9. Compare `bindVault` in `src/VifiGovernance.sol` with the live release. For each new or changed gated function, the Admin Safe sends `setTargetFunctionRole(<VifiUSDC>, [<selector>], <role>)` before the execute ([Gated functions](#gated-functions)).
-10. Deploy the logic with [`make deploy-upgrade`](#deploy-and-prove-the-code). It builds `VifiUSDC(<Core>, <USDC>, <VifiGovernance>)` from the live core. The proxy checks only the logic's kind and core. `make propose-upgrade` proves all three arguments through the `CREATE2` address.
+10. Deploy the logic with [`make deploy-upgrade`](#deploy-and-prove-the-code). It builds `VifiUSDC(<Core>, <USDC>, <VifiGovernance>)` from the live core. The proxy checks only the logic's kind and core. [The check](#check-before-you-queue) proves all three arguments.
 11. `<data>` is `0x`, or a `reinitializer(2)` or later function of the new logic. Gate it on the upgrader. It must not be `nonReentrant`, because `upgradeToAndCall` holds the vault's reentrancy guard.
 12. Rehearse the exact Safe batch on a fork of the live chain at the latest block.
 
