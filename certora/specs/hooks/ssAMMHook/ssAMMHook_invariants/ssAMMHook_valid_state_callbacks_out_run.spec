@@ -1,4 +1,4 @@
-// Entry file for fourteen hook invariants, the pool's ten dead doors out by the conf's filter. Own file: the filter twin.
+// Entry file for thirteen hook invariants, the pool's ten dead doors out by the conf's filter. Own file: the filter twin.
 
 import "ssAMMHook_valid_state.spec";
 import "../setup/ssAMMHook_solo.spec";

@@ -103,7 +103,7 @@ hook Sstore _ssAMMHook.wadScale1 uint64 val {
     ghostSsWadScaleOne64 = val;
 }
 
-// amplification and commitmentLock are storage that only initialize writes, and initialize is deleted from the scene
+// amplification and commitmentLock are storage that only initialize writes (SS-VT-15), deleted from the scene
 // (ssAMMHook_base.spec). A read that differs from the mirror, which only an unresolved call's havoc could cause, is
 // pruned, as for every mirrored row.
 // SAFE: the axioms restate the width of the uint64 field this ghost mirrors.

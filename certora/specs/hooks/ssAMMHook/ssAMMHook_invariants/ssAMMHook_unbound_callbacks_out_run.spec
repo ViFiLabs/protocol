@@ -1,4 +1,4 @@
-// Entry file for eleven unbound-lane rules, the pool's eight dead doors out by the conf's filter. Own file: the filter twin.
+// Entry file for ten unbound-lane rules, the pool's eight dead doors out by the conf's filter. Own file: the filter twin.
 
 import "ssAMMHook_unbound.spec";
 

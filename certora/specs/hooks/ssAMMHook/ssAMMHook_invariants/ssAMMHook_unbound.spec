@@ -258,3 +258,22 @@ rule rvSsBeforeInitializeRefusesALegAboveEighteenDecimals(env e, address sender,
 
     assert(wideLeg => reverted, "a pool never opens on a leg of more than 18 decimals");
 }
+
+// --- variable_transitions, continued ---
+
+// SS-VT-15: no call on a deployed stable pool's hook moves its amplification or its commitment lock.
+// NOTE: Both were immutables before the hook sat behind a proxy. They share a slot with the two decimal scales that
+// beforeInitialize writes. The storage is read directly, not through the mirrors. initialize is out of the scene
+// (ssAMMHook_base.spec): that the proxy's latch refuses a second call is not shown here.
+rule vtSsAmplificationAndCommitmentLockNeverMove(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
+    setupssAMMHook(e);
+
+    uint64 amplificationBefore = _ssAMMHook.amplification;
+    uint64 lockBefore = _ssAMMHook.commitmentLock;
+
+    f(e, args);
+
+    assert(_ssAMMHook.amplification == amplificationBefore, "the pool's amplification never changes");
+    assert(_ssAMMHook.commitmentLock == lockBefore, "the pool's commitment lock never changes");
+}
