@@ -158,7 +158,7 @@ contract RealizationTest is ForkFixture {
     /// own instruction to a caller sizing a P8 off it.
     uint256 internal constant USDC_TO_WAD_T = 1e12;
 
-    /// @dev The expansion and contraction that put `_fundedWithOrder(true)` where a removal of the spot-priced
+    /// @dev The expansion and contraction that put a funded currency0-order currency where a removal of the spot-priced
     /// capacity reverts: the expansion leaves the spot price reading above the position's ratio, and
     /// the contraction leaves the most a removal accepts 20,000 wei of redemption tokens below a 6 dp
     /// boundary, less than the 47,984 wei the spot-priced figure overstates it by. The exit buys whole
@@ -1573,7 +1573,7 @@ contract RealizationTest is ForkFixture {
     }
 
     function test_realizeForLoss_succeedsWhenTheLossPassesEveryCapacityInTheWindow() public {
-        bytes32 id = _fundedWithOrder(true);
+        bytes32 id = _funded();
         address user = makeAddr("user");
         fundUSDC(address(router), WINDOW_EXPANSION_USDC);
         router.expansion(id, WINDOW_EXPANSION_USDC, user);
