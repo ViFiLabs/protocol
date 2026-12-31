@@ -199,8 +199,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   PoolManager (pool and ssAMM claims) hold protocol value.
 - **Where it applies:** whole protocol.
 - **Exceptions / tolerances:** tokens donated straight to one of these are stuck; nothing counts, sweeps or prices them.
-- **Enforcement:** by construction: vault deposit in = `putFloat` out (`VifiUSDC.sol:610-612`,
-  `MetaVifi.sol:660-663`); `drawFloat` delivered = paid on (`MetaVifi.sol:686-687`, `VifiUSDC.sol:521-526`); keeper
+- **Enforcement:** by construction: vault deposit in = `putFloat` out (`VifiUSDC.sol:671-673`,
+  `MetaVifi.sol:660-663`); `drawFloat` delivered = paid on (`MetaVifi.sol:686-687`, `VifiUSDC.sol:577-580`); keeper
   Guarantor legs go caller → core (`VifiKeeper.sol:223-232`); VARQ hook pays the core and settles output straight to
   the PoolManager (`VARQHook.sol:98-101,150-152`).
 - **Caveat:** anyone can call `expansion` / `contraction` directly in their own lock with `recipient` set to one of these contracts, leaving the output there (self-inflicted, like a donation).
@@ -595,8 +595,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Exceptions / tolerances:** NAV reads the vpAMM spot price (known caveat, §8; known issues #372 and #330). Fees
   are floored (up to 1 raw unit). At zero supply a first deposit during an organic `rho` spike can lose (operational
   note).
-- **Enforcement:** `_markBeforePricing` (`VifiUSDC.sol:578-582`) marks yield first; conversions divide by unrounded
-  `liveNav` (`VifiUSDC.sol:434-456`).
+- **Enforcement:** `_markBeforePricing` (`VifiUSDC.sol:638-642`) marks yield first; conversions divide by unrounded
+  `liveNav` (`VifiUSDC.sol:478-489`).
 
 #### INV-VAULT-4: NAV is never cached
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_high_level_calls/VifiUSDC_high_level_calls.spec#L265-L277) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_high_level_calls/VifiUSDC_high_level_calls.spec#L139-L154) (proved for the share conversion and the total assets, priced from the core's NAV as the call reads it; the other operations not stated)
@@ -604,7 +604,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Where it applies:** per vault operation.
 - **Exceptions / tolerances:** `sharePrice()`, `totalAssets()` and previews leave out fees accrued since the last
   state change (views only).
-- **Enforcement:** `VifiUSDC.liveNav` reads `ICustodian.nav()` every call (`VifiUSDC.sol:681-689`).
+- **Enforcement:** `VifiUSDC.liveNav` reads `ICustodian.nav()` every call (`VifiUSDC.sol:742-750`).
 - **Caveat:** "every operation" is too broad: redeem / withdraw pay at the epoch's stored `obligation / sharesRequested` (by design), and the performance fee compares against a stored high-water mark.
 
 
@@ -625,7 +625,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   most 1 raw unit per claim (returned to the float).
 - **Where it applies:** per vault request.
 - **Exceptions / tolerances:** friction up to 10 raw units per claim (accepted issue #333).
-- **Enforcement:** `ClaimFrictionTooHigh` (`VifiUSDC.sol:525`); `_claimable` (`VifiUSDC.sol:554-564`).
+- **Enforcement:** `ClaimFrictionTooHigh` (`VifiUSDC.sol:579`); `_claimable` (`VifiUSDC.sol:608-619`).
 
 #### INV-VAULT-16: Share prices are set only on a marked book with no frozen venue
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_high_level_calls/VifiUSDC_high_level_calls.spec#L66-L77) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts.spec#L366-L376) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts.spec#L402-L412) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts.spec#L446-L456) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts_fixed_view.spec#L37-L47) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts_fixed_view.spec#L49-L59) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts_fixed_view.spec#L61-L71) (proved for a deposit, a mint or a pricing asking the keeper for exactly one mark, and refused while a silent venue is frozen or a loss above the dust awaits its mark)
@@ -635,9 +635,9 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Where it applies:** every `deposit`, `mint` and `fulfillEpoch`; claims on an already-priced epoch stay open.
 - **Exceptions / tolerances:** the freeze lasts `freezeWindow` (7 days in config); after it a silent venue counts at
   its watermark `aycMarked`. `requestRedeem` is not gated.
-- **Enforcement:** `_requireNotFrozen` (`VifiUSDC.sol:358-361`); `_markBeforePricing` (`Vault__LossNotMarked`, then
-  `keeper.markYield`, `VifiUSDC.sol:578-582`), called from `_prepareDeposit` (`:567-573`) and `fulfillEpoch`
-  (`:236-246`).
+- **Enforcement:** `_requireNotFrozen` (`VifiUSDC.sol:388-391`); `_markBeforePricing` (`Vault__LossNotMarked`, then
+  `keeper.markYield`, `VifiUSDC.sol:638-642`), called from `_prepareDeposit` (`:621-628`) and `fulfillEpoch`
+  (`:241-253`).
 - **Caveat:** `freezeWindow` = 0 is allowed at listing (no lower bound, `AycLib.sol:51`), so such a venue is never frozen and prices at its watermark at once; a frozen venue with watermark 0 does not gate (`held != 0`).
 
 
@@ -649,8 +649,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Where it applies:** the vault's epoch queue.
 - **Exceptions / tolerances:** `_closeEpoch` advances once every queued share is claimed or discharged as dust, even if
   `paid` < `obligation` (dust closure).
-- **Enforcement:** `fulfillEpoch` prices only `settlementEpoch`, `AlreadyFulfilled` (`VifiUSDC.sol:240-243`); `_fund`
-  advances only when `paid == obligation` (`:499-500`); `_closeEpoch` (`:633-640`).
+- **Enforcement:** `fulfillEpoch` prices only `settlementEpoch`, `AlreadyFulfilled` (`VifiUSDC.sol:246-248`); `_fund`
+  advances only when `paid == obligation` (`:553`); `_closeEpoch` (`:694-701`).
 
 ### From our research
 
@@ -660,8 +660,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   payment but never lowers the amount (IVifiUSDC NatSpec "the price never changes").
 - **Where it applies:** per vault request (epoch).
 - **Exceptions / tolerances:** venue friction up to 10 raw USDC units per claim (issue #333,
-  `VifiUSDC.sol:525`). A subsidy can spend headroom that backs a priced epoch; redeemers bear only what holders bear.
-- **Enforcement:** obligation written once in `fulfillEpoch` (`VifiUSDC.sol:256-263`).
+  `VifiUSDC.sol:579`). A subsidy can spend headroom that backs a priced epoch; redeemers bear only what holders bear.
+- **Enforcement:** obligation written once in `fulfillEpoch` (`VifiUSDC.sol:263-269`).
 - **Why it takes research:** the obligation is fixed in USDC, but what backs it (spendable headroom) is not. The hypotheses showed a later loss only delays payment.
 
 #### INV-VAULT-8: Redeemers are paid before the manager
@@ -670,7 +670,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   funding of the settlement epoch (the oldest priced epoch not yet fully funded).
 - **Where it applies:** per vault request / between core and vault.
 - **Exceptions / tolerances:** none stated.
-- **Enforcement:** `_settleFees` funds the epoch first (`VifiUSDC.sol:413-419`); `accrueManagerFee` capped at the
+- **Enforcement:** `_settleFees` funds the epoch first (`VifiUSDC.sol:447-453`); `accrueManagerFee` capped at the
   unreserved float (`MetaVifi.sol:691-698`).
 - **Why it takes research:** manager-fee accrual and epoch funding draw on the same free float. Ordering only shows across the fee and settlement doors (open).
 
@@ -679,7 +679,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Statement:** Redeemers of one priced epoch share its cash pro rata, whatever order they claim in.
 - **Where it applies:** per vault request (epoch).
 - **Exceptions / tolerances:** none stated.
-- **Enforcement:** `_claimable` (`VifiUSDC.sol:554-564`).
+- **Enforcement:** `_claimable` (`VifiUSDC.sol:608-619`).
 - **Why it takes research:** a silent venue during a priced epoch can make claim order matter (open).
 
 #### INV-VAULT-10: New deposits never fund a deficit
@@ -688,7 +688,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   money never pays someone else's shortfall.
 - **Where it applies:** per deposit.
 - **Exceptions / tolerances:** none stated.
-- **Enforcement:** `_priceDefined` (`VifiUSDC.sol:596-599`), called by `_checkDeposit` (`:584-590`).
+- **Enforcement:** `_priceDefined` (`VifiUSDC.sol:656-659`), called by `_checkDeposit` (`:644-650`).
 - **Why it takes research:** the deposit gate reads spot NAV, so a swap-lifted `rho` passes it.
 
 #### INV-VAULT-11: Performance fee only on a lasting gain
@@ -697,7 +697,7 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
   high-water mark (HWM) that tracks the real share price and is never lowered.
 - **Where it applies:** whole vault.
 - **Exceptions / tolerances:** standard HWM behaviour: a fee charged on headroom that later reverses is kept.
-- **Enforcement:** `_accrueTimeFees` (`VifiUSDC.sol:374-409`); zero-supply seed (`VifiUSDC.sol:601-608`).
+- **Enforcement:** `_accrueTimeFees` (`VifiUSDC.sol:406-443`); zero-supply seed (`VifiUSDC.sol:663-669`).
 - **Why it takes research:** the first deposit seeds the high-water mark (HWM) from spot NAV and nothing resets it.
 
 #### INV-VAULT-12: A gifted request cannot block a controller's claims
@@ -706,7 +706,7 @@ FV: - (not covered: its rules have no final result yet)
   controller's claims.
 - **Where it applies:** per controller.
 - **Exceptions / tolerances:** oldest-first claiming is documented; clearing a gift takes one ordinary claim.
-- **Enforcement:** `clearDust` (`VifiUSDC.sol:285-294`).
+- **Enforcement:** `clearDust` (`VifiUSDC.sol:290-300`).
 - **Why it takes research:** anyone can place a request at the head of a controller's queue (ERC-7540 style), which looks like a block until traced.
 
 #### INV-VAULT-13: Freed float is not redeployed while an epoch is short
@@ -1167,7 +1167,7 @@ FV: - (not covered: the line describes an earlier version of the code)
 - **Exceptions / tolerances:** the last vault claim can pay up to 10 raw units less (§8, issue #333).
 - **Enforcement:** `_bookFriction` (`MetaVifi.sol:1188-1192`, `FrictionExceedsFloat`); `drawFloat`
   (`MetaVifi.sol:681-688`).
-- **Caveat:** when the free float is 0, a vault draw's friction falls on the reserved claimant through a smaller payout (capped by `MAX_CLAIM_FRICTION`, `VifiUSDC.sol:525`); the revert side is known issue #259.
+- **Caveat:** when the free float is 0, a vault draw's friction falls on the reserved claimant through a smaller payout (capped by `MAX_CLAIM_FRICTION`, `VifiUSDC.sol:579`); the revert side is known issue #259.
 - **Why it takes research:** venue rounding (friction) is booked through `_bookFriction` against the free float on every payout. Where it lands only shows from the waterfall bucket table.
 
 ---

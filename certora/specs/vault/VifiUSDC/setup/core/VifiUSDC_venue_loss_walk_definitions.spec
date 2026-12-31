@@ -3,14 +3,14 @@
 import "VifiUSDC_solo.spec";
 import "VifiUSDC_new_deployment_definitions.spec";
 
-// The rest of a new vault: its first epoch's clock, no fee set yet and no request queued (VifiUSDCStorage's
-// constructor), with the epoch length and cooldown of the client's config.toml, fourteen and seven days.
+// The rest of a new vault: its first epoch's clock, no fee set yet and no request queued
+// (VifiUSDC.initialize), with the epoch length and cooldown of the client's config.toml, fourteen and seven days.
 function requireNewVaultClockAndEmptyQueue(address user) {
     require(ghostVuEpochLength64 == 1209600 && ghostVuCooldown64 == 604800,
         "SCOPE: the example uses the deployed epoch length and cooldown");
     require(ghostVuEpochCutoffTime64[1] == ghostVuLastFeeAccrual64 + ghostVuEpochLength64
         && ghostVuEpochEligibleTime64[1] == ghostVuEpochCutoffTime64[1] + ghostVuCooldown64,
-        "SCOPE: the constructor opens epoch one at the deploy time");
+        "SCOPE: initialize opens epoch one at the deploy time");
     require(ghostVuEntryFeeBps16 == 0 && ghostVuExitFeeBps16 == 0 && ghostVuMgmtFeeBps16 == 0
         && ghostVuPerfFeeBps16 == 0 && ghostVuEpochExitFeeBps16[1] == 0 && ghostVuFeeDustWad256 == 0,
         "SCOPE: a new vault charges no fee until governance sets one");

@@ -541,7 +541,7 @@ under [Types of Assumptions](../certora/VIFI-FV.md#types-of-assumptions). In sho
 - **TRUSTED**: excludes only what a trusted party or contract outside the scene prevents, such as a misconfiguration.
 - **ASSERT**: not an assumption but a stand-in for a revert the modelled code performs.
 
-This is the vault's setup ([`setupVifiUSDC`](../certora/specs/vault/VifiUSDC/setup/VifiUSDC_base.spec#L78-L96)).
+This is the vault's setup ([`setupVifiUSDC`](../certora/specs/vault/VifiUSDC/setup/VifiUSDC_base.spec#L85-L103)).
 
 ```solidity
 function setupVifiUSDC(env e) {

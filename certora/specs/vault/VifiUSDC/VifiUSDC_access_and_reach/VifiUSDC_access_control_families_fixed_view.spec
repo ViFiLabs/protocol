@@ -35,7 +35,7 @@ override function mvVaultLiquidityCVL() returns (uint256, uint256, bool) {
 
 // --- access_control ---
 
-// VU-AC-14a: while a loss over dust is unrecorded, no call sells shares or prices an epoch.
+// VU-AC-14a: outside an upgrade, while a loss over dust is unrecorded, no call sells shares or prices an epoch.
 rule acVuWhileALossAboveTheDustAwaitsItsMarkNoCallSellsSharesOrPricesAnEpoch(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);

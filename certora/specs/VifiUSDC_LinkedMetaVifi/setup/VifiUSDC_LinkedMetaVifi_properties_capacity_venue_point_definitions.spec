@@ -54,7 +54,7 @@ function umPinTheVenuePointBooks(env e) {
         "SCOPE: the last fee accrual at a block time the chain has passed");
     require(ghostVuEntryFeeBps16 == 0 && ghostVuExitFeeBps16 == 0 && ghostVuMgmtFeeBps16 == 0
         && ghostVuPerfFeeBps16 == 0 && ghostVuPendingFees256 == 0 && ghostVuFeeDustWad256 == 0,
-        "SCOPE: no fee set yet, as the constructor leaves them, so none is queued");
+        "SCOPE: no fee set yet, as a new vault holds them, so none is queued");
     require(ghostERC20TotalSupply256[_VifiUSDC] == 0, "SCOPE: the one share was burned when its epoch was priced");
     require(ghostVuHighWaterMark256 == 10^18, "SCOPE: the high-water mark at one dollar, as the first deposit sets it");
     // (config: config.toml ayc.ramp.initial_bps, ayc.ramp.step_bps, ayc.ramp.ceiling_bps, ayc.ramp.window)
