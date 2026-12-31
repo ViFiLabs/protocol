@@ -156,13 +156,8 @@ abstract contract ForkFixture is Test {
     }
 
     function _fixtureGate() internal returns (OracleGate) {
-        if (address(oracleGate) == address(0)) oracleGate = _newFixtureGate();
+        if (address(oracleGate) == address(0)) oracleGate = newOracleGate(address(new AccessManager(address(this))));
         return oracleGate;
-    }
-
-    /// @dev Kept out of line so each caller stays inside the compiler's stack limit.
-    function _newFixtureGate() private returns (OracleGate) {
-        return newOracleGate(address(new AccessManager(address(this))));
     }
 
     /// @dev The test's one OracleGate, created on first use like the chain's. Each currency is

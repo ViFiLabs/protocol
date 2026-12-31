@@ -437,7 +437,7 @@ contract OracleZkDeployTest is Test {
     }
 
     function _deploy() internal returns (OracleGate gate) {
-        gate = wrapper.oracleGate(address(new OracleCoreStub(address(governance))));
+        gate = wrapper.oracleGate(address(new OracleCoreStub(address(governance), address(this))));
         Deploy.bindOracleGate(governance, address(gate));
     }
 }
