@@ -32,11 +32,11 @@ These contracts hold the core's address and call it with fixed selectors. An upg
 | `VARQHook` | `factory`, `expansion`, `contraction`. The core also calls its `varqCallback` | Its code, through the VARQ beacon ([Upgrade a hook](#upgrade-a-hook)). Not its address |
 | `ssAMMHook` | `factory`, `keeper`, `rentIndex`, `pausedUntil`, `pausedUntilOf`, `syncTheta` | Its code, through the ssAMM beacon. Not its address |
 | `vpAMMHook` | `factory`. It accepts swaps and liquidity from the core alone | Its code, through the vpAMM beacon. Not its address |
-| `HookBeacon` (three) | `upgrader`, at each upgrade of a hook | No. New core logic that drops `upgrader()` freezes all three |
-| `OracleGate`, `OracleZk` | `upgrader`, at each upgrade of the oracle. The gate reads `governance` once, when its logic is built | Their code, through their proxies ([Upgrade the oracle](#upgrade-the-oracle)). Not their addresses. New core logic that drops `upgrader()` freezes both |
+| `HookBeacon` (three) | `upgrader`, at each upgrade of a hook | No. New core logic that drops `upgrader()` stops upgrades of all three |
+| `OracleGate`, `OracleZk` | `upgrader`, at each upgrade of the oracle. The gate reads `governance` once, when its logic is built | Their code, through their proxies ([Upgrade the oracle](#upgrade-the-oracle)). Not their addresses. New core logic that drops `upgrader()` stops upgrades of both |
 | `ViFiFactory` | `keeper`, `registerCurrency`, `currency`, `usdc`, `poolManager` | Only with migration code: `setFactory` runs once |
 | `VifiKeeper` | `currency`, `usdc`, the Guarantor, depth, loss and termination doors, `navL`, the pause reads | Only with migration code: `setKeeper` runs once |
-| `VifiUSDC` | the float doors and the reads that price a share, and `upgrader` at each upgrade of the vault | Its code, through its proxy ([Upgrade the vault](#upgrade-the-vault)). Not its address: `setVault` runs once, and the proxy holds the depositors' shares. New core logic that drops `upgrader()` freezes it |
+| `VifiUSDC` | the float doors and the reads that price a share, and `upgrader` at each upgrade of the vault | Its code, through its proxy ([Upgrade the vault](#upgrade-the-vault)). Not its address: `setVault` runs once, and the proxy holds the depositors' shares. New core logic that drops `upgrader()` stops upgrades of it |
 | AYC adapters | `gainCeilingBps`. Only the core moves their position | Yes. Delist the venue and list a new adapter |
 | `ViFiLens` | raw slots through `extsload`, and a copy of the core's maths | Yes. Deploy a new one |
 
@@ -284,7 +284,7 @@ Before you queue:
 5. Keep the permit domain (name `ViFi USDC`, version `1`), the operator approvals, the allowances and the permit nonces.
 6. Keep the pause check on every door, claims included.
 7. Keep `fees()` with its four values and `eligibleUnstruckEpoch()`, which the core calls before each depth move. Keep the selectors of `setFees` and `setEpochTiming`, which carry the roles. `test/PeripheryAbi.t.sol` holds the four selectors. If a function that both the core and the vault use changes, upgrade both in one `scheduleBatch`.
-8. If the fee maths changes, the Owner settles the fees first with `setFees`, before any pause: it reverts during a global pause. For the time after that call, the new logic's migration must accrue with the old maths, or the Owner accepts the new maths.
+8. If the fee maths changes, the Owner settles the fees first with `setFees`, before any pause: it reverts during a global pause. It also reverts while a venue loss is not marked, so call `markYield` first in that case. For the time after that call, the new logic's migration must accrue with the old maths, or the Owner accepts the new maths.
 9. Compare `bindVault` in `src/VifiGovernance.sol` with the live release. For each new or changed gated function, the Admin Safe sends `setTargetFunctionRole(<VifiUSDC>, [<selector>], <role>)` before the execute ([Gated functions](#gated-functions)).
 10. Deploy the logic contract against the same core, USDC and governance: `VifiUSDC(<Core>, <USDC>, <VifiGovernance>)`. The proxy checks only the logic's kind and core. Read `upgradeId()` and `asset()` on the logic. The governance address has no getter: take it from the deployment transaction, and compare the code with the tag.
 11. `<data>` is `0x`, or a `reinitializer(2)` or later function of the new logic. Gate it on the upgrader. It must not be `nonReentrant`, because `upgradeToAndCall` holds the vault's reentrancy guard.
