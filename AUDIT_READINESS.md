@@ -2,7 +2,7 @@
 
 **Status**: Not ready for an audit. Facts checked against `main` at commit `ba7913f` on 2026-10-27. Every High item in section 15 is closed. The protocol is ready when every Medium and Low item is closed or waived in writing to the auditors.
 
-**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3 and the scope table in section 5 describe commit `e966b5d3`. The release tag in section 5 is older. The other measured figures (section 4, the `MetaVifi` size in section 5, the tool results in section 12) describe the commit above. They are re-measured only when that commit is re-pinned.
+**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3 and the scope table in section 5 describe commit `49dc8bd8`. The release tag in section 5 is older. The other measured figures (section 4, the `MetaVifi` size in section 5, the tool results in section 12) describe the commit above. They are re-measured only when that commit is re-pinned.
 
 It follows the [Cyfrin audit readiness list](https://github.com/Cyfrin/security-and-auditing-full-course-s23?tab=readme-ov-file#audit-readiness): the [Simple Security Checklist](https://github.com/nascentxyz/simple-security-toolkit/blob/main/audit-readiness-checklist.md) and [The Rekt Test](https://blog.trailofbits.com/2023/08/14/can-you-pass-the-rekt-test/). It supersedes the old-design document in vfe-internal-dev-docs.
 
@@ -31,27 +31,27 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Metric | Value |
 |--------|-------|
-| nSLOC | **6,779** in the 39 in-scope files, at commit `e966b5d3` |
-| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` at commit `e966b5d3`: the scope in section 5. It leaves out `src/mocks/`, `src/interfaces/`, the reference files that section 5 names, and all of `src/utils/` but the three upgrade files. `script/` is out of scope and not counted. nSLOC counts code lines only: no comments, no blank lines. Largest: `MetaVifi` 687, `AycLib` 642, `VifiUSDC` 559. |
+| nSLOC | **6,753** in the 38 in-scope files, at commit `49dc8bd8` |
+| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` at commit `49dc8bd8`: the scope in section 5. It leaves out `src/mocks/`, `src/interfaces/`, the reference files that section 5 names, and all of `src/utils/` but the three upgrade files. `script/` is out of scope and not counted. nSLOC counts code lines only: no comments, no blank lines. Largest: `MetaVifi` 687, `AycLib` 642, `VifiUSDC` 559. |
 | Security review timeline | Not set. See section 11. |
 
-nSLOC by directory at `e966b5d3`, largest first.
+nSLOC by directory at `49dc8bd8`, largest first.
 
 | Directory | Files | nSLOC |
 |-----------|------:|------:|
 | `src/lib/` | 12 | 3,008 |
 | `src/` (root) | 5 | 1,493 |
-| `src/hooks/` | 5 | 701 |
+| `src/hooks/` | 4 | 677 |
 | `src/vault/` | 2 | 627 |
 | `src/oracle/` | 3 | 439 |
 | `src/math/` | 5 | 246 |
 | `src/ayc/` | 3 | 188 |
-| `src/utils/` | 3 | 59 |
+| `src/utils/` | 3 | 57 |
 | `src/tokens/` | 1 | 18 |
-| **Total** | **39** | **6,779** |
+| **Total** | **38** | **6,753** |
 
 <details>
-<summary>nSLOC by file at `e966b5d3`</summary>
+<summary>nSLOC by file at `49dc8bd8`</summary>
 
 | File | nSLOC |
 |------|------:|
@@ -59,7 +59,7 @@ nSLOC by directory at `e966b5d3`, largest first.
 | `src/lib/AycLib.sol` | 642 |
 | `src/vault/VifiUSDC.sol` | 559 |
 | `src/lib/OtcLib.sol` | 535 |
-| `src/hooks/ssAMMHook.sol` | 407 |
+| `src/hooks/ssAMMHook.sol` | 404 |
 | `src/lib/TerminationLib.sol` | 342 |
 | `src/lib/ReclaimProofUtils.sol` | 321 |
 | `src/lib/WaterfallLib.sol` | 319 |
@@ -69,14 +69,14 @@ nSLOC by directory at `e966b5d3`, largest first.
 | `src/ViFiFactory.sol` | 203 |
 | `src/lib/VARQLib.sol` | 197 |
 | `src/ViFiLens.sol` | 196 |
-| `src/hooks/vpAMMHook.sol` | 157 |
+| `src/hooks/vpAMMHook.sol` | 153 |
 | `src/VifiGovernance.sol` | 131 |
 | `src/oracle/OracleZk.sol` | 115 |
 | `src/lib/CoreLib.sol` | 108 |
 | `src/math/ssAMMMath.sol` | 97 |
 | `src/lib/GuarantorLib.sol` | 92 |
-| `src/hooks/VARQHook.sol` | 83 |
 | `src/lib/ThetaClockLib.sol` | 77 |
+| `src/hooks/VARQHook.sol` | 75 |
 | `src/ayc/SusdsAdapter.sol` | 73 |
 | `src/ayc/BaseAYCAdapter.sol` | 70 |
 | `src/lib/MintLib.sol` | 68 |
@@ -85,14 +85,13 @@ nSLOC by directory at `e966b5d3`, largest first.
 | `src/oracle/OracleGateStorage.sol` | 49 |
 | `src/math/VARQMath.sol` | 46 |
 | `src/ayc/ERC4626Adapter.sol` | 45 |
+| `src/hooks/HookBeacon.sol` | 45 |
 | `src/math/ExitMath.sol` | 37 |
 | `src/math/GenesisMath.sol` | 33 |
 | `src/math/vpAMMMath.sol` | 33 |
 | `src/utils/CoreUpgradeGuard.sol` | 31 |
-| `src/hooks/HookBeacon.sol` | 29 |
-| `src/hooks/HookBeaconStorage.sol` | 25 |
 | `src/tokens/SplitLeg.sol` | 18 |
-| `src/utils/LogicId.sol` | 18 |
+| `src/utils/LogicId.sol` | 16 |
 | `src/utils/UUPSLogic.sol` | 10 |
 
 </details>
@@ -108,15 +107,15 @@ nSLOC by directory at `e966b5d3`, largest first.
 
 ## 5. Security Review Scope
 
-**Commit:** release tag `v0.6.0`, commit `92e74f8f9ccda09d807691583d4495c7745890dd` (2026-12-24), proposed for the next audit. The code is not frozen yet. The scope table below and the counts in section 3 describe commit `e966b5d3`, which has upgrade paths that `v0.6.0` lacks.
+**Commit:** release tag `v0.6.0`, commit `92e74f8f9ccda09d807691583d4495c7745890dd` (2026-12-24), proposed for the next audit. The code is not frozen yet. The scope table below and the counts in section 3 describe commit `49dc8bd8`, which has upgrade paths that `v0.6.0` lacks.
 
-**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04. The report is [audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf](./audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf), and the remediation is [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,564 in 31 files at `ba7913f` to 6,545 in 33 files at `v0.6.0`: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new. It was 6,637 in 34 files at `b731b208`, before the upgrade paths of the hooks, the oracle and the vault. It is 6,779 in 39 files at `e966b5d3`, which has them.
+**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04. The report is [audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf](./audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf), and the remediation is [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,564 in 31 files at `ba7913f` to 6,545 in 33 files at `v0.6.0`: `src/lib/MintLib.sol` and `src/math/vpAMMMath.sol` are new. It was 6,637 in 34 files at `b731b208`, before the upgrade paths of the hooks, the oracle and the vault. It is 6,779 in 39 files at `49dc8bd8`, which has them.
 
 | Path | Scope | Note |
 |------|-------|------|
 | `src/` except `src/mocks/`, `src/interfaces/`, `src/utils/` and the reference files below. The upgrade files have their own row | IN | 34 files: `MetaVifi`, `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens`, twelve libraries in `lib/`, `math/`, `hooks/`, `ayc/`, `oracle/`, `vault/`, `tokens/SplitLeg.sol`. `OracleGateStorage` (the oracle guard rules), `VifiUSDCStorage` (the epoch timing checks) and `SplitLeg` (the `onlyMetaVifi` gate on `mint` and `burn`) stay in scope. |
 | `src/interfaces/`, `src/utils/Errors.sol`, `src/utils/DataTypes.sol` | OUT | Declarations only: function signatures, NatSpec and events in `interfaces/`; errors, structs and enums in `utils/Errors.sol` and `utils/DataTypes.sol`. Auditors read them as reference. |
-| `src/hooks/HookBeacon.sol`, `src/hooks/HookBeaconStorage.sol`, `src/utils/CoreUpgradeGuard.sol`, `src/utils/LogicId.sol`, `src/utils/UUPSLogic.sol` | IN | The upgrade path of the hooks, the oracle and the vault. `OracleGate`, `OracleZk` and `VifiUSDC` inherit `UUPSLogic`. |
+| `src/hooks/HookBeacon.sol`, `src/utils/CoreUpgradeGuard.sol`, `src/utils/LogicId.sol`, `src/utils/UUPSLogic.sol` | IN | The upgrade path of the hooks, the oracle and the vault. `OracleGate`, `OracleZk` and `VifiUSDC` inherit `UUPSLogic`. |
 | `src/hooks/ssAMMHookStorage.sol`, `src/hooks/VARQHookStorage.sol`, `src/hooks/vpAMMHookStorage.sol` | OUT | Reference files: the state declarations of the three hooks. The counts in this section and in section 3 do not include them. |
 | `src/ViFiLensStorage.sol`, `src/ayc/BaseAYCAdapterStorage.sol`, `src/oracle/OracleZkStorage.sol`, `src/tokens/FT.sol`, `src/tokens/RT.sol` | OUT | Reference files: three storage bases that hold state declarations and, where they have a constructor, checks for a zero or missing address, and two plain ERC-20 tokens whose own code only names the `onlyMetaVifi` check. Auditors read them as reference. |
 | `script/`, `src/mocks/`, `test/` | OUT | The team keeps the deploy scripts out of scope by decision (issue #313). PR #304 hardened them, and the Base Sepolia suites rehearse the real deploy library. Mocks are testnet code. |
