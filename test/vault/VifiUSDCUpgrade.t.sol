@@ -308,45 +308,28 @@ contract VifiUSDCUpgradeTest is ForkFixture {
     function test_permit_bindsTheProxyAndSurvivesAnUpgrade() public {
         (address holder, uint256 key) = makeAddrAndKey("permit holder");
         _deposit(holder, DEPOSIT);
-        bytes32 domain = keccak256(
-            abi.encode(
-                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-                keccak256("ViFi USDC"),
-                keccak256("1"),
-                block.chainid,
-                address(vault)
-            )
-        );
+        bytes32 domain = _permitDomain(address(vault));
         assertEq(vault.DOMAIN_SEPARATOR(), domain, "the domain names the proxy");
 
-        (uint8 v0, bytes32 r0, bytes32 s0) = vm.sign(key, _permitDigest(domain, holder, 1, 0));
-        vault.permit(holder, stranger, 1, type(uint256).max, v0, r0, s0);
-        (uint8 v1, bytes32 r1, bytes32 s1) = vm.sign(key, _permitDigest(domain, holder, 2, 1));
+        PermitSignature memory used = _signPermit(key, domain, holder, 1, 0);
+        vault.permit(holder, stranger, 1, type(uint256).max, used.v, used.r, used.s);
+        PermitSignature memory pending = _signPermit(key, domain, holder, 2, 1);
 
         _upgrade("");
 
         assertEq(vault.DOMAIN_SEPARATOR(), domain, "unchanged by the upgrade");
-        vault.permit(holder, stranger, 2, type(uint256).max, v1, r1, s1);
+        vault.permit(holder, stranger, 2, type(uint256).max, pending.v, pending.r, pending.s);
         assertEq(vault.allowance(holder, stranger), 2, "a permit signed before is accepted after");
 
-        address replayed = ecrecover(_permitDigest(domain, holder, 1, 2), v0, r0, s0);
+        address replayed = ecrecover(_permitDigest(domain, holder, 1, 2), used.v, used.r, used.s);
         vm.expectRevert(abi.encodeWithSelector(ERC20Permit.ERC2612InvalidSigner.selector, replayed, holder));
-        vault.permit(holder, stranger, 1, type(uint256).max, v0, r0, s0);
+        vault.permit(holder, stranger, 1, type(uint256).max, used.v, used.r, used.s);
 
         (,, address logic) = vault.upgradeId();
-        bytes32 logicDomain = keccak256(
-            abi.encode(
-                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-                keccak256("ViFi USDC"),
-                keccak256("1"),
-                block.chainid,
-                logic
-            )
-        );
-        (uint8 v2, bytes32 r2, bytes32 s2) = vm.sign(key, _permitDigest(logicDomain, holder, 3, 2));
-        address other = ecrecover(_permitDigest(domain, holder, 3, 2), v2, r2, s2);
+        PermitSignature memory foreign = _signPermit(key, _permitDomain(logic), holder, 3, 2);
+        address other = ecrecover(_permitDigest(domain, holder, 3, 2), foreign.v, foreign.r, foreign.s);
         vm.expectRevert(abi.encodeWithSelector(ERC20Permit.ERC2612InvalidSigner.selector, other, holder));
-        vault.permit(holder, stranger, 3, type(uint256).max, v2, r2, s2);
+        vault.permit(holder, stranger, 3, type(uint256).max, foreign.v, foreign.r, foreign.s);
     }
 
     function test_upgradeToAndCall_worksDuringAGlobalPause() public {
@@ -518,6 +501,33 @@ contract VifiUSDCUpgradeTest is ForkFixture {
         );
         assertEq(domain, address(vault), "the domain names the proxy");
         return keccak256(abi.encode(balances, config, identity));
+    }
+
+    /// @dev A signature in memory, so the permit test also compiles without via-IR, as coverage builds it.
+    struct PermitSignature {
+        uint8 v;
+        bytes32 r;
+        bytes32 s;
+    }
+
+    function _signPermit(uint256 key, bytes32 domain, address holder, uint256 value, uint256 nonce)
+        internal
+        view
+        returns (PermitSignature memory signature)
+    {
+        (signature.v, signature.r, signature.s) = vm.sign(key, _permitDigest(domain, holder, value, nonce));
+    }
+
+    function _permitDomain(address verifyingContract) internal view returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("ViFi USDC"),
+                keccak256("1"),
+                block.chainid,
+                verifyingContract
+            )
+        );
     }
 
     function _permitDigest(bytes32 domain, address holder, uint256 value, uint256 nonce)
