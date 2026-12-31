@@ -18,7 +18,7 @@ DECLARATION = re.compile(r"(abstract\s+)?\bcontract\s+(\w+)\s+is\s+([^{]*)\{")
 # The tests here read base names, so none of these may be imported under another name.
 ALIASED_BASE = re.compile(r"\b(UUPSUpgradeable|Initializable|LogicId|UUPSLogic)\s+as\s+\w+")
 # The contracts that may define upgradeToAndCall: the core, and the zk verifier, which guards it against reentry.
-UPGRADE_ENTRY_OWNERS = {"MetaVifi", "OracleZk"}
+UPGRADE_ENTRY_OWNERS = {"MetaVifi", "OracleZk", "VifiUSDC"}
 
 
 def upgrade_faults(files):

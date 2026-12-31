@@ -51,7 +51,7 @@ CONTRACTS = ("VifiGovernance", "MetaVifi", "TimelockController", "vpAMMHook", "V
              "OracleGate", "OracleZk")
 # The contracts behind an ERC-1967 proxy. Past deployed(), such a name means the address callers use, which is the
 # proxy's. The record calls the logic contract by the name, so that address is kept under its own name.
-PROXIED = ("MetaVifi", "OracleGate", "OracleZk")
+PROXIED = ("MetaVifi", "OracleGate", "OracleZk", "VifiUSDC")
 # A proxy that the construction of another proxy creates, and that other one. The record gives it no arguments.
 CREATED_BY = {"OracleZk": "OracleGate"}
 IMPLEMENTATION = "MetaVifiImplementation"
@@ -558,25 +558,18 @@ def check_immutable_addresses(cast, root, name, where, expected, errors):
 
 
 def check_immutables(cast, root, names, errors):
-    """The authority and every other address immutable of the gate, the oracle, the keeper and the vault.
-
-    One pair is not told apart: the vault's core and its governance both have no getter, so two swapped would pass.
-    A vault built that way asks the core for a role and the governance for its books, and reverts on both.
-    """
+    """The authority and every other address immutable of the gate, the oracle, the keeper and the vault."""
     core, governance = names["MetaVifi"], names["VifiGovernance"]
     usdc = cast.call(core, "usdc()(address)")[0]
     pool_manager = cast.call(core, "poolManager()(address)")[0]
     permit2 = cast.call(names["VifiKeeper"], "permit2()(address)")[0]
-    expected = {
-        "VifiKeeper": {pool_manager, core, names["ViFiFactory"], permit2, usdc, governance},
-        # The vault also holds its own address, which the cached EIP-712 domain keeps.
-        "VifiUSDC": {usdc, core, governance, names["VifiUSDC"]},
-    }
-    for name, values in expected.items():
-        section(errors, name, check_immutable_addresses, cast, root, name, names[name], values, errors)
+    keeper = {pool_manager, core, names["ViFiFactory"], permit2, usdc, governance}
+    section(errors, "VifiKeeper", check_immutable_addresses, cast, root, "VifiKeeper", names["VifiKeeper"], keeper,
+            errors)
     # Each logic contract also holds its own address, which the upgrade guard compares against.
     for name, values in (("MetaVifi", {governance, usdc, pool_manager, names["TimelockController"]}),
-                         ("OracleGate", {governance, core, pool_manager}), ("OracleZk", {core, pool_manager})):
+                         ("OracleGate", {governance, core, pool_manager}), ("OracleZk", {core, pool_manager}),
+                         ("VifiUSDC", {usdc, core, governance, pool_manager})):
         logic = names[CODE_AT[name]]
         section(errors, name, check_immutable_addresses, cast, root, name, logic, values | {logic}, errors)
 
@@ -666,6 +659,21 @@ def check_ramp(cast, config_text, core, errors):
             errors.append(f"the ramp's {key} is {actual}, config.toml gives {wanted}")
 
 
+def check_vault(cast, config_text, vault, errors):
+    """initialize wrote config.toml's epoch timing, and the proxy answers with a share name and symbol.
+
+    The Curator can retune the timing afterwards, so only verify-genesis runs this.
+    """
+    timing = [int(line.split()[0]) for line in cast.call(vault, "epochTiming()(uint64,uint64)")]
+    for actual, key in zip(timing, ("cooldown_seconds", "epoch_length_seconds"), strict=True):
+        wanted = config_number(config_text, "vault_epochs", key)
+        if actual != wanted:
+            errors.append(f"the vault's {key} is {actual}, config.toml gives {wanted}")
+    for function in ("name", "symbol"):
+        if cast.call(vault, f"{function}()(string)")[0] in ("", '""'):
+            errors.append(f"the vault's {function}() is empty")
+
+
 def check_upgrade(cast, config_text, chain, names, errors, notes):
     """Each proxy runs the recorded logic contract, and only the timelock, the core's upgrader, can replace it.
 
@@ -675,6 +683,7 @@ def check_upgrade(cast, config_text, chain, names, errors, notes):
     check_proxy(cast, names, "MetaVifi", "the proxy", errors)
     check_proxy(cast, names, "OracleGate", "the OracleGate proxy", errors)
     check_proxy(cast, names, "OracleZk", "the OracleZk proxy", errors)
+    check_proxy(cast, names, "VifiUSDC", "the VifiUSDC proxy", errors)
     check_pointer(errors, "core.upgrader()", cast.call(core, "upgrader()(address)")[0], timelock)
     check_ramp(cast, config_text, core, errors)
     delay = int(cast.call(timelock, "getMinDelay()(uint256)")[0].split()[0])
@@ -992,6 +1001,7 @@ def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, confi
     # operator who has just run genesis.
     if replay_events:
         section(errors, "delays", report_delays, cast, names["VifiGovernance"], config_text, chain, notes)
+        section(errors, "vault", check_vault, cast, config_text, names["VifiUSDC"], errors)
         section(errors, "governance events", check_governance_events, cast, record, names["VifiGovernance"],
                 config_text, chain, errors)
         section(errors, "proof requests", check_proof_requests, cast, root, record, chain, names, errors, notes)
