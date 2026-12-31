@@ -18,14 +18,14 @@ import verify_deployment as vd
 
 addr = fixtures.addr
 NAMES, CORE, VAULT, TIMELOCK = fixtures.NAMES, fixtures.CORE, fixtures.VAULT, fixtures.TIMELOCK
-NEW = {name: addr(0x5000 + kind) for kind, name in enumerate(vd.UPGRADE_KINDS)}
+NEW = {name: addr(0x5000 + i) for i, name in enumerate(vd.UPGRADEABLE)}
 NEW_AYC = addr(0x5100)
-CODE_AT = {name: name for name in vd.UPGRADE_KINDS}
 SCHEDULED = "0x" + "ab" * 32
 
 
 class UpgradeCheckTest(unittest.TestCase):
     use_fixture = fixtures.DeploymentVerifierTest.setUp
+    set_pins = fixtures.DeploymentVerifierTest.set_pins
     use_mainnet = fixtures.DeploymentVerifierTest.use_mainnet
     write_record = fixtures.DeploymentVerifierTest.write_record
     run_verify = fixtures.DeploymentVerifierTest.run_verify
@@ -43,22 +43,9 @@ class UpgradeCheckTest(unittest.TestCase):
     def deploy(self, name, where):
         """A correct logic contract of `name` at `where`, which nothing points at yet."""
         self.cast.codes[where] = fixtures.onchain_code(name, where)
-        kind = vd.UPGRADE_KINDS[name]
-        if kind is not None:
-            self.cast.upgrade_ids[where] = [str(kind), CORE, where]
 
     def check(self, upgrade, **kwargs):
-        hook = NEW["vpAMMHook"]
-        call = self.cast.call
-
-        def answer(to, signature, *args):
-            # The verifier reads two getters on the vpAMM logic it checks.
-            if to.lower() == hook and signature in ("metaVifi()(address)", "poolManager()(address)"):
-                return call(NAMES["vpAMMHook"], signature)
-            return call(to, signature, *args)
-
-        with mock.patch.object(self.cast, "call", answer):
-            return self.run_verify(upgrade=upgrade, **kwargs)[0]
+        return self.run_verify(upgrade=upgrade, **kwargs)[0]
 
     def planned(self, upgrade, salt=0):
         """The id the fake timelock gives the batch of `upgrade`."""
@@ -141,26 +128,8 @@ class UpgradeCheckTest(unittest.TestCase):
         self.cast.codes[NEW_AYC] += "00"
         self.assertRefused(self.check(f"MetaVifi:{where}"), f"AycLib {NEW_AYC}: code is")
 
-    def test_logic_that_answers_another_upgrade_id_is_refused(self):
-        for name, kind in vd.UPGRADE_KINDS.items():
-            if kind is None:
-                continue
-            where = NEW[name]
-            for index, wrong in enumerate(("0", addr(0xBAD), addr(0xBAD))):
-                with self.subTest(name, part=index):
-                    answer = [str(kind), CORE, where]
-                    answer[index] = wrong
-                    self.cast.upgrade_ids[where] = answer
-                    self.assertRefused(self.check(f"{name}:{where}"), f"{name} logic {where}: upgradeId() gives")
-            self.cast.upgrade_ids[where] = [str(kind), CORE, where]
-
-    def test_the_kinds_are_the_ones_the_source_declares(self):
-        source = (ROOT / "src" / "utils" / "DataTypes.sol").read_text(encoding="utf-8")
-        members = re.findall(r"\w+", re.search(r"enum UpgradeKind \{(.*?)\}", source, re.S).group(1))
-        for name, kind in vd.UPGRADE_KINDS.items():
-            if kind is not None:
-                self.assertEqual(members[kind], "Vault" if name == "VifiUSDC" else name)
-        self.assertEqual(tuple(vd.UPGRADE_KINDS), tuple(check_storage_layout.CONTRACTS))
+    def test_the_contracts_are_the_ones_the_layout_check_compares(self):
+        self.assertEqual(vd.UPGRADEABLE, tuple(check_storage_layout.CONTRACTS))
 
     def test_hook_logic_over_another_address_is_refused(self):
         # The PoolManager of each hook, and the USDC of the VARQ hook.
@@ -170,8 +139,7 @@ class UpgradeCheckTest(unittest.TestCase):
                 code = bytearray.fromhex(self.cast.codes[where][2:])
                 code[17 + 32 * slot:49 + 32 * slot] = int(addr(0xBAD), 16).to_bytes(32, "big")
                 self.cast.codes[where] = "0x" + code.hex()
-                self.assertRefused(self.check(f"{name}:{where}"),
-                                   f"{name} {where} holds {addr(0xBAD)} as an immutable")
+                self.assertRefused(self.check(f"{name}:{where}"), f"{name} {where}: code differs from the build")
                 self.deploy(name, where)
 
     def test_each_beacon_is_checked(self):
@@ -186,10 +154,9 @@ class UpgradeCheckTest(unittest.TestCase):
                 self.assertRefused(self.run_verify()[0], f"HookBeacon {beacon} holds {addr(0xBAD)} as an immutable")
                 self.cast.codes[beacon] = good
 
-    def test_an_upgraded_proxy_may_be_at_a_later_initialized_version(self):
+    def test_a_proxy_past_its_first_initialized_version_is_noted(self):
+        # A migration raises the version, and it stays raised when an upgrade returns to the genesis logic.
         self.cast.initialized = 2
-        self.assertRefused(self.run_verify()[0], "the proxy's initialized version is 2, expected 1")
-        self.cast.implementation = NEW["MetaVifi"]
         self.assertEqual(self.run_verify()[0], [])
         self.assertNoted("the proxy's initialized version is 2")
         self.cast.initialized = 0
@@ -212,6 +179,43 @@ class UpgradeCheckTest(unittest.TestCase):
         self.schedule("0x" + "cd" * 32, CORE, "done")
         self.schedule("0x" + "ef" * 32, CORE, "cancelled")
         self.assertEqual(self.check(self.both()), [])
+        self.assertEqual([note for note in self.notes if "also waits" in note],
+                         [f"operation {SCHEDULED} also waits on the timelock and calls {VAULT}"])
+
+    def test_another_operation_on_a_named_contract_is_refused_while_the_plan_waits_too(self):
+        self.schedule(self.planned(self.both()), CORE)
+        self.schedule(SCHEDULED, CORE)
+        self.assertRefused(self.check(self.both()), f"operation {SCHEDULED} waits on the timelock and calls {CORE}")
+
+    def test_a_queued_plan_whose_schedule_the_rpc_does_not_return_is_refused(self):
+        self.cast.operations[self.planned(self.both())] = "waiting"
+        self.assertRefused(self.check(self.both()), "the RPC gave no CallScheduled of it")
+
+    def test_an_empty_answer_for_the_events_is_refused(self):
+        self.cast.timelock_events, self.cast.events = [], []
+        errors = self.check(self.both())
+        for label, name in (("planned operation", "TimelockController"), ("timelock events", "TimelockController"),
+                            ("governance events", "VifiGovernance")):
+            self.assertRefused(errors, f"{label}: the RPC gave no role grant of {name} since genesis")
+
+    def test_each_call_of_the_plan_is_noted_with_its_data_decoded(self):
+        gate, hook = NEW["OracleGate"], NEW["ssAMMHook"]
+        self.check(f"OracleGate:{gate}:0x00001000ab,ssAMMHook:{hook}")
+        self.assertNoted(f"call on the OracleGate proxy {fixtures.GATE}: upgradeToAndCall({gate}, 0x00001000ab), and "
+                         "the data calls registerCurrency(bytes32) with (ab)")
+        self.assertNoted(f"call on the ssAMMHook beacon {fixtures.SSAMM_BEACON}: upgradeTo({hook})")
+        self.check(f"OracleGate:{gate}:0xffffffff")
+        self.assertNoted("and the data names no function of the OracleGate build")
+        self.check(f"OracleGate:{gate}")
+        self.assertNoted(f"call on the OracleGate proxy {fixtures.GATE}: upgradeToAndCall({gate}, 0x)")
+        self.assertFalse(any("the data" in note for note in self.notes), self.notes)
+
+    def test_the_output_names_the_checkout(self):
+        self.check(self.both())
+        self.assertNoted(f"checkout: {self.commit}")
+        (self.root / "src" / "A.sol").write_text("contract A { uint256 x; }", encoding="utf-8")
+        self.check(self.both())
+        self.assertNoted(f"checkout: {self.commit}-dirty")
 
     def test_the_planned_operation_itself_may_wait(self):
         operation = self.planned(self.both())
@@ -243,11 +247,13 @@ class UpgradeCheckTest(unittest.TestCase):
     def test_a_missing_role_row_is_refused_only_once_the_operation_is_ready(self):
         self.cast.unmapped = {(CORE, "listAdapter")}
         core = f"MetaVifi:{NEW['MetaVifi']}"
+        operation = self.planned(core)
         for state in (None, "waiting"):
-            self.cast.operations = {self.planned(core): state}
+            if state:
+                self.schedule(operation, CORE, state)
             self.assertEqual(self.check(core), [])
             self.assertNoted("governance maps MetaVifi.listAdapter")
-        self.cast.operations = {self.planned(core): "ready"}
+        self.cast.operations[operation] = "ready"
         self.assertRefused(self.check(core), "governance maps MetaVifi.listAdapter")
         self.noted(core, "ready to execute")
         self.assertRefused(self.run_verify()[0], "governance maps MetaVifi.listAdapter")
@@ -301,6 +307,14 @@ class UpgradeCheckTest(unittest.TestCase):
         self.assertNoted(f"storage layout compared with {self.commit}: logic deployed from another commit, such as a "
                          "release candidate, is not covered")
 
+    def test_a_checkout_with_no_release_tag_says_to_fetch_them(self):
+        core = f"MetaVifi:{NEW['MetaVifi']}"
+        self.assertEqual(self.check(core), [])
+        self.assertNoted("run git fetch --tags first")
+        fixtures.git(self.root, "tag", "v1.0.0")
+        self.assertEqual(self.check(core), [])
+        self.assertFalse(any("git fetch" in note for note in self.notes), self.notes)
+
     def test_a_release_without_a_layout_file_is_refused(self):
         fixtures.git(self.root, "rm", "-q", vd.layout.BASELINE)
         fixtures.git(self.root, "commit", "-q", "-m", "no layout")
@@ -329,7 +343,7 @@ class UpgradeCheckTest(unittest.TestCase):
         self.assertRefused(self.run_verify()[0], "did not succeed")
 
     def test_a_record_without_a_hook_logic_contract_is_refused(self):
-        for name in vd.HOOK_BUILDS:
+        for name in fixtures.HOOK_CREATE2:
             with self.subTest(name):
                 self.use_fixture()
                 keep = [tx for tx in self.record["transactions"] if tx.get("contractName") != name]
@@ -339,6 +353,19 @@ class UpgradeCheckTest(unittest.TestCase):
                     self.run_verify()
 
     # UPGRADE ------------------------------------------------------------------------------------------------------
+
+    def test_data_that_calls_another_upgrade_is_refused(self):
+        for selector in ("0x4f1ef286", "0x3659CFE6"):
+            with self.subTest(selector), self.assertRaisesRegex(ValueError, "data of OracleGate calls another upgrade"):
+                vd.parse_upgrades(f"OracleGate:{addr(0x77)}:{selector}00")
+
+    def test_the_refused_selectors_are_the_two_upgrade_functions(self):
+        cast = shutil.which("cast")
+        if not cast:
+            self.skipTest("cast is not on PATH")
+        found = tuple(subprocess.run([cast, "sig", signature], capture_output=True, text=True, check=True).stdout.strip()
+                      for signature in ("upgradeToAndCall(address,bytes)", "upgradeTo(address)"))
+        self.assertEqual(found, vd.UPGRADE_SELECTORS)
 
     def test_upgrade_is_read_in_order(self):
         where = addr(0x77)

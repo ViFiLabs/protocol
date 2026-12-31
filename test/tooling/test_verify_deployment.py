@@ -37,8 +37,9 @@ def fake_keccak(data):
 
 
 # The ssAMM and VARQ logic contracts are CREATE2 deployments, so their addresses follow from what was sent.
+HOOK_CREATE2 = ("ssAMMHook", "VARQHook")
 CREATE2_SALT = "11" * 32
-CREATE2_INPUTS = {name: "0x" + CREATE2_SALT + name.encode().hex() for name in vd.HOOK_BUILDS}
+CREATE2_INPUTS = {name: "0x" + CREATE2_SALT + name.encode().hex() for name in HOOK_CREATE2}
 NAMES.update({name: "0x" + fake_keccak("0xff" + vd.CREATE2_DEPLOYER[2:] + CREATE2_SALT
                                        + fake_keccak("0x" + sent[66:])[2:])[-40:]
               for name, sent in CREATE2_INPUTS.items()})
@@ -76,10 +77,12 @@ ADDRESSES_SOL = (
 LIMITS = {"i_rrMax": 1_500_000_000_000_000_000, "i_pauseMax": 604_800, "i_defendWindow": 86_400,
           "i_defendCapBps": 2_500, "i_thetaMinFloor": 10_000_000_000_000_000,
           "i_thetaMinCeiling": 500_000_000_000_000_000, "i_graceWindow": 604_800, "i_pendingLossWindow": 604_800}
-CONSTRUCTOR_ONLY = ("i_graceWindowFloor", "i_graceWindowCeiling")
-# Immutable slots per build. Every other build has one slot, which holds its own address.
-IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 4, "OracleZk": 3, "VifiKeeper": 6, "VifiUSDC": 8,
-                   "HookBeacon": 4, "ssAMMHook": 3, "VARQHook": 4, "vpAMMHook": 3}
+# Immutables per build. Every other build has one, which holds its own address. The vault holds the core twice.
+IMMUTABLES = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 4, "OracleZk": 3, "VifiKeeper": 6, "VifiUSDC": 9,
+              "HookBeacon": 4, "ssAMMHook": 3, "VARQHook": 4, "vpAMMHook": 3}
+# The compiler writes an immutable into each place that reads it. These immutables have more places than one, in
+# slots after the others.
+REPEATS = {"MetaVifi": (0, 0), "OracleGate": (3,), "VifiKeeper": (5,)}
 CURRENCY = "0x" + "c1" * 32
 CONFIG = (
     f"[governance.{CHAIN}]\n"
@@ -139,7 +142,13 @@ def git(cwd, *args):
 
 
 def slots(name):
-    return IMMUTABLE_SLOTS.get(name, 1)
+    return IMMUTABLES.get(name, 1) + len(REPEATS.get(name, ()))
+
+
+def places(name, index):
+    """The slots that hold immutable `index` of the build `name`."""
+    extra = enumerate(REPEATS.get(name, ()))
+    return [index] + [IMMUTABLES.get(name, 1) + i for i, repeated in extra if repeated == index]
 
 
 def build_code(name):
@@ -147,8 +156,13 @@ def build_code(name):
     return bytes([len(name)]) + name.encode().ljust(16, b"\x00") + bytes(32 * slots(name)) + bytes(20) + b"\xbb" * 8
 
 
+def creation_code(name):
+    """Creation code, before the constructor arguments: the tag that the fake chain reads, and the core's link slot."""
+    return bytes([len(name)]) + name.encode().ljust(16, b"\x00") + bytes(20 if name == "MetaVifi" else 0)
+
+
 def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
-    """What each immutable slot of a correctly deployed contract holds."""
+    """What each immutable of a correctly deployed contract holds."""
     governance = NAMES["VifiGovernance"]
     values = {
         "MetaVifi": [governance, usdc, pm, TIMELOCK, where, *LIMITS.values()],
@@ -162,36 +176,39 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
         "vpAMMHook": [pm, CORE, where],
         "VifiKeeper": [pm, CORE, NAMES["ViFiFactory"], permit2, usdc, governance],
         # The asset twice (the ERC-4626 base and the vault's own), the core, the governance, the PoolManager, the
-        # logic's own address, then a decimals count and a hash, which are not addresses.
-        "VifiUSDC": [usdc, usdc, CORE, governance, pm, where, 6, (1 << 200) | 5],
+        # logic's own address, a decimals count and a hash, which are not addresses, and the core again.
+        "VifiUSDC": [usdc, usdc, CORE, governance, pm, where, 6, (1 << 200) | 5, CORE],
     }.get(name, [where])
     return [int(value, 16) if isinstance(value, str) else value for value in values]
 
 
-def core_ast():
-    """The immutable declarations of the core. Slot i of the fake build is AST id i + 1, and the fifth slot is the
-    upgrade guard's address, which another source file declares."""
-    declared = [(1, "i_governance", "address"), (2, "usdc", "contract IERC20"), (3, "poolManager", "contract IPoolManager"),
-                (4, "i_upgrader", "address")]
-    declared += [(6 + i, name, "uint256") for i, name in enumerate(LIMITS)]
-    declared += [(90 + i, name, "uint256") for i, name in enumerate(CONSTRUCTOR_ONLY)]
-    return {"nodeType": "SourceUnit", "nodes": [{"nodeType": "ContractDefinition", "nodes": [
-        {"nodeType": "VariableDeclaration", "mutability": "immutable", "id": ident, "name": name,
-         "typeDescriptions": {"typeString": kind}} for ident, name, kind in declared]}]}
+def runtime(name, words, library):
+    """The build of `name` with `words` as its immutables and `library` linked."""
+    code = bytearray(build_code(name))
+    for i, word in enumerate(words + [words[index] for index in REPEATS.get(name, ())]):
+        code[17 + 32 * i:49 + 32 * i] = word.to_bytes(32, "big")
+    if name == "MetaVifi":
+        link = 17 + 32 * slots(name)
+        code[link:link + 20] = bytes.fromhex(library[2:])
+    return "0x" + code.hex()
 
 
 def artifact(name):
     code = build_code(name)
     text = "0x" + code.hex()
-    link = {}
+    creation = "0x" + creation_code(name).hex()
+    link, creation_link = {}, {}
     if name == "MetaVifi":
         start = 1 + 16 + 32 * slots(name)
         placeholder = "__$" + "ab" * 17 + "$__"
         text = text[:2 + 2 * start] + placeholder + text[2 + 2 * (start + 20):]
+        creation = creation[:-40] + placeholder
         link = {"src/lib/AycLib.sol": {"AycLib": [{"start": start, "length": 20}]}}
-    out = {"deployedBytecode": {"object": text, "linkReferences": link,
-                                "immutableReferences": {str(i + 1): [{"start": 17 + 32 * i, "length": 32}]
-                                                        for i in range(slots(name))}}}
+        creation_link = {"src/lib/AycLib.sol": {"AycLib": [{"start": 17, "length": 20}]}}
+    out = {"deployedBytecode": {"object": text, "linkReferences": link, "immutableReferences": {
+               str(i + 1): [{"start": 17 + 32 * slot, "length": 32} for slot in places(name, i)]
+               for i in range(IMMUTABLES.get(name, 1))}},
+           "bytecode": {"object": creation, "linkReferences": creation_link}}
     if name == "OracleGate":
         doors = vd.CURATED_GATE_DOORS + vd.GUARDIAN_GATE_DOORS
         out["methodIdentifiers"] = {f"{door}(bytes32)": format(0x1000 + i, "08x") for i, door in enumerate(doors)}
@@ -200,7 +217,6 @@ def artifact(name):
         out["methodIdentifiers"] = {f"{function}(uint256)": format(selector, "08x")
                                     for selector, (build, function, _) in SELECTORS.items() if build == name}
     if name == "MetaVifi":
-        out["ast"] = core_ast()
         out["storageLayout"] = {"storage": [{"label": "x", "slot": "0", "offset": 0},
                                             {"label": "vault", "slot": str(VAULT_SLOT), "offset": VAULT_OFFSET}]}
     return out
@@ -208,17 +224,7 @@ def artifact(name):
 
 def onchain_code(name, where, **pins):
     """What the deployed contract holds: the build with its immutable slots filled in and the link patched."""
-    code = bytearray(build_code(name))
-    for i, word in enumerate(immutable_words(name, where, **pins)):
-        code[17 + 32 * i:49 + 32 * i] = word.to_bytes(32, "big")
-    if name == "MetaVifi":
-        link = 17 + 32 * slots(name)
-        code[link:link + 20] = bytes.fromhex(NAMES["AycLib"][2:])
-    return "0x" + code.hex()
-
-
-# The name of the build behind each upgradeable contract, where the fixtures keep its address.
-CODE_NAME = {name: name for name in vd.UPGRADE_KINDS}
+    return runtime(name, immutable_words(name, where, **pins), NAMES["AycLib"])
 
 
 class FakeCast:
@@ -228,9 +234,6 @@ class FakeCast:
         self.codes.update({where: onchain_code("HookBeacon", where) for where in BEACONS})
         self.beacon_logic = {beacon: NAMES[hook] for beacon, hook in BEACON_HOOKS.items()}
         self.door_listed = True
-        # Logic address to what its upgradeId() answers.
-        self.upgrade_ids = {NAMES[CODE_NAME.get(name, name)]: [str(kind), CORE, NAMES[CODE_NAME.get(name, name)]]
-                            for name, kind in vd.UPGRADE_KINDS.items() if kind is not None}
         # Operation id to "waiting", "ready" or "done". An id it lacks is unset.
         self.operations = {}
         self.sent = {tx_hash(name): {"to": vd.CREATE2_DEPLOYER, "input": sent}
@@ -252,8 +255,6 @@ class FakeCast:
             ("factory", "oracleGate()(address)"): GATE,
             ("gate", "zk()(address)"): ZK,
             ("zk", "gate()(address)"): GATE,
-            ("hook", "metaVifi()(address)"): CORE,
-            ("hook", "poolManager()(address)"): PM,
             ("vault", "asset()(address)"): USDC,
             ("vault", "name()(string)"): '"ViFi USDC"',
             ("vault", "symbol()(string)"): '"vifiUSDC"',
@@ -303,7 +304,7 @@ class FakeCast:
         """Deploy the contracts that hold these three addresses over them, consistently."""
         for key, value in ((("core", "usdc()(address)"), usdc), (("keeper", "usdc()(address)"), usdc),
                            (("vault", "asset()(address)"), usdc), (("core", "poolManager()(address)"), pm),
-                           (("keeper", "poolManager()(address)"), pm), (("hook", "poolManager()(address)"), pm),
+                           (("keeper", "poolManager()(address)"), pm),
                            (("keeper", "permit2()(address)"), permit2)):
             self.pointers[key] = value
         for name in ("MetaVifi", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk", "ssAMMHook", "VARQHook",
@@ -313,6 +314,38 @@ class FakeCast:
 
     def chain_id(self):
         return self.chain
+
+    def constructed(self, name, where, words):
+        """The immutables that the constructor of `name` stores, from its argument words. Like the real ones, it reads
+        from the core what it does not take."""
+        def read(getter):
+            return int(self.pointers[("core", f"{getter}()(address)")], 16)
+
+        here = int(where, 16)
+        if name == "MetaVifi":
+            usdc, pm, rr, governance, pause, window, cap, floor, ceiling, grace, _, _, pending, upgrader = words
+            return [governance, usdc, pm, upgrader, here, rr, pause, window, cap, floor, ceiling, grace, pending]
+        if name == "VifiUSDC":
+            core, usdc, governance = words
+            return [usdc, usdc, core, governance, read("poolManager"), here, 6, (1 << 200) | 5, core]
+        core, = words
+        if name == "OracleGate":
+            return [read("governance"), core, read("poolManager"), here]
+        if name == "OracleZk":
+            return [core, read("poolManager"), here]
+        return [read("poolManager"), core, *([read("usdc")] if name == "VARQHook" else []), here]
+
+    def created_code(self, where, initcode):
+        raw = bytes.fromhex(initcode[2:])
+        name, body = raw[1:1 + raw[0]].decode(), raw[17:]
+        library = ""
+        if name == "MetaVifi":
+            library, body = "0x" + body[:20].hex(), body[20:]
+        words = [int.from_bytes(body[i:i + 32], "big") for i in range(0, len(body), 32)]
+        return runtime(name, self.constructed(name, where, words), library)
+
+    def decode(self, signature, data):
+        return [data[10:]]
 
     def block_time(self):
         return self.now
@@ -396,10 +429,6 @@ class FakeCast:
             if door in vd.GUARDIAN_GATE_DOORS:
                 return [str(self.guardian_door_role)]
             return [str(ROLE_IDS["CURATOR_ROLE"])]
-        if signature == "upgradeId()(uint8,address,address)":
-            if to not in self.upgrade_ids:
-                raise ValueError("chain read failed: cast call")
-            return self.upgrade_ids[to]
         if to in self.beacon_logic:
             if signature == "implementation()(address)":
                 return [self.beacon_logic[to]]
@@ -425,8 +454,7 @@ class FakeCast:
         if to == NAMES["ViFiFactory"] and signature in ("ssammBeacon()(address)", "varqBeacon()(address)"):
             return [SSAMM_BEACON if signature.startswith("ssamm") else VARQ_BEACON]
         holder = {CORE: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
-                  GATE: "gate", VAULT: "vault", ZK: "zk",
-                  NAMES["vpAMMHook"]: "hook"}.get(to)
+                  GATE: "gate", VAULT: "vault", ZK: "zk"}.get(to)
         if holder is None:
             raise ValueError("chain read failed: cast call")
         return [self.pointers[(holder, signature)]]
@@ -468,9 +496,10 @@ def make_record(commit):
     for name in ("VifiGovernance", "MetaVifi", "ERC1967Proxy", "TimelockController", "vpAMMHook", "ViFiFactory",
                  "VifiKeeper", "OracleZk"):
         core_proxy = name == "ERC1967Proxy"
+        arguments = {"ERC1967Proxy": [LOGIC, "0x"], "MetaVifi": [USDC, PM]}.get(name, ["x"])
         txs.append({"hash": tx_hash(name), "transactionType": "CREATE", "contractName": name,
                     "contractAddress": CORE if core_proxy else NAMES[name],
-                    "arguments": [LOGIC, "0x"] if core_proxy else ["x"], "transaction": chain})
+                    "arguments": arguments, "transaction": chain})
     txs.append({"hash": tx_hash("VifiUSDC"), "transactionType": "CREATE", "contractName": "VifiUSDC",
                 "contractAddress": NAMES["VifiUSDC"], "arguments": [CORE, USDC, NAMES["VifiGovernance"]],
                 "transaction": chain})
@@ -490,7 +519,7 @@ def make_record(commit):
                 "contractAddress": VPAMM_BEACON, "arguments": ["x"], "transaction": chain,
                 "additionalContracts": [{"transactionType": "CREATE2", "contractName": "BeaconProxy",
                                          "address": DOOR}]})
-    for name in vd.HOOK_BUILDS:
+    for name in HOOK_CREATE2:
         txs.append({"hash": tx_hash(name), "transactionType": "CREATE2", "contractName": name,
                     "contractAddress": NAMES[name], "arguments": ["x"], "transaction": chain})
     libraries = [f"src/lib/{name}.sol:{name}:{NAMES[name]}" for name in vd.LIBRARIES]
@@ -532,15 +561,20 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast = FakeCast()
         self.cast.receipts = receipts(self.record)
 
+    def set_pins(self, usdc=USDC, pm=PM, permit2=PERMIT2):
+        """A genesis over these three addresses: the chain and the record agree."""
+        self.cast.set_pins(usdc=usdc, pm=pm, permit2=permit2)
+        for tx in self.record["transactions"]:
+            if tx.get("contractName") in ("MetaVifi", "VifiUSDC"):
+                tx["arguments"][1] = pm if tx["contractName"] == "MetaVifi" else usdc
+
     def use_mainnet(self):
         """Move the whole fixture to Base: record, config, chain and the pinned addresses its contracts hold."""
         self.chain = vd.MAINNET_CHAIN_ID
         self.cast.chain = self.chain
         for tx in self.record["transactions"]:
             tx["transaction"]["chainId"] = "0x2105"
-            if tx.get("contractName") == "VifiUSDC":
-                tx["arguments"][1] = MAINNET_USDC
-        self.cast.set_pins(usdc=MAINNET_USDC, pm=MAINNET_PM)
+        self.set_pins(usdc=MAINNET_USDC, pm=MAINNET_PM)
         self.cast.min_delay = 604_800
         config = CONFIG.replace(f"governance.{CHAIN}", "governance.8453").replace(f"upgrade.{CHAIN}", "upgrade.8453")
         (self.root / "config.toml").write_text(config.replace('delay = "3600"', 'delay = "604800"'), encoding="utf-8")
@@ -606,10 +640,8 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertRefused(self.run_verify()[0], "core.upgrader()")
 
     def test_a_logic_contract_built_over_another_upgrader_is_refused(self):
-        code = bytearray.fromhex(self.cast.codes[LOGIC][2:])
-        code[17 + 32 * 3:49 + 32 * 3] = int(addr(0xBAD), 16).to_bytes(32, "big")
-        self.cast.codes[LOGIC] = "0x" + code.hex()
-        self.assertRefused(self.run_verify()[0], "as an immutable")
+        self.set_word("MetaVifi", 3, addr(0xBAD))
+        self.assertRefused(self.run_verify()[0], f"MetaVifi {LOGIC}: code differs from the build at byte ")
 
     def test_a_delay_other_than_the_configured_one_is_refused(self):
         self.cast.min_delay = 60
@@ -624,7 +656,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         vd.check_upgrade(self.cast, config, vd.MAINNET_CHAIN_ID,
                          {"MetaVifi": CORE, "OracleGate": GATE, "OracleZk": ZK, "VifiUSDC": VAULT,
                           "TimelockController": TIMELOCK,
-                          **{f"{name}Implementation": NAMES[name] for name in PROXIES.values()}}, set(), errors, [])
+                          **{f"{name}Implementation": NAMES[name] for name in PROXIES.values()}}, errors, [])
         self.assertRefused(errors, "mainnet minimum")
 
     def test_a_missing_timelock_role_is_refused(self):
@@ -681,7 +713,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertEqual(self.run_verify()[0], ["the vault's name() is empty", "the vault's symbol() is empty"])
 
     def test_a_vault_logic_built_over_another_pool_manager_is_refused(self):
-        self.assertForeign("VifiUSDC", 4, PM)
+        self.assertForeign("VifiUSDC", 4)
 
     def test_wrong_lp_vault_is_refused(self):
         errors, _ = self.run_verify(supplied={"lp_vault": addr(0xBAD)})
@@ -881,11 +913,11 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertEqual(self.run_verify()[0], [])
 
     def test_a_later_release_that_changes_deployed_code_is_refused_by_the_code_check(self):
-        path = self.root / "out" / "MetaVifi.sol" / "MetaVifi.json"
-        changed = artifact("MetaVifi")
+        path = self.root / "out" / "VifiKeeper.sol" / "VifiKeeper.json"
+        changed = artifact("VifiKeeper")
         changed["deployedBytecode"]["object"] = changed["deployedBytecode"]["object"][:-2] + "cc"
         path.write_text(json.dumps(changed), encoding="utf-8")
-        self.assertRefused(self.run_verify()[0], "MetaVifi")
+        self.assertRefused(self.run_verify()[0], f"VifiKeeper {NAMES['VifiKeeper']}: code differs")
 
     def test_a_record_address_the_chain_did_not_create_is_refused(self):
         self.cast.receipts[tx_hash("VifiKeeper")]["contractAddress"] = addr(0xBAD)
@@ -1041,10 +1073,7 @@ class DeploymentVerifierTest(unittest.TestCase):
 
     def test_a_look_alike_usdc_that_the_record_also_names_is_refused_on_base(self):
         self.use_mainnet()
-        self.cast.set_pins(usdc=addr(0xBAD), pm=MAINNET_PM)
-        for tx in self.record["transactions"]:
-            if tx.get("contractName") == "VifiUSDC":
-                tx["arguments"][1] = addr(0xBAD)
+        self.set_pins(usdc=addr(0xBAD), pm=MAINNET_PM)
         errors, _ = self.run_verify()
         self.assertEqual(errors, [self.pin_error("core.usdc()", addr(0xBAD), "USDC", MAINNET_USDC)])
 
@@ -1055,18 +1084,18 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertRefused(self.run_verify()[0], "core.usdc() is")
 
     def test_a_pool_manager_that_is_not_the_pinned_one_is_refused(self):
-        self.cast.set_pins(pm=addr(0xBAD))
+        self.set_pins(pm=addr(0xBAD))
         errors, _ = self.run_verify()
         self.assertEqual(errors, [self.pin_error("core.poolManager()", addr(0xBAD), "POOL_MANAGER_BASE_SEPOLIA", PM)])
 
     def test_the_pin_is_the_chains_own(self):
         self.use_mainnet()
-        self.cast.set_pins(usdc=MAINNET_USDC, pm=PM)
+        self.set_pins(usdc=MAINNET_USDC, pm=PM)
         errors, _ = self.run_verify()
         self.assertEqual(errors, [self.pin_error("core.poolManager()", PM, "POOL_MANAGER", MAINNET_PM)])
 
     def test_a_permit2_that_is_not_the_pinned_one_is_refused(self):
-        self.cast.set_pins(permit2=addr(0xBAD))
+        self.set_pins(permit2=addr(0xBAD))
         errors, _ = self.run_verify()
         self.assertEqual(errors, [self.pin_error("keeper.permit2()", addr(0xBAD), "PERMIT2", PERMIT2)])
 
@@ -1088,21 +1117,16 @@ class DeploymentVerifierTest(unittest.TestCase):
         for key, label in ((("factory", "meta()(address)"), "factory.meta()"),
                            (("factory", "oracleGate()(address)"), "factory.oracleGate()"),
                            (("zk", "gate()(address)"), "zk.gate()"),
-                           (("hook", "metaVifi()(address)"), "vpAMMHook.metaVifi()"),
                            (("keeper", "usdc()(address)"), "keeper.usdc()")):
             with self.subTest(label):
                 self.cast.pointers = {**pointers, key: addr(0xBAD)}
                 self.assertRefused(self.run_verify()[0], f"{label} is {addr(0xBAD)}")
 
-    def test_the_keeper_and_the_hook_must_use_the_cores_pool_manager(self):
-        for key, label in ((("keeper", "poolManager()(address)"), "keeper.poolManager()"),
-                           (("hook", "poolManager()(address)"), "vpAMMHook.poolManager()")):
-            with self.subTest(label):
-                self.cast.pointers[key] = addr(0xBAD)
-                self.assertRefused(self.run_verify()[0], f"{label} is {addr(0xBAD)}, the core's is {PM}")
-                self.cast.pointers[key] = PM
+    def test_the_keeper_must_use_the_cores_pool_manager(self):
+        self.cast.pointers[("keeper", "poolManager()(address)")] = addr(0xBAD)
+        self.assertRefused(self.run_verify()[0], f"keeper.poolManager() is {addr(0xBAD)}, the core's is {PM}")
 
-    # Immutables with no getter --------------------------------------------------------------------------------
+    # Immutables -------------------------------------------------------------------------------------------------
 
     def set_word(self, name, slot, value):
         where = NAMES[name]
@@ -1110,27 +1134,42 @@ class DeploymentVerifierTest(unittest.TestCase):
         code[17 + 32 * slot:49 + 32 * slot] = int(value, 16).to_bytes(32, "big")
         self.cast.codes[where] = "0x" + code.hex()
 
-    def assertForeign(self, name, slot, missing):
-        self.set_word(name, slot, addr(0xBAD))
-        errors, _ = self.run_verify()
+    def set_immutable(self, name, index, value):
+        for slot in places(name, index):
+            self.set_word(name, slot, value)
+
+    def assertForeign(self, name, index):
+        """Logic that holds another address is not what the constructor of this build returns."""
+        self.set_immutable(name, index, addr(0xBAD))
+        self.assertDiffers(name)
+
+    def assertDiffers(self, name):
+        errors = self.run_verify()[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertRefused(errors, f"{name} {NAMES[name]}: code differs from the build at byte ")
+
+    def assertStray(self, name, index, missing):
+        """A contract that no upgrade reaches is read back as a set of values."""
+        self.set_immutable(name, index, addr(0xBAD))
+        errors = self.run_verify()[0]
         self.assertEqual(errors, [f"{name} {NAMES[name]} holds {addr(0xBAD)} as an immutable, which the wiring does not give it",
                                   f"{name} {NAMES[name]} does not hold {missing} as an immutable"])
 
     def test_a_gate_that_obeys_another_governance_is_refused(self):
-        self.assertForeign("OracleGate", 0, NAMES["VifiGovernance"])
+        self.assertForeign("OracleGate", 0)
 
     def test_a_keeper_that_obeys_another_governance_is_refused(self):
-        self.assertForeign("VifiKeeper", 5, NAMES["VifiGovernance"])
+        self.assertStray("VifiKeeper", 5, NAMES["VifiGovernance"])
 
     def test_a_vault_that_obeys_another_governance_is_refused(self):
-        self.assertForeign("VifiUSDC", 3, NAMES["VifiGovernance"])
+        self.assertForeign("VifiUSDC", 3)
 
     def test_an_oracle_that_accepts_publishes_from_another_gate_is_refused(self):
         self.cast.pointers[("zk", "gate()(address)")] = addr(0xBAD)
         self.assertEqual(self.run_verify()[0], [f"zk.gate() is {addr(0xBAD)}, the record says {GATE}"])
 
     def test_an_oracle_logic_built_over_another_core_is_refused(self):
-        self.assertForeign("OracleZk", 0, CORE)
+        self.assertForeign("OracleZk", 0)
 
     def test_each_proxy_is_named_by_the_logic_it_was_created_over(self):
         names = self.run_verify()[1]
@@ -1194,65 +1233,105 @@ class DeploymentVerifierTest(unittest.TestCase):
                 self.cast.codes[where] = code
 
     def test_a_keeper_immutable_that_disagrees_with_its_getter_is_refused(self):
-        self.assertForeign("VifiKeeper", 3, PERMIT2)
+        self.assertStray("VifiKeeper", 3, PERMIT2)
 
     def test_a_governance_slot_that_holds_another_known_address_is_still_refused(self):
-        self.set_word("VifiKeeper", 5, PM)
+        self.set_immutable("VifiKeeper", 5, PM)
         errors, _ = self.run_verify()
         self.assertEqual(errors, [f"VifiKeeper {NAMES['VifiKeeper']} does not hold {NAMES['VifiGovernance']} as an immutable"])
 
-    def test_numbers_and_hashes_among_the_immutables_are_not_addresses(self):
-        artifact_ = {"deployedBytecode": {"immutableReferences": {str(i): [{"start": 32 * i, "length": 32}] for i in range(4)}}}
-        words = [5, (1 << 200) | 5, int(addr(0xAB), 16), (1 << 64) - 1]
-        code = "0x" + b"".join(word.to_bytes(32, "big") for word in words).hex()
-        self.assertEqual(vd.immutable_addresses(code, artifact_, addr(1)), {addr(0xAB)})
+    def test_two_values_in_the_places_of_one_immutable_are_refused(self):
+        # The keeper holds the PoolManager in another immutable, so the set of its values stays the expected one.
+        self.set_word("VifiKeeper", places("VifiKeeper", 5)[1], PM)
+        errors = self.run_verify()[0]
+        self.assertEqual(errors, [f"VifiKeeper {NAMES['VifiKeeper']}: an immutable holds another value in one of its places"])
+
+    def test_numbers_are_not_addresses_and_a_word_above_an_address_is_refused(self):
+        artifact_ = {"deployedBytecode": {"immutableReferences": {str(i): [{"start": 32 * i, "length": 32}] for i in range(3)}}}
+
+        def code(*words):
+            return "0x" + b"".join(word.to_bytes(32, "big") for word in words).hex()
+
+        self.assertEqual(vd.immutable_addresses(code(5, int(addr(0xAB), 16), (1 << 64) - 1), artifact_, addr(1)),
+                         {addr(0xAB)})
+        with self.assertRaisesRegex(ValueError, "bits above an address"):
+            vd.immutable_addresses(code(5, (1 << 160) | int(addr(0xAB), 16), 6), artifact_, addr(1))
         with self.assertRaisesRegex(ValueError, "shorter than its immutable slots"):
             vd.immutable_addresses("0x00", artifact_, addr(1))
 
-    # The core's numeric limits --------------------------------------------------------------------------------
+    # The logic contracts against the constructor of the build ----------------------------------------------------
+
+    @staticmethod
+    def hidden(where):
+        """`where` with a bit above the address, which a call drops."""
+        return hex((1 << 160) | int(where, 16))
+
+    def test_one_place_of_the_cores_governance_with_another_address_is_refused(self):
+        self.set_word("MetaVifi", places("MetaVifi", 0)[1], self.hidden(addr(0xBAD)))
+        self.assertDiffers("MetaVifi")
+
+    def test_a_gate_that_hides_another_governance_above_its_address_is_refused(self):
+        self.set_immutable("OracleGate", 0, self.hidden(addr(0xBAD)))
+        # One place of the gate's own address holds the governance, so the set of the values looks complete.
+        self.set_word("OracleGate", places("OracleGate", 3)[1], NAMES["VifiGovernance"])
+        self.assertDiffers("OracleGate")
+
+    def test_a_vault_that_hides_another_core_above_its_address_is_refused(self):
+        # The vault holds the core a second time, so the set of the values looks complete.
+        self.set_immutable("VifiUSDC", 2, self.hidden(addr(0xBAD)))
+        self.assertDiffers("VifiUSDC")
+
+    def test_logic_with_two_addresses_swapped_is_refused(self):
+        for name, first, second in (("MetaVifi", 0, 1), ("VifiUSDC", 1, 3), ("VARQHook", 0, 2)):
+            with self.subTest(name):
+                honest = self.cast.codes[NAMES[name]]
+                words = immutable_words(name, NAMES[name])
+                self.set_immutable(name, first, hex(words[second]))
+                self.set_immutable(name, second, hex(words[first]))
+                self.assertDiffers(name)
+                self.cast.codes[NAMES[name]] = honest
 
     def limit_slot(self, name):
         return 5 + list(LIMITS).index(name)
-
-    def set_limit(self, name, value):
-        self.set_word("MetaVifi", self.limit_slot(name), hex(value))
 
     def test_each_numeric_limit_of_the_logic_contract_must_be_the_configured_one(self):
         honest = self.cast.codes[LOGIC]
         for name, value in LIMITS.items():
             with self.subTest(name):
                 self.cast.codes[LOGIC] = honest
-                self.set_limit(name, value + 1)
-                errors, _ = self.run_verify()
-                self.assertEqual(len(errors), 1, errors)
-                self.assertRefused(errors, f"the core's {name} is {value + 1}, config.toml gives")
+                self.set_word("MetaVifi", self.limit_slot(name), hex(value + 1))
+                self.assertDiffers("MetaVifi")
 
-    def test_a_limit_the_core_does_not_read_after_construction_is_noted(self):
+    def test_the_logic_is_built_with_the_records_addresses_and_config_tomls_numbers(self):
+        arguments = vd.logic_arguments(self.record, CONFIG, vd.deployed(self.record))
+        governance = NAMES["VifiGovernance"]
+        self.assertEqual(arguments["MetaVifi"], [
+            USDC, PM, 1_500_000_000_000_000_000, governance, 604_800, 86_400, 2_500, 10_000_000_000_000_000,
+            500_000_000_000_000_000, 604_800, 86_400, 2_592_000, 604_800, TIMELOCK])
+        self.assertEqual(arguments["VifiUSDC"], [CORE, USDC, governance])
+        for name in ("ssAMMHook", "VARQHook", "vpAMMHook", "OracleGate", "OracleZk"):
+            self.assertEqual(arguments[name], [CORE])
+
+    def test_a_constructor_that_returns_no_code_is_an_error_not_a_pass(self):
+        def refused(where, initcode):
+            raise ValueError("chain read failed: cast rpc")
+
+        self.cast.created_code = refused
+        self.assertRefused(self.run_verify()[0],
+                           f"MetaVifi {LOGIC}: the constructor of this build returns no code there")
+
+    def test_the_constructor_comparison_ignores_the_metadata_hash(self):
+        def tail(hash_byte):
+            return "a264697066735822" + hash_byte * 34 + "64736f6c634300081e0033"
+
+        built = self.cast.created_code
+        self.cast.codes[LOGIC] += tail("11")
+        self.cast.created_code = lambda where, initcode: built(where, initcode) + (tail("22") if where == LOGIC else "")
         self.assertEqual(self.run_verify()[0], [])
-        for name in CONSTRUCTOR_ONLY:
-            self.assertNoted(f"holds no copy of {name}")
-
-    def test_a_build_without_an_ast_is_an_error_not_a_pass(self):
-        built = artifact("MetaVifi")
-        del built["ast"]
-        (self.root / "out" / "MetaVifi.sol" / "MetaVifi.json").write_text(json.dumps(built), encoding="utf-8")
-        self.assertRefused(self.run_verify()[0], "no AST")
-
-    def test_a_new_numeric_immutable_with_no_config_key_is_refused(self):
-        built = artifact("MetaVifi")
-        nodes = built["ast"]["nodes"][0]["nodes"]
-        nodes.append({"nodeType": "VariableDeclaration", "mutability": "immutable", "id": 99, "name": "i_newLimit",
-                      "typeDescriptions": {"typeString": "uint256"}})
-        (self.root / "out" / "MetaVifi.sol" / "MetaVifi.json").write_text(json.dumps(built), encoding="utf-8")
-        self.assertRefused(self.run_verify()[0], "i_newLimit has no config.toml key")
-
-    def test_an_immutable_the_core_source_does_not_declare_must_hold_the_logic_address(self):
-        self.set_word("MetaVifi", 4, hex(7))
-        self.assertRefused(self.run_verify()[0], "holds an immutable that MetaVifi.sol does not declare")
 
     def test_a_config_without_a_limit_key_is_an_error_not_a_pass(self):
         (self.root / "config.toml").write_text(CONFIG.replace("rr_max", "rr_maximum"), encoding="utf-8")
-        self.assertRefused(self.run_verify()[0], "limits: config.toml has no [core] rr_max")
+        self.assertRefused(self.run_verify()[0], "constructor arguments: config.toml has no [core] rr_max")
 
     # Reclaim verifier -------------------------------------------------------------------------------------------
 
@@ -1429,24 +1508,49 @@ class RoleTableTest(unittest.TestCase):
                 self.read(old, new)
 
 
-class CoreLimitTableTest(unittest.TestCase):
-    """The table of limits must cover the real core and name the keys the deploy helper reads."""
+class CoreArgumentTableTest(unittest.TestCase):
+    """The order of the core's constructor arguments must be the source's, and the keys the deploy helper's."""
 
-    def test_the_table_names_every_numeric_immutable_of_the_core(self):
+    def test_the_keys_follow_the_constructor_of_the_core(self):
         core = (ROOT / "src" / "MetaVifi.sol").read_text(encoding="utf-8")
-        declared = set(re.findall(r"^\s*uint256 (?:public |internal )?immutable (\w+);", core, re.M))
-        self.assertEqual(declared, set(vd.CORE_LIMITS))
+        parameters = re.search(r"\n    constructor\((.*?)\) \{", core, re.S).group(1)
+        parameters = [line.split()[-1] for line in parameters.strip().split(",")]
+        bounds = re.search(r"struct TerminationParams \{(.*?)\}", core, re.S).group(1)
+        bounds = [line.split()[-1] for line in bounds.split(";") if line.strip()]
+        ordered = [name.rstrip("_") for name in parameters]
+        self.assertEqual(ordered[:4], ["usdc", "poolManager", "rrMax", "governance"])
+        self.assertEqual(ordered[-2:], ["_termination", "_upgrader"])
+        numbers = ordered[4:-2] + bounds
+        snake = [re.sub(r"([A-Z])", r"_\1", name).lower() for name in numbers]
+        self.assertEqual(snake, [key for _, key in vd.CORE_ARGUMENTS])
 
     def test_each_key_is_the_one_the_deploy_helper_reads_and_config_toml_holds(self):
         deploy = (ROOT / "script" / "helpers" / "Deploy.sol").read_text(encoding="utf-8")
         config = (ROOT / "config.toml").read_text(encoding="utf-8")
-        for name, (table, key) in vd.CORE_LIMITS.items():
-            with self.subTest(name):
+        for table, key in vd.CORE_ARGUMENTS:
+            with self.subTest(key):
                 self.assertIn(f'".{table}.{key}"', deploy)
                 self.assertGreater(vd.config_number(config, table, key), 0)
 
 
 class CastReadTest(unittest.TestCase):
+    def test_the_constructor_runs_as_the_code_of_the_address_over_empty_storage(self):
+        calls = []
+
+        def run(args, **_):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout='"0x6001"\n')
+
+        with mock.patch.object(vd.subprocess, "run", run):
+            cast = vd.Cast("cast", "https://rpc.example/key")
+            self.assertEqual(cast.created_code(addr(1), "0x6000"), "0x6001")
+            cast.block = 255
+            cast.created_code(addr(1), "0x6000")
+        for call, block in zip(calls, ("latest", "0xff")):
+            self.assertEqual(call[:4], ["cast", "rpc", "--raw", "eth_call"])
+            self.assertEqual(json.loads(call[4]), [{"to": addr(1), "data": "0x"}, block,
+                                                   {addr(1): {"code": "0x6000", "state": {}}}])
+
     def test_block_time_asks_for_the_pinned_block_and_the_latest_otherwise(self):
         calls = []
 
