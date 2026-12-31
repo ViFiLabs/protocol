@@ -25,6 +25,19 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {BeaconProxy} from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
+import {IHookLogic} from "src/interfaces/IHookLogic.sol";
+
+/// @dev Test-only later logic of the door: the same storage, one more answer
+contract vpAMMHookV2 is vpAMMHook {
+    constructor(address core) vpAMMHook(core) {}
+
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
 
 /// @notice The vpAMM door (D108): one `vpAMMHook` for every currency's vpAMM. Only the core may
 /// swap the pool or add liquidity to it, and no one may donate to it.
@@ -138,77 +151,86 @@ contract vpAMMHookTest is ForkFixture {
         assertEq(address(_vpammKey().hooks), address(vpammDoor), "the vpAMM names it");
     }
 
-    /// @notice The factory refuses a door whose address bits are not exactly the door's five.
-    function test_factoryRefusesADoorWithTheWrongBits() public {
-        address wrong = address(metaVifi.currency(id).ssammKey.hooks);
-        uint160 expected = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.BEFORE_DONATE_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
-        );
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Factory__HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
-            )
-        );
-        new ViFiFactory(metaVifi, MAX_GAMMA, wrong, address(oracleGate));
+    /// @dev The factory the fixture would build, with `door` in the vpAMM hook's place.
+    function _expectDoorRefused(address door) internal {
+        address ssamms = address(_ssammBeaconFor(address(metaVifi)));
+        address varqs = address(_varqBeaconFor(address(metaVifi)));
+        address vpamms = address(_vpammBeaconFor(address(metaVifi)));
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__HookNotProxy.selector, door));
+        new ViFiFactory(metaVifi, MAX_GAMMA, door, address(oracleGate), ssamms, varqs, vpamms);
     }
 
-    /// @notice The factory refuses a zero door: the zero address carries none of the door's five bits.
-    function test_factoryRefusesAZeroDoor() public {
-        uint160 expected = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.BEFORE_DONATE_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
-        );
-        vm.expectRevert(
-            abi.encodeWithSelector(Errors.Factory__HookPermissionsMismatch.selector, address(0), uint160(0), expected)
-        );
-        new ViFiFactory(metaVifi, MAX_GAMMA, address(0), address(oracleGate));
+    /// @notice The door must be a proxy that the vpAMM beacon deployed: no other hook, not the zero address
+    /// and not the logic itself, which carries the door's bits and admits this core.
+    function test_factoryRefusesADoorThatIsNotABeaconProxy() public {
+        address logic = _vpammBeaconFor(address(metaVifi)).implementation();
+        assertEq(vpAMMHook(logic).metaVifi(), address(metaVifi), "the logic admits this core");
+
+        _expectDoorRefused(address(metaVifi.currency(id).ssammKey.hooks));
+        _expectDoorRefused(address(0));
+        _expectDoorRefused(logic);
     }
 
-    /// @notice A door built for the zero address, which its constructor takes, is refused by the factory.
-    function test_factoryRefusesADoorBuiltForNoCore() public {
-        (address mined, uint256 salt) =
-            Deploy.minevpAMMHook(address(this), Addresses.POOL_MANAGER, address(0), hookSalt);
-        hookSalt = salt + 1;
-        vpAMMHook orphan = Deploy.getvpAMMHook(Addresses.POOL_MANAGER, address(0), bytes32(salt));
-        assertEq(address(orphan), mined, "the orphan door deployed at the mined salt");
-        assertEq(orphan.metaVifi(), address(0), "and admits no core");
+    /// @notice A proxy of the real beacon that the beacon did not deploy is refused: whoever creates one
+    /// chooses the call its constructor makes.
+    function test_factoryRefusesALookAlikeProxyOfTheVpammBeacon() public {
+        HookBeacon beacon = _vpammBeaconFor(address(metaVifi));
+        bytes memory initialization = abi.encodeCall(IHookLogic.initialize, (""));
+        bytes32 initCodeHash =
+            keccak256(abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(beacon, initialization)));
+        uint256 salt;
+        while (
+            uint160(vm.computeCreate2Address(bytes32(salt), initCodeHash, address(this))) & Hooks.ALL_HOOK_MASK
+                != Deploy.VPAMM_HOOK_FLAGS
+        ) salt++;
+        address lookAlike = address(new BeaconProxy{salt: bytes32(salt)}(address(beacon), initialization));
+        assertEq(vpAMMHook(lookAlike).metaVifi(), address(metaVifi), "it runs the beacon's logic");
 
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Factory__vpAMMHookMetaVifiMismatch.selector, address(orphan), address(0), address(metaVifi)
-            )
-        );
-        new ViFiFactory(metaVifi, MAX_GAMMA, address(orphan), address(oracleGate));
+        _expectDoorRefused(lookAlike);
     }
 
-    /// @notice The broadcast route `DeployVifi` runs: mine against the canonical CREATE2 proxy, then
-    /// deploy through the real proxy on the fork, and land on the mined address.
-    function test_doorDeploysThroughTheCanonicalCreate2Proxy() public {
-        address otherCore = makeAddr("proxyCore");
-        (address mined, uint256 salt) =
-            Deploy.minevpAMMHook(Addresses.CREATE2_PROXY, Addresses.POOL_MANAGER, otherCore, 0);
-        vpAMMHook door = Deploy.getvpAMMHookViaProxy(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
-        assertEq(address(door), mined, "at the mined address");
-        assertEq(door.metaVifi(), otherCore, "admitting the core it was mined for");
+    /// @notice The broadcast route `DeployVifi` runs for the logic: mine against the canonical CREATE2 proxy,
+    /// then deploy through the real proxy on the fork, and land on the mined address.
+    function test_vpammLogicDeploysThroughTheCanonicalCreate2Proxy() public {
+        (address mined, uint256 salt) = Deploy.minevpAMMLogic(Addresses.CREATE2_PROXY, address(metaVifi), 0);
+        vpAMMHook logic = Deploy.vpammLogicViaProxy(address(metaVifi), bytes32(salt));
+        assertEq(address(logic), mined, "at the mined address");
+        assertEq(logic.metaVifi(), address(metaVifi), "admitting the core it was mined for");
     }
 
-    /// @notice The factory refuses a door mined for another core, which would refuse this core's
-    /// genesis depth and every vpAMM swap.
-    function test_factoryRefusesADoorBuiltForAnotherCore() public {
-        address otherCore = makeAddr("otherCore");
-        (address mined, uint256 salt) = Deploy.minevpAMMHook(address(this), Addresses.POOL_MANAGER, otherCore, hookSalt);
-        hookSalt = salt + 1;
-        vpAMMHook foreign = Deploy.getvpAMMHook(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
-        assertEq(address(foreign), mined, "the foreign door deployed at the mined salt");
-        assertEq(foreign.metaVifi(), otherCore, "and admits the other core");
+    function test_initialize_runsOnceOnTheDoorAndNeverOnTheLogic() public {
+        address logic = _vpammBeaconFor(address(metaVifi)).implementation();
 
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Factory__vpAMMHookMetaVifiMismatch.selector, address(foreign), otherCore, address(metaVifi)
-            )
-        );
-        new ViFiFactory(metaVifi, MAX_GAMMA, address(foreign), address(oracleGate));
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        vpammDoor.initialize("");
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        vpAMMHook(logic).initialize("");
+    }
+
+    /// @notice An upgrade of the beacon changes the door's code and keeps its address, its reserves and the price
+    /// it quotes from them, and the pool still swaps.
+    function test_upgrade_keepsTheDoorsReserves() public {
+        HookBeacon beacon = _vpammBeaconFor(address(metaVifi));
+        address next = address(uint160(uint256(keccak256("vpamm v2")) << 14) | Deploy.VPAMM_HOOK_FLAGS);
+        deployCodeTo("test/vpAMMHook.t.sol:vpAMMHookV2", abi.encode(address(metaVifi)), next);
+        PoolId pool = _vpammKey().toId();
+        (uint256 r0, uint256 r1) = vpammDoor.reserves(pool);
+        (uint256 p0, uint256 p1) = vpammDoor.priceReserves(pool);
+        assertGt(r0, 0, "the genesis reserves are in the door");
+
+        beacon.upgradeTo(next);
+
+        assertEq(vpAMMHookV2(address(vpammDoor)).version(), 2, "the door runs the new logic");
+        (uint256 n0, uint256 n1) = vpammDoor.reserves(pool);
+        assertEq(n0, r0, "reserve0 is kept");
+        assertEq(n1, r1, "reserve1 is kept");
+        (n0, n1) = vpammDoor.priceReserves(pool);
+        assertEq(n0, p0, "price reserve0 is kept");
+        assertEq(n1, p1, "price reserve1 is kept");
+        fundUSDC(address(swapper), 1_000e6);
+        assertGt(swapper.expansion(id, 1_000e6, alice), 0, "and the pool swaps");
+        (n0,) = vpammDoor.reserves(pool);
+        assertNotEq(n0, r0, "through the door");
     }
 
     /// @notice `registerCurrency` refuses a vpAMM key that names no hook, or a door other than

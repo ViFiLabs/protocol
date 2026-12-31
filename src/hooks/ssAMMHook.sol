@@ -15,7 +15,10 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {ssAMMHookStorage} from "src/hooks/ssAMMHookStorage.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
+import {IHookLogic} from "src/interfaces/IHookLogic.sol";
+import {LogicId} from "src/utils/LogicId.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {ICircuitBreaker} from "src/interfaces/core/ICircuitBreaker.sol";
 import {IRent} from "src/interfaces/core/IRent.sol";
@@ -43,8 +46,10 @@ uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 /// against them
 /// @dev Serves one pool: the base binds the first key and refuses any other, so each currency has its own
 /// mined hook.
-/// @dev The amplification is a constructor argument, but the decimal scales cannot be: the FT does not
-/// exist yet when the hook is mined. They are read and frozen in _beforeInitialize instead.
+/// @dev This is the logic behind the ssAMM's HookBeacon. Each pool's hook is a proxy of the beacon, whose
+/// upgrades change the code of every one of them at once while each keeps its own state.
+/// @dev The amplification and the commitment lock are set by initialize, but the decimal scales cannot be: the
+/// FT does not exist yet when the hook is mined. They are read and frozen in _beforeInitialize instead.
 /// @dev Guarantor claims are the shares ledger here; there is no LP token.
 /// @dev The reserves are an internal ledger, never the hook's ERC-6909 balance. Claims are transferable,
 /// so pricing off the balance would let a donation move the curve.
@@ -58,7 +63,7 @@ uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 /// liquidity doors are gated by VifiKeeper, the contract users call, so the genesis deposit is not paused.
 /// @dev An exit pays each leg on its own. A leg the token refuses is held as an ERC-6909 claim above the
 /// reserves and recorded for its owner in the escrow ledger, so the other leg is still paid; see IssAMMEscrow.
-contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
+contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, IHookLogic {
     using CurrencySettler for V4Currency;
     using SafeCast for uint256;
 
@@ -82,83 +87,21 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// most this much, and its leg is held for a claim, which forwards all the gas it has.
     uint256 internal constant PAYOUT_ATTEMPT_GAS = 500_000;
 
-    /// @dev The core whose bound factory may initialize this hook's pool. Fixed at deployment, so the mined
-    /// address commits to it.
-    address internal immutable i_metaVifi;
+    /// @dev The core fixes the PoolManager, and the bound factory and upgrader are read from it. BaseHook refuses
+    /// an address that does not encode getHookPermissions, so the logic is mined as each proxy is
+    constructor(address _core)
+        BaseHook(IBindings(_core).poolManager())
+        LogicId(_core, DataTypes.UpgradeKind.ssAMMHook)
+    {}
 
-    /// @notice The pool's amplification, fixed at deployment
-    uint256 public immutable amplification;
-
-    /// @notice How long, in seconds, a Guarantor's shares stay in the pool after they ask to withdraw.
-    /// Fixed at deployment
-    uint256 public immutable commitmentLock;
-
-    /// @dev 10 ** (18 - decimals) for each leg, frozen at initialization. At most 1e18, so both fit one
-    /// slot.
-    uint64 internal wadScale0;
-    uint64 internal wadScale1;
-
-    /// @dev Both legs in token units, never WAD: the FT is 18 dp and the fiat leg may be 6. Packed into
-    /// one slot; a write that would exceed uint128 reverts rather than truncating the ledger.
-    uint128 internal reserve0;
-    uint128 internal reserve1;
-
-    /// @notice Active shares in total, including the locked SSAMM_MINIMUM_LIQUIDITY row; pending shares
-    /// are not counted
-    uint256 public totalShares;
-
-    /// @notice Each account's active shares
-    mapping(address => uint256) public shares;
-
-    /// @notice The core this hook reports rent to and reads the pause from, and the currency whose pool it is.
-    /// Written once by bindCurrency, during createCurrency
-    address public metaVifi;
-    bytes32 public currencyId;
-
-    /// @notice The address that initialized this hook's pool, the only one bindCurrency admits. Written
-    /// once by _beforeInitialize
-    address public initializer;
-
-    /// @notice Each holder's rent debt, and the rent earned but not yet paid, both in WAD dollars, the
-    /// unit of the core's rent accumulator. Converted to USDC once, at payout
-    /// @dev The rent checkpoint runs wherever an active share balance moves: _mint, requestRemoveLiquidity
-    /// and claimBook. Any new path that moves active shares must checkpoint first, or it reprices rent
-    /// already earned.
-    /// @dev Earned rent is moved to pending, not dropped, when the debt re-bases, so a Guarantor who burns
-    /// their whole position through claimBook can still collect it.
-    mapping(address => uint256) public rentDebtOf;
-    mapping(address => uint256) public rentPendingOf;
-
-    /// @notice Shares an owner has asked to withdraw. They are out of totalShares, so they earn no rent,
-    /// but they still own their slice of the reserves until removeLiquidity pays it after unlockAt
-    mapping(address => uint256) public pendingShares;
-
-    /// @notice When an owner's pending shares become withdrawable; a second request restarts it
-    mapping(address => uint256) public unlockAt;
-
-    /// @notice Pending shares in total. Share pricing and payouts divide by totalShares + totalPending,
-    /// since pending shares still own reserves
-    uint256 public totalPending;
-
-    /// @dev Each owner's escrowed legs, in token units, in key order. The pool holds them as ERC-6909 claims
-    /// above the reserves, so no swap, share price or other owner's payout reads them.
-    mapping(address => uint256) internal escrow0Of;
-    mapping(address => uint256) internal escrow1Of;
-
-    /// @dev The escrow ledger's totals per leg. A sweep leaves this much of the pool's claims in place.
-    uint128 internal escrowTotal0;
-    uint128 internal escrowTotal1;
-
-    /// @dev BaseHook first checks that this address encodes getHookPermissions, so ssAMM__ZeroAmplification can
-    /// fire only at a mined address. _commitmentLock is not bounded here; ViFiFactory refuses a lock outside
-    /// SSAMM_MIN_COMMITMENT_LOCK and SSAMM_MAX_COMMITMENT_LOCK at registration.
-    constructor(IPoolManager _poolManager, address _metaVifi, uint256 _a, uint256 _commitmentLock)
-        BaseHook(_poolManager)
-    {
-        if (_a == 0) revert Errors.ssAMM__ZeroAmplification();
-        i_metaVifi = _metaVifi;
-        amplification = _a;
-        commitmentLock = _commitmentLock;
+    /// @inheritdoc IHookLogic
+    /// @dev config is abi.encode(amplification, commitmentLock), the lock in seconds. The factory refuses an
+    /// amplification or a lock outside its bounds when it admits the currency
+    function initialize(bytes calldata config) external initializer {
+        (uint64 a, uint64 lock) = abi.decode(config, (uint64, uint64));
+        if (a == 0) revert Errors.ssAMM__ZeroAmplification();
+        amplification = a;
+        commitmentLock = lock;
     }
 
     /// @dev Admits only the factory bound to the hook's core, read at the call, so a stranger cannot bind
@@ -172,7 +115,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         override
         returns (bytes4)
     {
-        if (sender != IBindings(i_metaVifi).factory()) revert Errors.ssAMM__NotFactory();
+        if (sender != IBindings(i_core).factory()) revert Errors.ssAMM__NotFactory();
         uint256 scale0 = wadScale(key.currency0);
         uint256 scale1 = wadScale(key.currency1);
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
@@ -180,7 +123,6 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         wadScale0 = uint64(scale0);
         // forge-lint: disable-next-line(unsafe-typecast) , same bound as the line above
         wadScale1 = uint64(scale1);
-        initializer = sender;
         return selector;
     }
 
@@ -248,18 +190,13 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         rentDebtOf[to] = Math.mulDiv(shares[to], index, 1e18);
     }
 
-    /// @notice Binds this hook to its core and currency. Called once, by the factory, inside createCurrency
-    /// @dev Only the address that initialized the pool may bind, and only once. The check uses the
-    /// recorded initializer, not metaVifi_, which the caller supplies. There is no re-binding: a re-pointed
-    /// hook could send its rent accounting to a core that knows nothing of its shares. A zero metaVifi_ is
-    /// refused, since the hook would read as unbound and could be bound again
-    /// @param metaVifi_ The MetaVifi this pool's currency lives in
+    /// @notice Binds this hook to its currency. Called once, by the factory, inside createCurrency
+    /// @dev Only the factory bound to the core, and only once. There is no re-binding: a re-pointed hook would
+    /// charge its rent against another currency's accumulator
     /// @param id The currency id, keccak256(bytes(currencyName))
-    function bindCurrency(address metaVifi_, bytes32 id) external {
-        if (metaVifi != address(0)) revert Errors.ssAMM__AlreadyBound();
-        if (msg.sender != initializer) revert Errors.ssAMM__NotInitializer();
-        if (metaVifi_ == address(0)) revert Errors.ssAMM__ZeroMetaVifi();
-        metaVifi = metaVifi_;
+    function bindCurrency(bytes32 id) external {
+        if (msg.sender != IBindings(i_core).factory()) revert Errors.ssAMM__NotFactory();
+        if (currencyId != bytes32(0)) revert Errors.ssAMM__AlreadyBound();
         currencyId = id;
     }
 
@@ -269,7 +206,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @param holder The Guarantor being paid
     /// @return owed The dollars the core owes the holder, USDC 6 dp
     function settleRent(address holder) external returns (uint256 owed) {
-        if (msg.sender != metaVifi) revert Errors.ssAMM__NotMetaVifi();
+        _onlyMetaVifi();
 
         uint256 index = _rentIndex();
         uint256 owedWad = rentPendingOf[holder] + _earnedSince(holder, index);
@@ -284,13 +221,13 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @notice Returns the rent holder could claim now, USDC 6 dp; zero before the hook is bound, and zero for
     /// address(0), whose locked shares never earn
     function claimableRent(address holder) external view returns (uint256) {
-        if (metaVifi == address(0) || holder == address(0)) return 0;
+        if (currencyId == bytes32(0) || holder == address(0)) return 0;
         return (rentPendingOf[holder] + _earnedSince(holder, _rentIndex())) / USDC_TO_WAD;
     }
 
     /// @dev The core's rent accumulator for this currency.
     function _rentIndex() internal view returns (uint256) {
-        return IRent(metaVifi).rentIndex(currencyId);
+        return IRent(i_core).rentIndex(currencyId);
     }
 
     /// @dev What holder's current shares have earned at index since their debt was last re-based. Clamped
@@ -303,24 +240,25 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
 
     /// @dev Run just before a balance moves: banks what the old balance earned as pending, so the move
     /// cannot reprice it. Returns the index so the caller re-bases the debt with the same one. Needs no
-    /// bound check: every caller is core only, and an unbound hook's core is zero.
+    /// bound check: every caller is behind _onlyMetaVifi.
     function _checkpointRent(address holder) internal returns (uint256 index) {
         index = _rentIndex();
         uint256 earned = _earnedSince(holder, index);
         if (earned != 0) rentPendingOf[holder] += earned;
     }
 
-    /// @dev The gate on every liquidity function. The core admits these only from its bound VifiKeeper,
-    /// which names its own caller as the owner, except at genesis, where it names the Issuer.
+    /// @dev The gate on every liquidity function and on the rent payout. The core admits these only from its
+    /// bound VifiKeeper, which names its own caller as the owner, except at genesis, where it names the Issuer.
+    /// An unbound hook refuses every caller, the core included.
     function _onlyMetaVifi() internal view {
-        if (msg.sender != metaVifi) revert Errors.ssAMM__NotMetaVifi();
+        if (msg.sender != i_core || currencyId == bytes32(0)) revert Errors.ssAMM__NotMetaVifi();
     }
 
     /// @dev Refuses a swap while the protocol or this pool's currency is paused, the protocol first, as the core
     /// does. Exclusive at the deadline: the pause deadline is the first live second. Two view calls to the core,
     /// which writes nothing and calls nothing back.
     function _whenNotPaused() internal view {
-        ICircuitBreaker breaker = ICircuitBreaker(metaVifi);
+        ICircuitBreaker breaker = ICircuitBreaker(i_core);
         uint256 until = breaker.pausedUntil();
         if (block.timestamp < until) revert Errors.ssAMM__ProtocolPaused(until);
         bytes32 id = currencyId;
@@ -468,7 +406,7 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
     /// @dev Keeper only, which names its own caller as owner. The ledger clears before the transfers and takes
     /// back only the legs the token refused.
     function claimEscrow(address owner) external returns (uint256 amount0, uint256 amount1) {
-        if (msg.sender != IBindings(metaVifi).keeper()) revert Errors.ssAMM__NotKeeper();
+        if (msg.sender != IBindings(i_core).keeper()) revert Errors.ssAMM__NotKeeper();
         uint256 held0 = escrow0Of[owner];
         uint256 held1 = escrow1Of[owner];
         if (held0 == 0 && held1 == 0) revert Errors.ssAMM__NothingEscrowed();
@@ -694,11 +632,11 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         // forge-lint: disable-next-line(unsafe-typecast) , rOut - amountOut is at most rOut, itself a uint128
         uint128 newOut = uint128(rOut - amountOut);
         (reserve0, reserve1) = zeroForOne ? (newIn, newOut) : (newOut, newIn);
-        // The core's theta solves D on the stored reserves in key order first, so a swap whose stored state that
-        // solve cannot settle reverts here.
+        // invariantD solves D on the stored reserves in key order first, so a swap whose stored state that solve
+        // cannot settle reverts here.
         ssAMMMath.d(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
         // The core's theta reads this pool's invariant, so the core re-measures it after every swap.
-        IThetaSync(metaVifi).syncTheta(currencyId);
+        IThetaSync(i_core).syncTheta(currencyId);
 
         return params.amountSpecified < 0 ? amountOut : amountIn;
     }
@@ -798,6 +736,11 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
         return roundUp ? Math.ceilDiv(amountWad, scale) : amountWad / scale;
     }
 
+    /// @notice Returns the core this hook reports rent to and reads the pause from, fixed in the logic
+    function metaVifi() external view returns (address) {
+        return i_core;
+    }
+
     /// @notice Returns both reserves in token units, in the key's currency order
     function reserves() external view returns (uint256 r0, uint256 r1) {
         return (reserve0, reserve1);
@@ -826,9 +769,17 @@ contract ssAMMHook is BaseCustomCurve, IssAMMEscrow {
 
     /// @notice Returns the decimal scales both legs were frozen at, in the key's currency order; zero
     /// until the pool is initialized
-    /// @dev The factory reads these to size the genesis seed, and the core to measure theta, so both use
-    /// the pool's own frozen factor rather than a live decimals() read
+    /// @dev The factory reads these to size the genesis seed, so it uses the pool's own frozen factor rather
+    /// than a live decimals() read
     function wadScales() external view returns (uint256 scale0, uint256 scale1) {
         return (wadScale0, wadScale1);
+    }
+
+    /// @notice Returns the pool's invariant D over both reserves scaled to WAD, at the pool's amplification
+    /// @dev The core's theta read. Never reverts. D is solved in key order, then in reverse order, and a pool
+    /// that settles neither way reads the sum of its reserves. The invariant never exceeds that sum, so that
+    /// fallback cannot read low, and a dust pool's sum is dust. An empty or one-sided pool reads zero
+    function invariantD() external view returns (uint256) {
+        return ssAMMMath.readD(_toWad(true, reserve0), _toWad(false, reserve1), amplification);
     }
 }

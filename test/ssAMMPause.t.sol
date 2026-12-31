@@ -655,15 +655,15 @@ contract ssAMMPauseTest is ForkFixture {
         );
     }
 
-    /// @dev Thins the book to `thetaWad` by mocking the hook's reserve read, so the core measures a breach.
+    /// @dev Thins the book to `thetaWad` by mocking the hook's invariant read, so the core measures a breach.
     function _thinTheBook(bytes32 id, uint256 thetaWad) internal {
         ssAMMHook hook = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
-        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 depth = hook.invariantD();
         uint256 standing = meta.theta(id);
         vm.mockCall(
             address(hook),
-            abi.encodeWithSelector(ssAMMHook.reserves.selector),
-            abi.encode(Math.mulDiv(r0, thetaWad, standing), Math.mulDiv(r1, thetaWad, standing))
+            abi.encodeWithSelector(ssAMMHook.invariantD.selector),
+            abi.encode(Math.mulDiv(depth, thetaWad, standing))
         );
     }
 }

@@ -5265,24 +5265,23 @@ contract TerminationTest is ForkFixture {
         );
     }
 
-    /// @dev Thins the G-book to a chosen theta, by mocking the hook's own reserve read -- the shape
+    /// @dev Thins the G-book to a chosen theta, by mocking the hook's own invariant read -- the shape
     /// `_repriceVenue` already uses for the venue's valuation, and for the same reason: the door
     /// under test turns on a NUMBER, and driving that number through a swap would make these tests
     /// about the ssAMM's price impact instead.
-    /// @dev IT SCALES THE EXISTING LEGS RATHER THAN NAMING AN AMOUNT, because the pool's invariant is
-    /// linear in a pro-rata scaling of both legs: the multiplier is the ratio of the theta wanted to the
-    /// theta standing, so the fixture never has to know which leg is which or what the token's decimals
-    /// are. The genesis invariant is stored, not recomputed from the mocked reserves, so this is the venue
+    /// @dev IT SCALES THE STANDING INVARIANT RATHER THAN NAMING AN AMOUNT: the multiplier is the ratio of the
+    /// theta wanted to the theta standing, so the fixture never has to know the genesis invariant or the token's
+    /// decimals. The genesis invariant is stored, not recomputed from the mocked read, so this is the venue
     /// whose Guarantor book has drained away under it.
     function _thinTheBook(bytes32 id, uint256 thetaWad) internal {
         ssAMMHook hook = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
-        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 depth = hook.invariantD();
         uint256 standing = meta.theta(id);
 
         vm.mockCall(
             address(hook),
-            abi.encodeWithSelector(ssAMMHook.reserves.selector),
-            abi.encode(Math.mulDiv(r0, thetaWad, standing), Math.mulDiv(r1, thetaWad, standing))
+            abi.encodeWithSelector(ssAMMHook.invariantD.selector),
+            abi.encode(Math.mulDiv(depth, thetaWad, standing))
         );
     }
 

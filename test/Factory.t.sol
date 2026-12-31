@@ -16,6 +16,10 @@ import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
+import {IHookBeacon} from "src/interfaces/IHookBeacon.sol";
+import {IHookLogic} from "src/interfaces/IHookLogic.sol";
 import {Token24} from "./ssAMMHook.t.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
@@ -162,6 +166,15 @@ contract FactoryTest is ForkFixture {
     uint256 internal constant SSAMM_A_MAX = 999_999;
     uint256 internal constant SSAMM_A_CEILING = 1_000_000;
 
+    // The three refusals a hook beacon and a hook behind it add, as bytes rather than the symbols.
+    bytes4 internal constant HOOK_NOT_PROXY = bytes4(keccak256("Factory__HookNotProxy(address)"));
+    bytes4 internal constant BEACON_METAVIFI_MISMATCH =
+        bytes4(keccak256("Factory__BeaconMetaVifiMismatch(address,address,address)"));
+    bytes4 internal constant HOOK_PERMISSIONS_MISMATCH =
+        bytes4(keccak256("Factory__HookPermissionsMismatch(address,uint160,uint160)"));
+    bytes4 internal constant BEACON_KIND_MISMATCH =
+        bytes4(keccak256("Factory__BeaconKindMismatch(address,uint8,uint8)"));
+
     // Factory__AmplificationMismatch(uint256 signed, uint256 hook), as bytes rather than the symbol.
     bytes4 internal constant AMPLIFICATION_MISMATCH =
         bytes4(keccak256("Factory__AmplificationMismatch(uint256,uint256)"));
@@ -248,8 +261,133 @@ contract FactoryTest is ForkFixture {
 
     function test_constructor_refusesAGateWithoutCode() public {
         address codelessGate = makeAddr("codeless gate");
+        address beacon = factory.ssammBeacon();
+        address varqs = factory.varqBeacon();
+        address vpamms = address(_vpammBeaconFor(address(meta)));
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
-        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), codelessGate);
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), codelessGate, beacon, varqs, vpamms);
+    }
+
+    /// @dev A beacon built for another core would deploy hooks that answer to that core.
+    function test_constructor_refusesAnssammBeaconOfAnotherCore() public {
+        address stub = address(_rentStub());
+        address foreign = address(_ssammBeaconFor(stub));
+        address gate = factory.oracleGate();
+        address varqs = factory.varqBeacon();
+
+        address vpamms = address(_vpammBeaconFor(address(meta)));
+        vm.expectRevert(abi.encodeWithSelector(BEACON_METAVIFI_MISMATCH, foreign, stub, address(meta)));
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, foreign, varqs, vpamms);
+    }
+
+    /// @dev The flags tell one kind of hook from another: a beacon of this core and of the ssAMM's kind whose
+    /// hooks would carry other permission bits is refused.
+    function test_constructor_refusesAnssammBeaconWithOtherFlags() public {
+        uint160 other = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG);
+        address logic = address(uint160(uint256(keccak256("flags logic")) << 14) | other);
+        deployCodeTo(
+            "test/utils/BeaconHookMocks.sol:MockHookLogic", abi.encode(meta, DataTypes.UpgradeKind.ssAMMHook), logic
+        );
+        HookBeacon beacon = new HookBeacon(address(meta), DataTypes.UpgradeKind.ssAMMHook, other, logic);
+        address gate = factory.oracleGate();
+        address varqs = factory.varqBeacon();
+
+        address vpamms = address(_vpammBeaconFor(address(meta)));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_PERMISSIONS_MISMATCH, logic, other, _ssammHookFlags()));
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, address(beacon), varqs, vpamms);
+    }
+
+    /// @dev A beacon of this core whose hooks would carry the ssAMM's bits, but hold another kind's logic.
+    function test_constructor_refusesAnssammBeaconOfAnotherKind() public {
+        uint160 flags = _ssammHookFlags();
+        address logic = address(uint160(uint256(keccak256("kind logic")) << 14) | flags);
+        deployCodeTo(
+            "test/utils/BeaconHookMocks.sol:MockSsammFlagsLogic",
+            abi.encode(meta, DataTypes.UpgradeKind.VARQHook),
+            logic
+        );
+        HookBeacon beacon = new HookBeacon(address(meta), DataTypes.UpgradeKind.VARQHook, flags, logic);
+        address gate = factory.oracleGate();
+        address varqs = factory.varqBeacon();
+
+        address vpamms = address(_vpammBeaconFor(address(meta)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                BEACON_KIND_MISMATCH, address(beacon), DataTypes.UpgradeKind.VARQHook, DataTypes.UpgradeKind.ssAMMHook
+            )
+        );
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, address(beacon), varqs, vpamms);
+    }
+
+    /// @dev The same three checks stand in front of the VARQ beacon.
+    function test_constructor_refusesAVARQBeaconOfAnotherCore() public {
+        address stub = address(_rentStub());
+        address logic = address(uint160(uint256(keccak256("foreign varq logic")) << 14) | Deploy.VARQ_HOOK_FLAGS);
+        deployCodeTo(
+            "test/utils/BeaconHookMocks.sol:MockVarqFlagsLogic", abi.encode(stub, DataTypes.UpgradeKind.VARQHook), logic
+        );
+        address foreign = address(Deploy.varqHookBeacon(stub, logic));
+        address gate = factory.oracleGate();
+        address ssamms = factory.ssammBeacon();
+
+        address vpamms = address(_vpammBeaconFor(address(meta)));
+        vm.expectRevert(abi.encodeWithSelector(BEACON_METAVIFI_MISMATCH, foreign, stub, address(meta)));
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, foreign, vpamms);
+    }
+
+    function test_constructor_refusesTheSsammBeaconAsTheVARQBeacon() public {
+        address gate = factory.oracleGate();
+        address ssamms = factory.ssammBeacon();
+
+        address vpamms = address(_vpammBeaconFor(address(meta)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                BEACON_KIND_MISMATCH, ssamms, DataTypes.UpgradeKind.ssAMMHook, DataTypes.UpgradeKind.VARQHook
+            )
+        );
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, ssamms, vpamms);
+    }
+
+    function test_constructor_refusesAVARQBeaconWithOtherFlags() public {
+        uint160 other = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG);
+        address logic = address(uint160(uint256(keccak256("varq flags logic")) << 14) | other);
+        deployCodeTo(
+            "test/utils/BeaconHookMocks.sol:MockHookLogic", abi.encode(meta, DataTypes.UpgradeKind.VARQHook), logic
+        );
+        HookBeacon beacon = new HookBeacon(address(meta), DataTypes.UpgradeKind.VARQHook, other, logic);
+        address gate = factory.oracleGate();
+        address ssamms = factory.ssammBeacon();
+
+        address vpamms = address(_vpammBeaconFor(address(meta)));
+        vm.expectRevert(abi.encodeWithSelector(HOOK_PERMISSIONS_MISMATCH, logic, other, Deploy.VARQ_HOOK_FLAGS));
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, address(beacon), vpamms);
+    }
+
+    /// @dev The same checks stand in front of the vpAMM beacon.
+    function test_constructor_refusesAvpAMMBeaconOfAnotherCore() public {
+        address stub = address(_rentStub());
+        address logic = address(uint160(uint256(keccak256("foreign vpamm logic")) << 14) | Deploy.VPAMM_HOOK_FLAGS);
+        deployCodeTo("src/hooks/vpAMMHook.sol:vpAMMHook", abi.encode(stub), logic);
+        address foreign = address(Deploy.vpammHookBeacon(stub, logic));
+        address gate = factory.oracleGate();
+        address ssamms = factory.ssammBeacon();
+        address varqs = factory.varqBeacon();
+
+        vm.expectRevert(abi.encodeWithSelector(BEACON_METAVIFI_MISMATCH, foreign, stub, address(meta)));
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs, foreign);
+    }
+
+    function test_constructor_refusesTheVARQBeaconAsTheVpammBeacon() public {
+        address gate = factory.oracleGate();
+        address ssamms = factory.ssammBeacon();
+        address varqs = factory.varqBeacon();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                BEACON_KIND_MISMATCH, varqs, DataTypes.UpgradeKind.VARQHook, DataTypes.UpgradeKind.vpAMMHook
+            )
+        );
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs, varqs);
     }
 
     function test_createCurrency_requiresAFreshAdmissionOnTheGate() public {
@@ -350,7 +488,7 @@ contract FactoryTest is ForkFixture {
 
     /// @dev The A^ss the FACTORY is handed and the A^ss the hook was MINED at are separate
     /// arguments here, and the refusal tests need them to differ: `_deployHookFor(0)` cannot
-    /// mine at all -- `ssAMMHook`'s own constructor refuses a zero amplification -- so a test
+    /// deploy at all -- `ssAMMHook`'s own initialize refuses a zero amplification -- so a test
     /// of the factory's range check has to hand a valid hook and an invalid parameter.
     function _createWithA(string memory currencyName, uint256 a, ssAMMHook h) internal returns (bytes32) {
         return _admit(
@@ -718,7 +856,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _hookOf(id);
         (uint256 r0, uint256 r1) = h.reserves();
         assertGt(r0 * r1, 0, "opened seeded, both legs: createCurrency funds it (D116)");
-        assertEq(h.amplification(), SSAMM_A, "A^ss is this hook's own immutable");
+        assertEq(h.amplification(), SSAMM_A, "A^ss is this hook's own value");
         assertEq(
             PoolId.unwrap(PoolIdLibrary.toId(h.poolKey())),
             PoolId.unwrap(_ssammId(c)),
@@ -882,12 +1020,12 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev The Issuer signs `ssammA` and the factory range-checks it, but the curve runs on the
-    /// hook's own immutable. A hook built at any other value is refused, whether or not that value
+    /// hook's own amplification. A hook built at any other value is refused, whether or not that value
     /// is in the factory's range, and the error names both. The selector is restated as bytes so the
     /// test pins the error's signature rather than the symbol the fix declares.
     function test_createCurrency_refusesAHookWhoseAmplificationDiffersFromTheSignedOne() public {
         uint256[9] memory hookAs =
-            [uint256(1), 7, SSAMM_A - 1, SSAMM_A + 1, SSAMM_A_MAX, SSAMM_A_CEILING, 5_000_000, 1e30, type(uint256).max];
+            [uint256(1), 7, SSAMM_A - 1, SSAMM_A + 1, SSAMM_A_MAX, SSAMM_A_CEILING, 5_000_000, 1e18, type(uint64).max];
         for (uint256 i = 0; i < hookAs.length; i++) {
             ssAMMHook h = _deployHookFor(hookAs[i]);
             _gateFor("MIS");
@@ -896,7 +1034,7 @@ contract FactoryTest is ForkFixture {
         }
     }
 
-    /// @dev Any in-range signed value against any other hook value, over the whole word. Each run mines a
+    /// @dev Any in-range signed value against any other value a hook can hold, over the whole uint64. Each run mines a
     /// hook and drives a fork admission, about 0.45 s; 24 runs took 10.8 s, so the profile counts (1,000 to
     /// 25,000) are capped.
     /// forge-config: default.fuzz.runs = 24
@@ -904,8 +1042,8 @@ contract FactoryTest is ForkFixture {
     /// forge-config: ci.fuzz.runs = 24
     function test_fuzz_createCurrency_refusesAnyMismatchedAmplification(uint256 signed, uint256 hookA) public {
         signed = bound(signed, SSAMM_A_MIN, SSAMM_A_MAX);
-        hookA = bound(hookA, 1, type(uint256).max);
-        // signed is at most SSAMM_A_MAX, so the step cannot overflow
+        hookA = bound(hookA, 1, type(uint64).max);
+        // signed is at most SSAMM_A_MAX, so the step stays inside uint64
         if (hookA == signed) hookA = signed + 1;
         ssAMMHook h = _deployHookFor(hookA);
         _gateFor("MIS");
@@ -996,59 +1134,53 @@ contract FactoryTest is ForkFixture {
         );
     }
 
-    /// @dev The check that replaces the trust the factory-wide immutable used to carry, and
-    /// the reason taking the hook from the caller is safe. A v4 hook declares
-    /// nothing: its permissions ARE the bottom 14 bits of its address, so the factory reads
-    /// the address exactly as v4 will and refuses anything but `BaseCustomCurve`'s five bits.
-    /// @dev Both wrong addresses are a REAL mined hook with ONE bit moved, not random ones.
-    /// Cleared, `beforeSwapReturnDelta` is the bit that makes v4 take the curve's answer
-    /// instead of its own; without it the pool initializes, accepts a genesis seed, and then
-    /// prices every swap on empty v4 liquidity. Added, `afterSwap` is a callback `BaseHook`
-    /// answers with `HookNotImplemented`, so v4 would initialize the pool and then revert on
-    /// every swap through it. The two together are why the check is EXACT equality and not a
-    /// subset test, and the flips prove it reads the ADDRESS rather than the contract --
-    /// nothing is deployed at either.
-    function test_createCurrency_refusesAHookWithoutTheRequiredPermissionBits() public {
+    /// @dev The ssAMM leg takes a hook only from the beacon's own list, which says the address runs the
+    /// beacon's logic and carries its permission bits. Both wrong addresses are a real proxy with ONE bit moved.
+    function test_createCurrency_refusesAHookTheBeaconDidNotDeploy() public {
         address mined = address(_deployHookFor(SSAMM_A));
         _gateFor("BIT");
         _gateFor("BI2");
 
         address cleared = address(uint160(mined) & ~uint160(Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG));
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Factory__HookPermissionsMismatch.selector,
-                cleared,
-                uint160(cleared) & Hooks.ALL_HOOK_MASK,
-                _ssammHookFlags()
-            )
-        );
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_PROXY, cleared));
         _createOnHook("BIT", cleared);
 
         address added = address(uint160(mined) | uint160(Hooks.AFTER_SWAP_FLAG));
         _stashVARQHook();
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Factory__HookPermissionsMismatch.selector,
-                added,
-                uint160(added) & Hooks.ALL_HOOK_MASK,
-                _ssammHookFlags()
-            )
-        );
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_PROXY, added));
         _createOnHook("BI2", added);
+    }
+
+    /// @dev A proxy of the beacon that someone else built looks exactly like one of its own: the same code, the
+    /// same logic, initialized with the same parameters, at an address with the right bits. Only the list tells
+    /// them apart, and its creator could have seeded its storage with anything.
+    function test_createCurrency_refusesALookAlikeProxyOfTheBeacon() public {
+        address beacon = factory.ssammBeacon();
+        address lookAlike = address(uint160(uint256(keccak256("look-alike proxy")) << 14) | _ssammHookFlags());
+        bytes memory initialization = abi.encodeCall(IHookLogic.initialize, (abi.encode(SSAMM_A, uint256(SSAMM_TAU))));
+        deployCodeTo(
+            "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol:BeaconProxy",
+            abi.encode(beacon, initialization),
+            lookAlike
+        );
+        assertEq(ssAMMHook(lookAlike).amplification(), SSAMM_A, "it reports the signed value");
+        assertEq(ssAMMHook(lookAlike).commitmentLock(), SSAMM_TAU, "and an honest lock");
+        assertFalse(IHookBeacon(beacon).isProxy(lookAlike), "but the beacon did not deploy it");
+
+        _gateFor("ALK");
+        _stashVARQHook();
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_PROXY, lookAlike));
+        _createOnHook("ALK", lookAlike);
     }
 
     /// @dev Zero is the same refusal and the one that most needs naming: `address(0)` in a
     /// `PoolKey` is not an error to v4 but a valid, hookless VANILLA pool, so without this the
     /// factory would open, price and register an ssAMM with no curve behind it and no `shares`
-    /// row to hold `S_G`. It masks to no flags at all, so the permission check answers it.
+    /// row to hold `S_G`.
     function test_createCurrency_refusesAZeroHook() public {
         _gateFor("NIL");
         _stashVARQHook();
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Factory__HookPermissionsMismatch.selector, address(0), uint160(0), _ssammHookFlags()
-            )
-        );
+        vm.expectRevert(abi.encodeWithSelector(HOOK_NOT_PROXY, address(0)));
         _createOnHook("NIL", address(0));
     }
 

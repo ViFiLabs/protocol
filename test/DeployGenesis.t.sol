@@ -100,6 +100,7 @@ contract DeployGenesisTest is Test {
         // `CurrencyAdmission.t.sol`, which reaches `putFloat` only through the bound vault.
         // No AYC venue is listed here: listing moved out of genesis.
         assertEq(g.factory.vpammHook(), g.door, "door handed to the factory");
+        assertTrue(g.vpammBeacon.isProxy(g.door), "the door is a proxy of the vpAMM beacon");
     }
 
     /// @dev The pending-loss window the deployed core runs is the one `config.toml` sets, seven days, and the

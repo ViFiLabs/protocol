@@ -14,6 +14,7 @@ import {VpammReads} from "test/utils/VpammReads.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -559,17 +560,12 @@ abstract contract ForkFixture is Test {
         return Math.mulDiv(metaVifi.currency(id).sU, 1e18, sR);
     }
 
-    /// @dev One mined hook for one pool, through the same `Deploy` library
-    /// `script/propose/ProposeCurrencyAdmission.s.sol` mines with — a v4 hook's permissions ARE the bottom
-    /// 14 bits of its address, and the constructor arguments handed to the miner must
+    /// @dev One mined hook for one pool, a proxy of the core's beacon, through the same `Deploy` library
+    /// `script/deploy/DeployCurrencyHooks.s.sol` mines with — a v4 hook's permissions ARE the bottom
+    /// 14 bits of its address, and the parameters handed to the miner must
     /// be the ones deployed with or the mined address does not match. Sharing that line with
     /// the deploy script is the point: a fixture with its own copy of the mine proves the
     /// suite's hooks are valid and says nothing about the ones a deployment produces.
-    /// @dev THE DEPLOYER ARGUMENT IS `address(this)` HERE AND THE CREATE2 PROXY IN A SCRIPT.
-    /// CREATE2 hashes the deployer, and under `forge test` the create really is sent by this
-    /// contract; inside a broadcast forge routes it through
-    /// `Addresses.CREATE2_PROXY`. `Deploy.minessAMMHook` takes it as an argument rather than
-    /// guessing, and `test/ssAMMHook.t.sol` drives the proxy path against the real proxy.
     /// @dev `hookSalt` IS A RESUME CURSOR AND IS DELIBERATELY NOT RESET. `HookMiner.find`
     /// restarts at zero on every call and skips matches that already carry code, so mining
     /// the k-th hook of the same `A` rescans the k-1 salts it already used — quadratic, with
@@ -642,14 +638,62 @@ abstract contract ForkFixture is Test {
 
     /// @dev `_deployHookFor` for a core the test names, for a suite that builds a second core.
     function _deployHookFor(address metaVifi, uint256 a, uint256 tau) internal returns (ssAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), metaVifi, a, tau, hookSalt);
+        HookBeacon beacon = _ssammBeaconFor(metaVifi);
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(beacon, a, tau, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.ssammHook(metaVifi, a, tau, bytes32(salt));
+        fresh = Deploy.ssammHook(beacon, a, tau, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
         // Every currency needs both hooks, so the VARQ hook for the same currency is deployed now
         // and handed out by `_deployVARQHookFor()` without a call. See that function.
         if (address(keeper) != address(0)) _stashVARQHook();
     }
+
+    /// @dev The ssAMM logic and its beacon for `core`, deployed once, at addresses the core fixes. A create from
+    /// the test would move its nonce, so every address it creates afterwards, the FT's among them, and with it
+    /// the pool's token order; the deploys are sent as another account for the same reason.
+    function _ssammBeaconFor(address core) internal returns (HookBeacon beacon) {
+        beacon = ssammBeacons[core];
+        if (address(beacon) != address(0)) return beacon;
+        address logic = address(
+            (uint160(uint256(keccak256(abi.encode("ssamm logic", core)))) & ~uint160(Hooks.ALL_HOOK_MASK))
+                | _ssammHookFlags()
+        );
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo("src/hooks/ssAMMHook.sol:ssAMMHook", abi.encode(core), logic);
+        beacon = HookBeacon(address(uint160(uint256(keccak256(abi.encode("ssamm beacon", core))))));
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo(
+            "src/hooks/HookBeacon.sol:HookBeacon",
+            abi.encode(core, DataTypes.UpgradeKind.ssAMMHook, _ssammHookFlags(), logic),
+            address(beacon)
+        );
+        ssammBeacons[core] = beacon;
+    }
+
+    mapping(address core => HookBeacon) internal ssammBeacons;
+    address private constant BEACON_DEPLOYER = address(uint160(uint256(keccak256("hook beacon deployer"))));
+
+    /// @dev `_ssammBeaconFor` for the VARQ logic and its beacon.
+    function _varqBeaconFor(address core) internal returns (HookBeacon beacon) {
+        beacon = varqBeacons[core];
+        if (address(beacon) != address(0)) return beacon;
+        address logic = address(
+            (uint160(uint256(keccak256(abi.encode("varq logic", core)))) & ~uint160(Hooks.ALL_HOOK_MASK))
+                | Deploy.VARQ_HOOK_FLAGS
+        );
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo("src/hooks/VARQHook.sol:VARQHook", abi.encode(core), logic);
+        beacon = HookBeacon(address(uint160(uint256(keccak256(abi.encode("varq beacon", core))))));
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo(
+            "src/hooks/HookBeacon.sol:HookBeacon",
+            abi.encode(core, DataTypes.UpgradeKind.VARQHook, Deploy.VARQ_HOOK_FLAGS, logic),
+            address(beacon)
+        );
+        varqBeacons[core] = beacon;
+    }
+
+    mapping(address core => HookBeacon) internal varqBeacons;
 
     /// @dev Deploys the next VARQ hook for the current keeper's core ahead of time, so the
     /// builder that names `_deployVARQHookFor()` after `vm.expectRevert` makes no call.
@@ -658,9 +702,9 @@ abstract contract ForkFixture is Test {
         stashedFor = keeper;
     }
 
-    /// @dev One mined `VARQHook` for one currency of `metaVifi` (D107), through `Deploy.mineVARQHook`
+    /// @dev One mined VARQ proxy for one currency of `metaVifi` (D107), through `Deploy.mineVARQHook`
     /// for `_deployHookFor`'s reason. It resumes from `hookSalt` too: the two hooks search
-    /// different initcode, so sharing the cursor only skips salts, never repeats a match.
+    /// different beacons, so sharing the cursor only skips salts, never repeats a match.
     /// @dev IT LEAVES THE HOOK UNBOUND: the factory initializes its pool and binds the id. The
     /// no-argument form mines for the core of the most recent `keeper`, which is the one whose
     /// `createCurrency` the hook is about to be handed to.
@@ -682,37 +726,65 @@ abstract contract ForkFixture is Test {
     VifiKeeper internal stashedFor;
 
     function _deployVARQHookFor(MetaVifi metaVifi) internal returns (VARQHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineVARQHook(
-            address(this), address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), hookSalt
-        );
+        HookBeacon beacon = _varqBeaconFor(address(metaVifi));
+        (address candidate, uint256 salt) = Deploy.mineVARQHook(beacon, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.varqHook(
-            address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), bytes32(salt)
-        );
+        fresh = Deploy.varqHook(beacon, bytes32(salt));
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
     }
 
     /// @notice The vpAMM door of the most recent factory `_deployFactory` built.
     vpAMMHook internal vpammDoor;
 
-    /// @dev The production deploy order (D108): the core exists, the door is mined with its
-    /// address, and the factory takes the door. Every suite builds its factory here.
+    /// @dev `_ssammBeaconFor` for the vpAMM logic and its beacon.
+    function _vpammBeaconFor(address core) internal returns (HookBeacon beacon) {
+        beacon = vpammBeacons[core];
+        if (address(beacon) != address(0)) return beacon;
+        address logic = address(
+            (uint160(uint256(keccak256(abi.encode("vpamm logic", core)))) & ~uint160(Hooks.ALL_HOOK_MASK))
+                | Deploy.VPAMM_HOOK_FLAGS
+        );
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo("src/hooks/vpAMMHook.sol:vpAMMHook", abi.encode(core), logic);
+        beacon = HookBeacon(address(uint160(uint256(keccak256(abi.encode("vpamm beacon", core))))));
+        vm.prank(BEACON_DEPLOYER);
+        deployCodeTo(
+            "src/hooks/HookBeacon.sol:HookBeacon",
+            abi.encode(core, DataTypes.UpgradeKind.vpAMMHook, Deploy.VPAMM_HOOK_FLAGS, logic),
+            address(beacon)
+        );
+        vpammBeacons[core] = beacon;
+    }
+
+    mapping(address core => HookBeacon) internal vpammBeacons;
+
+    /// @dev The production deploy order (D108): the core exists, the door is a proxy of its
+    /// vpAMM beacon, and the factory takes the door. Every suite builds its factory here.
     function _deployFactory(MetaVifi metaVifi) internal returns (ViFiFactory) {
         return _deployFactory(metaVifi, address(_fixtureGate()));
     }
 
     function _deployFactory(MetaVifi metaVifi, address gate) internal returns (ViFiFactory) {
         vpammDoor = _deployvpAMMHookFor(metaVifi);
-        return new ViFiFactory(metaVifi, MAX_GAMMA, address(vpammDoor), gate);
+        return _newFactory(metaVifi, gate);
     }
 
-    /// @dev One mined `vpAMMHook` for `metaVifi`, through `Deploy.minevpAMMHook`, resuming from
+    /// @dev Kept out of line so each caller stays inside the compiler's stack limit.
+    function _newFactory(MetaVifi metaVifi, address gate) private returns (ViFiFactory) {
+        address ssamms = address(_ssammBeaconFor(address(metaVifi)));
+        address varqs = address(_varqBeaconFor(address(metaVifi)));
+        // Creating the door created its beacon.
+        address vpamms = address(vpammBeacons[address(metaVifi)]);
+        return new ViFiFactory(metaVifi, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs, vpamms);
+    }
+
+    /// @dev One new vpAMM proxy of `metaVifi`'s beacon, through `Deploy.minevpAMMHook`, resuming from
     /// `hookSalt` for `_deployHookFor`'s reason.
     function _deployvpAMMHookFor(MetaVifi metaVifi) internal returns (vpAMMHook fresh) {
-        address pm = address(metaVifi.poolManager());
-        (address candidate, uint256 salt) = Deploy.minevpAMMHook(address(this), pm, address(metaVifi), hookSalt);
+        HookBeacon beacon = _vpammBeaconFor(address(metaVifi));
+        (address candidate, uint256 salt) = Deploy.minevpAMMHook(beacon, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.getvpAMMHook(pm, address(metaVifi), bytes32(salt));
+        fresh = Deploy.vpammHook(beacon, bytes32(salt));
         assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
     }
 
@@ -739,14 +811,15 @@ abstract contract ForkFixture is Test {
         (,, inner,) = abi.decode(args, (address, bytes4, bytes, bytes));
     }
 
-    /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, once its pool is open (the
-    /// hook admits a binding only from the address that initialized its pool, here the test), because the hook admits
-    /// its liquidity doors from its core alone (D115) and checkpoints canon's per-holder rent debt
-    /// against the core's accumulator on every share change. Production binds inside
-    /// `createCurrency`; a fixture with no core has to say who the core is.
+    /// @dev Binds a hook the test drives in ISOLATION, built for the stand-in core, to a stand-in currency.
+    /// The stand-in names the test as its factory, the one address the hook admits a binding from. The hook
+    /// admits its liquidity doors from its core alone (D115) and checkpoints canon's per-holder rent debt
+    /// against the core's accumulator on every share change. Production binds inside `createCurrency`.
     function _bindToRentStub(ssAMMHook fresh) internal {
-        fresh.bindCurrency(address(_rentStub()), bytes32(0));
+        fresh.bindCurrency(STUB_CURRENCY_ID);
     }
+
+    bytes32 internal constant STUB_CURRENCY_ID = keccak256("stub currency");
 
     /// @dev The stand-in, placed on first use. It names the test as its factory, so the test is the
     /// one address that can open the pool of a hook built for it.
@@ -798,6 +871,16 @@ contract HookCoreStub is IUnlockCallback {
     /// @dev The address the hook admits as the initializer of its pool. Storage, not an immutable,
     /// and the first slot: the fixture places this contract's runtime code and writes the slot.
     address public factory;
+
+    /// @dev The hook's logic and beacon read these where they are built. The stand-in's factory, the test,
+    /// is also its upgrader.
+    function upgrader() external view returns (address) {
+        return factory;
+    }
+
+    function poolManager() external pure returns (IPoolManager) {
+        return POOL_MANAGER;
+    }
 
     function rentIndex(bytes32) external pure returns (uint256) {
         return 0;

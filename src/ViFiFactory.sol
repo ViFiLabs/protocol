@@ -15,8 +15,9 @@ import {MAX_ALPHA_BPS} from "src/interfaces/core/IRent.sol";
 import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
-import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IHookBeacon} from "src/interfaces/IHookBeacon.sol";
+import {IUpgradeId} from "src/interfaces/IUpgradeId.sol";
 import {IViFiFactory} from "src/interfaces/IViFiFactory.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -40,8 +41,8 @@ contract ViFiFactory is IViFiFactory {
         uint256 alphaBps; // the vault's share of the fee, bps; the Guarantors get the rest
         uint256 ssammA; // ssAMM amplification
         uint256 ssammFee; // ssAMM fee; must be zero
-        address ssammHook; // the caller-mined ssAMMHook this currency's ssAMM binds to
-        address varqHook; // the caller-mined VARQHook this currency's VARQ pool binds to
+        address ssammHook; // the ssammBeacon proxy this currency's ssAMM binds to
+        address varqHook; // the varqBeacon proxy this currency's VARQ pool binds to
         uint24 vpammFee; // must be zero
         int24 vpammTickSpacing;
     }
@@ -106,21 +107,36 @@ contract ViFiFactory is IViFiFactory {
 
     address internal immutable i_oracleGate;
 
+    /// @inheritdoc IViFiFactory
+    address public immutable ssammBeacon;
+
+    /// @inheritdoc IViFiFactory
+    address public immutable varqBeacon;
+
     /// @dev The PoolManager is read off MetaVifi rather than passed in, so the factory cannot open a pool
     /// on a PoolManager the core does not use, where navL could not see it.
-    /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain;
-    /// _checkHookPermissions checks their shape at registration. The vpAMM hook serves every currency, so
-    /// it is taken and checked once here. It is mined against the core's address, so the core deploys
-    /// first, the hook second and this factory third.
-    constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_, address _oracleGate) {
+    /// @dev Each ssAMM and VARQ hook binds one pool, so each currency supplies its own, mined off-chain, while
+    /// one vpAMM hook serves every currency. All are proxies of a beacon, one per kind of hook, each taken and
+    /// checked once here. The beacons' logic is built against the core's address, so the core deploys first, the
+    /// beacons and the vpAMM hook second and this factory third.
+    constructor(
+        MetaVifi meta_,
+        uint256 maxGamma_,
+        address vpammHook_,
+        address _oracleGate,
+        address ssammBeacon_,
+        address varqBeacon_,
+        address vpammBeacon_
+    ) {
         require(_oracleGate.code.length != 0, Errors.Factory__OracleGateRequired());
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert Errors.Factory__FeeCeilingOutOfRange(maxGamma_);
-        _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
-        address doorMetaVifi = vpAMMHook(vpammHook_).metaVifi();
-        if (doorMetaVifi != address(meta_)) {
-            revert Errors.Factory__vpAMMHookMetaVifiMismatch(vpammHook_, doorMetaVifi, address(meta_));
-        }
+        _checkBeacon(ssammBeacon_, address(meta_), DataTypes.UpgradeKind.ssAMMHook, SSAMM_HOOK_FLAGS);
+        _checkBeacon(varqBeacon_, address(meta_), DataTypes.UpgradeKind.VARQHook, VARQ_HOOK_FLAGS);
+        _checkBeacon(vpammBeacon_, address(meta_), DataTypes.UpgradeKind.vpAMMHook, VPAMM_HOOK_FLAGS);
+        require(IHookBeacon(vpammBeacon_).isProxy(vpammHook_), Errors.Factory__HookNotProxy(vpammHook_));
         meta = meta_;
+        ssammBeacon = ssammBeacon_;
+        varqBeacon = varqBeacon_;
         poolManager = meta_.poolManager();
         i_maxGamma = maxGamma_;
         vpammHook = vpammHook_;
@@ -139,15 +155,10 @@ contract ViFiFactory is IViFiFactory {
         if (p.vpammFee != 0) revert Errors.Factory__vpAMMFeeUnsupported(p.vpammFee);
         if (p.gamma > i_maxGamma) revert Errors.Factory__FeeRateOutOfRange(p.gamma);
         if (p.alphaBps > MAX_ALPHA_BPS) revert Errors.Factory__AlphaShareOutOfRange(p.alphaBps);
-        _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
-        _checkHookPermissions(p.varqHook, VARQ_HOOK_FLAGS);
-        _checkVARQHookMetaVifi(p.varqHook);
-        uint256 tau = ssAMMHook(p.ssammHook).commitmentLock();
-        // The bounds are this build's constants, never read off the hook: a hook reporting its own
-        // bounds could report any bounds.
-        if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert Errors.Factory__CommitmentLockTooShort(tau);
-        require(tau <= SSAMM_MAX_COMMITMENT_LOCK, Errors.Factory__CommitmentLockTooLong(tau));
-        _checkHookAmplification(p.ssammHook, p.ssammA);
+        // A listed proxy runs the beacon's logic, so it has the beacon's flags, core and PoolManager.
+        if (!IHookBeacon(ssammBeacon).isProxy(p.ssammHook)) revert Errors.Factory__HookNotProxy(p.ssammHook);
+        if (!IHookBeacon(varqBeacon).isProxy(p.varqHook)) revert Errors.Factory__HookNotProxy(p.varqHook);
+        _checkssAMMParams(p.ssammHook, p.ssammA);
 
         id = keccak256(bytes(p.currencyName));
         // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
@@ -179,10 +190,10 @@ contract ViFiFactory is IViFiFactory {
         c.genesisOr = oR;
 
         VARQHook(p.varqHook).bind(id);
-        // The hook learns its core and its id here, before any share can move: it checkpoints rent
-        // debt against the core's accumulator, and an unbound hook refuses a share change. Binding
-        // here keeps the id out of the hook's initcode, so the mined CREATE2 address does not depend on it.
-        ssAMMHook(address(p.ssammHook)).bindCurrency(address(meta), id);
+        // The hook learns its id here, before any share can move: it checkpoints rent debt against the
+        // core's accumulator for that id, and an unbound hook refuses a share change. Binding here keeps
+        // the id out of the proxy's creation code, so the mined CREATE2 address does not depend on it.
+        ssAMMHook(address(p.ssammHook)).bindCurrency(id);
 
         _register(id, c, g, p.thetaMin);
     }
@@ -252,19 +263,6 @@ contract ViFiFactory is IViFiFactory {
         poolManager.initialize(key, _sqrtPriceX96(p.premium, ftIsCurrency0));
     }
 
-    /// @dev The VARQ hook names its core and USDC in its constructor, so a hook mined for another
-    /// deployment has the right bits and still the wrong books. This mirrors the door's check in the
-    /// constructor: the hook must name this factory's core and the core's USDC.
-    function _checkVARQHookMetaVifi(address varqHook) internal view {
-        address hookMetaVifi = address(VARQHook(varqHook).metaVifi());
-        if (hookMetaVifi != address(meta)) {
-            revert Errors.Factory__VARQHookMetaVifiMismatch(varqHook, hookMetaVifi, address(meta));
-        }
-        address hookUsdc = address(VARQHook(varqHook).usdc());
-        address metaVifiUsdc = address(meta.usdc());
-        if (hookUsdc != metaVifiUsdc) revert Errors.Factory__VARQHookUsdcMismatch(varqHook, hookUsdc, metaVifiUsdc);
-    }
-
     /// @dev Opens the VARQ pool: USDC against the FT, no fee, no liquidity, priced by the VARQ hook, which runs
     /// expansion or contraction on every swap. Coin order is discovered from the two addresses, as on the
     /// other pools. initialize runs the hook's beforeInitialize, which binds this key and refuses a second.
@@ -313,22 +311,38 @@ contract ViFiFactory is IViFiFactory {
         return ftIsCurrency0 ? _sqrtRatioX96(fiatUnit, FT_UNIT) : _sqrtRatioX96(FT_UNIT, fiatUnit);
     }
 
-    /// @dev Checks a caller-supplied hook's permission bits, the low bits of its address, exactly as v4 reads
-    /// them, and refuses anything but the expected set. This also refuses address(0), which v4 would accept
-    /// as a plain pool with no hook.
-    /// @dev It catches a mistake, not a hostile hook: any contract mined to the same bits passes. The caller is
-    /// the Curator, so only a nonzero Curator delay, which lets the Guardian cancel the admission, guards
-    /// against a hostile one. MetaVifi.registerCurrency then makes the hook confirm the key it is bound to.
+    /// @dev v4 reads a hook's callbacks from the low bits of its address, so the logic behind a beacon must carry
+    /// the bits of the hook that the beacon is for.
     function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
         if (flags != expected) revert Errors.Factory__HookPermissionsMismatch(hook, flags, expected);
     }
 
-    /// @dev The curve runs on the hook's own amplification, so the value the factory range-checks and the
-    /// Issuer signs has to be that one. Like the permission bits, it reads the hook's own getter: it catches
-    /// a mistake, not a hostile hook.
-    function _checkHookAmplification(address hook, uint256 signed) internal view {
+    /// @dev The parameters an ssAMM proxy was initialized with, which whoever deployed it chose. The lock must
+    /// be inside this build's bounds. The curve runs on the proxy's own amplification, so the value the factory
+    /// range-checks and the Issuer signs has to be that one.
+    function _checkssAMMParams(address hook, uint256 signed) internal view {
+        uint256 tau = ssAMMHook(hook).commitmentLock();
+        // The bounds are this build's constants, never read off the hook.
+        if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert Errors.Factory__CommitmentLockTooShort(tau);
+        require(tau <= SSAMM_MAX_COMMITMENT_LOCK, Errors.Factory__CommitmentLockTooLong(tau));
         uint256 hookA = ssAMMHook(hook).amplification();
         if (hookA != signed) revert Errors.Factory__AmplificationMismatch(signed, hookA);
+    }
+
+    /// @dev A beacon built for another core would deploy hooks that answer to it. A beacon of another kind, or
+    /// with other permission bits, holds the logic of another hook. A beacon takes only logic of its own core,
+    /// kind and bits, so the logic answers for it.
+    function _checkBeacon(address beacon, address metaVifi, DataTypes.UpgradeKind kind, uint160 expected)
+        internal
+        view
+    {
+        address logic = IHookBeacon(beacon).implementation();
+        (DataTypes.UpgradeKind beaconKind, address beaconMetaVifi,) = IUpgradeId(logic).upgradeId();
+        if (beaconMetaVifi != metaVifi) {
+            revert Errors.Factory__BeaconMetaVifiMismatch(beacon, beaconMetaVifi, metaVifi);
+        }
+        if (beaconKind != kind) revert Errors.Factory__BeaconKindMismatch(beacon, beaconKind, kind);
+        _checkHookPermissions(logic, expected);
     }
 }

@@ -92,8 +92,10 @@ Why: an `expansion` or a `contraction` by any user moves the vpAMM's price, and 
 The vpAMM's price is the ratio of the hook's two reserves, in the key's currency order. Take the vpAMM's pool id from the deployment record and read the pair the price is taken from:
 
 ```bash
-cast call <vpAMMHook> "priceReserves(bytes32)(uint256,uint256)" <poolId> --rpc-url "$RPC_URL_<chainId>"
+cast call <vpammHook> "priceReserves(bytes32)(uint256,uint256)" <poolId> --rpc-url "$RPC_URL_<chainId>"
 ```
+
+`<vpammHook>` is the factory's `vpammHook()`, not the `vpAMMHook` in the record.
 
 It returns `reserve0` and `reserve1`. The keeper's value is `sqrtPriceX96 = floor(sqrt(floor(reserve1 * 2^192 / reserve0)))`. Compute it with `python3 -c "from math import isqrt; print(isqrt(<reserve1> * 2**192 // <reserve0>))"`. The PoolManager's own `slot0` for this pool holds the opening price and never moves, so do not read it.
 

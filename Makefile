@@ -100,9 +100,6 @@ SSAMM_HOOK ?= 0x0000000000000000000000000000000000000000
 VARQ_HOOK ?= 0x0000000000000000000000000000000000000000
 # The CREATE2 salts deploy-currency-hooks printed alongside SSAMM_HOOK / VARQ_HOOK.
 # propose-currency-admission recomputes each address from its salt and refuses a mismatch.
-# deploy-currency-hooks itself takes these as a retry: 0 mines a fresh salt (first attempt);
-# the exact salt a front-run attempt printed reuses that address instead of mining past it
-# (vifi#249 review).
 SSAMM_SALT ?= 0
 VARQ_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
@@ -293,7 +290,8 @@ clean:
 	@$(FORGE) clean
 
 # Refuse an input that is not the shape it claims before a recipe expands it. See tooling/check_inputs.py.
-export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT RPC_URL
+export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT
+export RPC_URL
 export CHECK_RPC_URL LOG_QUERY_SIZE BUILD_DIGEST BATCH SAFE_NONCE
 export USDC ADAPTER VENUE VAULT SSAMM_HOOK VARQ_HOOK GOVERNANCE STRATEGY LP_VAULT ORACLE_GATE CORE KEEPER
 check-inputs:
@@ -356,9 +354,10 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 		--broadcast
 
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the eight
-# delegatecalled libraries, VifiGovernance, MetaVifi, the mined vpAMM door, the ViFiFactory, VifiKeeper
-# (setKeeper), the VifiUSDC share vault (setVault) and the chain's OracleGate (Curator doors
-# mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)]. No AYC venue is listed here
+# delegatecalled libraries, VifiGovernance, MetaVifi, the three hook logics and their HookBeacons, the
+# vpAMM proxy, the chain's OracleGate (Curator doors mapped), the ViFiFactory, VifiKeeper
+# (setKeeper) and the VifiUSDC share vault (setVault).
+# Its last calls sweep every role to [governance.$(CHAIN_ID)]. No AYC venue is listed here
 # -- that is the Curator's own delayed call, afterward: deploy-ayc-adapter then
 # propose-list-adapter. The -simulate twin differs only by omitting --broadcast; run it first.
 # USDC is required where the network maps none (Base Sepolia), refused where it does.
@@ -657,18 +656,15 @@ check-permit-deadline:
 	@test -n "$(PERMIT_DEADLINE)" || { echo "error: PERMIT_DEADLINE unset - pass the unix time the Issuer's seed permit expires, later than the Curator's delay"; exit 1; }
 
 # Deploy the two mined hooks once. The proposal takes these addresses on every later run.
-# SSAMM_SALT / VARQ_SALT default to 0 (mine fresh). If a front-run reverted an earlier attempt,
-# rerun with the salts that attempt printed to reuse its deploy instead of mining past it.
+# Each hook is a proxy of its beacon: a rerun finds both again while they are unbound.
 deploy-currency-hooks-simulate: check-password check-sender check-rpc check-keeper
 	@$(SIGN_VIFI) $(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
-		$(SSAMM_SALT) $(VARQ_SALT) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-currency-hooks: check-release check-password check-sender check-rpc check-keeper
 	@$(SIGN_VIFI) $(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
-		$(SSAMM_SALT) $(VARQ_SALT) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 	@mkdir -p broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)
 	@cp broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/run-latest.json \

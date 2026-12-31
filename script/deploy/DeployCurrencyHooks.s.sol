@@ -2,21 +2,19 @@
 pragma solidity 0.8.30;
 
 import {console} from "@forge-std/console.sol";
-import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
 /// @notice Deploys one currency's two hooks. The addresses can be used for several proposal runs.
+/// @dev Each hook is a proxy of the beacon the core's factory admits for its kind.
 contract DeployCurrencyHooks is ScriptUtils {
-    /// @dev `ssammSaltRetry`/`varqSaltRetry` are 0 on a first attempt (mine fresh) or the salt
-    /// this script printed on an earlier, front-run attempt: a fresh mine always
-    /// skips an address that already has code, so it can never find the front-runner's address
-    /// again and reuse it, only a genuinely new one. Passing the known salt back in skips the mine
-    /// entirely and lets `ssammHookViaProxy`/`varqHookViaProxy` decide whether to reuse it.
-    function run(address keeper, string memory currencyConfigPath, uint256 ssammSaltRetry, uint256 varqSaltRetry)
+    /// @dev Both mines start at the currency's own start and take the first salt whose proxy is new or still
+    /// unbound, so a rerun finds an unbound proxy again.
+    function run(address keeper, string memory currencyConfigPath)
         external
         returns (address ssammHook, address varqHook, uint256 ssammSalt, uint256 varqSalt)
     {
@@ -29,25 +27,15 @@ contract DeployCurrencyHooks is ScriptUtils {
         _requireCode(p.rwaFiat, "rwa");
         uint256 a = p.ssammA;
         uint256 tau = Deploy.resolveCommitmentLock(toml);
+        HookBeacon beacon = Deploy.ssammBeaconOf(metaVifi);
+        HookBeacon varqBeacon = Deploy.varqBeaconOf(metaVifi);
+        uint256 start = Deploy.hookStartSalt(p.currencyName);
 
         vm.startBroadcast(msg.sender);
-        ssammSalt = ssammSaltRetry;
-        if (ssammSalt == 0) {
-            (, ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(metaVifi), a, tau, 0);
-        }
-        ssammHook = address(Deploy.ssammHookViaProxy(address(metaVifi), a, tau, bytes32(ssammSalt)));
-
-        varqSalt = varqSaltRetry;
-        if (varqSalt == 0) {
-            (, varqSalt) = Deploy.mineVARQHook(
-                Addresses.CREATE2_PROXY, address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), 0
-            );
-        }
-        varqHook = address(
-            Deploy.varqHookViaProxy(
-                address(metaVifi.poolManager()), address(metaVifi), address(metaVifi.usdc()), bytes32(varqSalt)
-            )
-        );
+        (, ssammSalt) = Deploy.minessAMMHook(beacon, a, tau, start);
+        ssammHook = address(Deploy.ssammHook(beacon, a, tau, bytes32(ssammSalt)));
+        (, varqSalt) = Deploy.mineVARQHook(varqBeacon, start);
+        varqHook = address(Deploy.varqHook(varqBeacon, bytes32(varqSalt)));
         vm.stopBroadcast();
 
         console.log("ssAMMHook:      %s", ssammHook);
@@ -57,6 +45,5 @@ contract DeployCurrencyHooks is ScriptUtils {
         console.log("tau:            %s", tau);
         console.log("pass both salts to propose-currency-admission (SSAMM_SALT=, VARQ_SALT=):");
         console.log("  it recomputes the CREATE2 address from them and refuses a mismatch.");
-        console.log("if a front-run reverted this call, rerun with the SAME salts to reuse it.");
     }
 }

@@ -17,6 +17,7 @@ import {VpammReads} from "test/utils/VpammReads.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -117,6 +118,9 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal premium;
     GenesisMath.Genesis internal g;
     uint256 internal hookSalt;
+    HookBeacon internal ssammBeacon;
+    HookBeacon internal varqBeacon;
+    HookBeacon internal vpammBeacon;
 
     address internal lp = makeAddr("lp");
     address internal issuer;
@@ -162,14 +166,25 @@ contract SepoliaDeploymentTest is Test {
             DataTypes.RampParams({initialBps: 500, stepBps: 500, ceilingBps: 4_000, window: 7 days}),
             address(this)
         );
-        // The door is mined with the core's address, then handed to the factory (D108).
-        address pm = address(meta.poolManager());
-        (address door, uint256 doorSalt) = Deploy.minevpAMMHook(address(this), pm, address(meta), hookSalt);
+        // The door's logic is mined with the core's address; its beacon's proxy goes to the factory (D108).
+        (, uint256 doorLogicSalt) = Deploy.minevpAMMLogic(Addresses.CREATE2_PROXY, address(meta), 0);
+        vpammBeacon = Deploy.vpammHookBeacon(
+            address(meta), address(Deploy.vpammLogicViaProxy(address(meta), bytes32(doorLogicSalt)))
+        );
+        (address door, uint256 doorSalt) = Deploy.minevpAMMHook(vpammBeacon, hookSalt);
         hookSalt = doorSalt + 1;
-        assertEq(address(Deploy.getvpAMMHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
+        assertEq(address(Deploy.vpammHook(vpammBeacon, bytes32(doorSalt))), door, "the door at the mined salt");
         rateSource = Deploy.oracleGate(address(governance));
         Deploy.bindOracleGate(governance, address(rateSource));
-        factory = Deploy.factory(meta, MAX_GAMMA, door, address(rateSource));
+        (, uint256 logicSalt) = Deploy.minessAMMLogic(address(this), address(meta), 0);
+        ssammBeacon =
+            Deploy.ssammHookBeacon(address(meta), address(Deploy.ssammLogic(address(meta), bytes32(logicSalt))));
+        (, uint256 varqLogicSalt) = Deploy.mineVARQLogic(address(this), address(meta), 0);
+        varqBeacon =
+            Deploy.varqHookBeacon(address(meta), address(Deploy.varqLogic(address(meta), bytes32(varqLogicSalt))));
+        factory = Deploy.factory(
+            meta, MAX_GAMMA, door, address(rateSource), address(ssammBeacon), address(varqBeacon), address(vpammBeacon)
+        );
         Deploy.bindGovernance(governance, meta);
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);
@@ -253,24 +268,19 @@ contract SepoliaDeploymentTest is Test {
         id = keeper.createCurrency(p, permit);
     }
 
-    /// @dev One mined hook per currency, against this test contract because under `forge test`
-    /// the create really is sent by it — the script path mines against `CREATE2_PROXY`
-    /// instead, and `Deploy.minessAMMHook` takes the deployer as an argument for exactly that
-    /// reason.
-    /// @dev The currency's VARQ hook (D107), mined the same way against this test contract.
+    /// @dev The currency's VARQ hook (D107), one mined proxy of the VARQ beacon.
     function _deployVARQHook() internal returns (VARQHook fresh) {
-        address pm = address(meta.poolManager());
-        (address candidate, uint256 salt) =
-            Deploy.mineVARQHook(address(this), pm, address(meta), address(usdc), hookSalt);
+        (address candidate, uint256 salt) = Deploy.mineVARQHook(varqBeacon, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.varqHook(pm, address(meta), address(usdc), bytes32(salt));
+        fresh = Deploy.varqHook(varqBeacon, bytes32(salt));
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
     }
 
+    /// @dev One mined proxy of the ssAMM beacon per currency.
     function _deployHookFor(uint256 a) internal returns (ssAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), address(meta), a, 7 days, hookSalt);
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(ssammBeacon, a, 7 days, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.ssammHook(address(meta), a, 7 days, bytes32(salt));
+        fresh = Deploy.ssammHook(ssammBeacon, a, 7 days, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
     }
 

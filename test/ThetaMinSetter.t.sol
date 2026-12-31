@@ -333,7 +333,7 @@ contract ThetaMinSetterTest is ForkFixture {
     /// reads of the pool. A change that skipped the first would read it once
     function test_setThetaMin_readsThePoolAtTheOldAndTheNewFloor() public {
         ssAMMHook h = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
-        vm.expectCall(address(h), abi.encodeCall(ssAMMHook.reserves, ()), 2);
+        vm.expectCall(address(h), abi.encodeCall(ssAMMHook.invariantD, ()), 2);
         meta.setThetaMin(id, 0.2e18);
     }
 

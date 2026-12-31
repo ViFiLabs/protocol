@@ -30,7 +30,9 @@ import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @dev A minting-free stand-in for a token whose decimals exceed WAD. Nothing in the POC
 /// pairs one, which is exactly why the hook has to refuse it: `10 ** (18 - decimals)`
@@ -188,20 +190,6 @@ contract UnlockCallbackAttacker is IUnlockCallback {
     }
 }
 
-/// @dev The adversary on the binding boundary: a core that reports whoever deployed it as its
-/// factory, which is exactly what an attacker naming their own `metaVifi_` would hand the hook.
-contract FakeCore {
-    address public immutable factory;
-
-    constructor(address _factory) {
-        factory = _factory;
-    }
-
-    function rentIndex(bytes32) external pure returns (uint256) {
-        return 0;
-    }
-}
-
 /// @notice The ssAMM hook, built on OpenZeppelin's `BaseCustomCurve`: its permissions,
 /// its one-shot pool binding, its reserve ledger, its `S_G` share ledger and its curve.
 /// @dev A fork test because the hook is deployed against the RENTED PoolManager at
@@ -217,10 +205,9 @@ contract ssAMMHookTest is ForkFixture {
     using CurrencyLibrary for V4Currency;
 
     /// @dev EVERY HOOK IN THIS SUITE IS DRIVEN WITHOUT A CORE, so each one is bound to the
-    /// fixture's stand-in as its pool is opened. The hook asks the core for the rent accumulator on
-    /// every share change (`ssAMMHook.rentDebtOf`) and refuses while it has nobody to ask; the
-    /// stand-in answers zero, which is the truth for a pool with no fee history. Binding follows
-    /// the initialize because the hook admits a binding only from its pool's initializer.
+    /// fixture's stand-in currency as its pool is opened. The hook asks the core for the rent accumulator on
+    /// every share change (`ssAMMHook.rentDebtOf`) and refuses while it has no currency; the
+    /// stand-in answers zero, which is the truth for a pool with no fee history.
     function _open(PoolKey memory poolKey_, uint160 sqrtPriceX96) internal {
         IPoolManager(Addresses.POOL_MANAGER).initialize(poolKey_, sqrtPriceX96);
         _bindToRentStub(ssAMMHook(address(poolKey_.hooks)));
@@ -256,6 +243,9 @@ contract ssAMMHookTest is ForkFixture {
     uint256 internal constant FIRST_DEPOSIT_SHARES = 2_000e18;
 
     uint256 internal constant Q192 = 1 << 192;
+
+    // As bytes rather than the symbols, so the tests pin the errors' signatures.
+    bytes4 internal constant FAILED_CALL = bytes4(keccak256("FailedCall()"));
 
     // A tenth of the balanced pool, and the two legs of it are the same size in WAD. Big
     // enough that a wrong curve shows in the output: 1:1 would return 100 of the other leg,
@@ -337,91 +327,179 @@ contract ssAMMHookTest is ForkFixture {
 
     /*  construction  */
 
-    /// @dev `A^ss` is a constructor immutable now, so zero is refused at deployment rather
-    /// than at registration. Zero would underflow `ssAMMMath`'s own `Ann - 1` besides.
-    function test_constructor_revertsOnZeroAmplification() public {
-        // Mined for the zero-A initcode specifically, so the address bits are valid and the
-        // base's own validation cannot be what fires.
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(rentStub), uint256(0), SSAMM_TAU);
-        (, bytes32 salt) = HookMiner.find(address(this), _ssammHookFlags(), type(ssAMMHook).creationCode, args);
+    /// @dev The proxy's constructor runs initialize, so a zero amplification is refused where the hook is
+    /// deployed. Zero would underflow `ssAMMMath`'s own `Ann - 1` besides.
+    function test_initialize_revertsOnZeroAmplification() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        (, uint256 salt) = Deploy.minessAMMHook(beacon, 0, SSAMM_TAU, 0);
+        bytes memory config = abi.encode(uint256(0), SSAMM_TAU);
+
         vm.expectRevert(Errors.ssAMM__ZeroAmplification.selector);
-        new ssAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(rentStub), 0, SSAMM_TAU);
+        beacon.deploy(bytes32(salt), config);
     }
 
-    /// @dev The permission bits live in the address, so a hook deployed at an unmined one is
-    /// refused at construction rather than by never being called. `BaseHook`'s constructor is
-    /// what enforces it, and it runs BEFORE this contract's own body -- which is why
-    /// `ssAMM__ZeroAmplification` above needs a mined salt to be reachable at all.
+    /// @dev Both parameters are kept in 64 bits, so a larger value is refused rather than truncated.
+    function test_initialize_revertsOnAValueAboveUint64() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        uint256 tooLarge = uint256(type(uint64).max) + 1;
+
+        (, uint256 salt) = Deploy.minessAMMHook(beacon, tooLarge, SSAMM_TAU, 0);
+        bytes memory config = abi.encode(tooLarge, SSAMM_TAU);
+        vm.expectRevert(abi.encodeWithSelector(FAILED_CALL));
+        beacon.deploy(bytes32(salt), config);
+
+        (, salt) = Deploy.minessAMMHook(beacon, SSAMM_A, tooLarge, 0);
+        config = abi.encode(SSAMM_A, tooLarge);
+        vm.expectRevert(abi.encodeWithSelector(FAILED_CALL));
+        beacon.deploy(bytes32(salt), config);
+    }
+
+    /// @dev A config too short for the two parameters reverts in the decoder, a call to another function of the hook
+    /// included, and no proxy is left behind.
+    function test_initialize_revertsOnAShortConfig() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        bytes[3] memory configs =
+            [bytes(""), abi.encode(SSAMM_A), abi.encodeCall(ssAMMHook.bindCurrency, (STUB_CURRENCY_ID))];
+        for (uint256 i = 0; i < configs.length; i++) {
+            // The mine hashes this config's proxy, so it takes the config as it is.
+            (address candidate, uint256 salt) = _mineConfig(beacon, configs[i]);
+            vm.expectRevert(abi.encodeWithSelector(FAILED_CALL));
+            beacon.deploy(bytes32(salt), configs[i]);
+            assertEq(candidate.code.length, 0, "no hook was left behind");
+        }
+    }
+
+    /// @dev Bytes past the two parameters are not read: such a config gives another proxy with the same
+    /// parameters.
+    function test_initialize_readsOnlyTheTwoParameters() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        bytes memory config = abi.encode(SSAMM_A, SSAMM_TAU, uint256(1));
+        (, uint256 salt) = _mineConfig(beacon, config);
+
+        ssAMMHook longer = ssAMMHook(beacon.deploy(bytes32(salt), config));
+
+        assertEq(longer.amplification(), SSAMM_A, "amplification");
+        assertEq(longer.commitmentLock(), SSAMM_TAU, "lock");
+        assertEq(longer.currencyId(), bytes32(0), "bound to no currency");
+    }
+
+    /// @dev initialize runs once, inside the proxy's constructor. No call can run it again on the proxy, and the
+    /// logic contract itself can never be initialized.
+    function test_initialize_runsOnceOnAProxyAndNeverOnTheLogic() public {
+        bytes memory config = abi.encode(uint256(7), uint256(2 days));
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        address logic = beacon.implementation();
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        hook.initialize(config);
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        ssAMMHook(logic).initialize(config);
+
+        assertEq(hook.amplification(), SSAMM_A, "the proxy keeps its amplification");
+        assertEq(hook.commitmentLock(), SSAMM_TAU, "and its lock");
+        assertEq(ssAMMHook(logic).amplification(), 0, "the logic was never set up");
+    }
+
+    /// @dev A proxy answers upgradeId with its logic's address, which is how it is told apart from the logic, and
+    /// reads the core from the logic's code.
+    function test_proxy_runsTheBeaconsLogicForTheBeaconsCore() public view {
+        HookBeacon beacon = HookBeacon(address(ssammBeacons[address(rentStub)]));
+        (DataTypes.UpgradeKind kind, address core, address logic) = hook.upgradeId();
+
+        assertEq(uint256(kind), uint256(DataTypes.UpgradeKind.ssAMMHook), "the ssAMM's kind");
+        assertEq(core, address(rentStub), "the core");
+        assertEq(logic, beacon.implementation(), "the beacon's logic");
+        assertEq(hook.metaVifi(), address(rentStub), "metaVifi is that core, bound or not");
+        assertTrue(beacon.isProxy(address(hook)), "the beacon lists it");
+    }
+
+    /// @dev The permission bits live in the address, so logic deployed at an unmined one is refused at
+    /// construction rather than by never being called. `BaseHook`'s constructor is what enforces it.
     function test_constructor_revertsAtAnUnminedAddress() public {
         // Plain CREATE, so the address is this contract's next nonce -- read rather than
-        // guessed, since setUp has already deployed both a hook and an FT from here.
+        // guessed, since setUp has already deployed an FT from here.
         address unmined = vm.computeCreateAddress(address(this), vm.getNonce(address(this)));
         assertTrue(uint160(unmined) & Hooks.ALL_HOOK_MASK != _ssammHookFlags(), "the next nonce is not a mined address");
 
         vm.expectRevert(abi.encodeWithSelector(Hooks.HookAddressNotValid.selector, unmined));
-        new ssAMMHook(IPoolManager(Addresses.POOL_MANAGER), address(rentStub), SSAMM_A, SSAMM_TAU);
+        new ssAMMHook(address(rentStub));
     }
 
-    /// @dev Mining is the CALLER's job -- one hook per currency, mined off-chain
-    /// before `createCurrency` -- so the deployment route that matters is the one
-    /// `ProposeCurrencyAdmission` runs: mine against the canonical deterministic-deployment proxy, then
-    /// deploy through it. This drives the REAL proxy on the fork rather than a local CREATE2, so
-    /// the address the miner predicted for that deployer is the address the chain produces.
-    function test_constructor_deploysThroughTheCanonicalCreate2Proxy() public {
-        (address mined, uint256 salt) =
-            Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(rentStub), SSAMM_A, SSAMM_TAU, 0);
-        assertEq(
-            address(Deploy.ssammHookViaProxy(address(rentStub), SSAMM_A, SSAMM_TAU, bytes32(salt))),
-            mined,
-            "at the mined address"
-        );
-        assertGt(mined.code.length, 0, "and there is really a contract there");
+    /// @dev The broadcast route genesis runs: mine against the canonical deterministic-deployment proxy, then
+    /// deploy through the REAL proxy on the fork, so the address the miner predicted for that deployer is the
+    /// address the chain produces.
+    function test_ssammLogicViaProxy_deploysAtTheMinedAddress() public {
+        (address mined, uint256 salt) = Deploy.minessAMMLogic(Addresses.CREATE2_PROXY, address(rentStub), 0);
+        assertEq(address(Deploy.ssammLogicViaProxy(address(rentStub), bytes32(salt))), mined, "at the mined address");
         assertEq(uint160(mined) & Hooks.ALL_HOOK_MASK, _ssammHookFlags(), "mined through the proxy, permissions intact");
-        assertEq(ssAMMHook(mined).amplification(), SSAMM_A, "carrying the A it was mined for");
-        assertEq(ssAMMHook(mined).commitmentLock(), SSAMM_TAU, "and the tau");
-        assertEq(address(ssAMMHook(mined).poolKey().hooks), address(0), "and bound to no pool yet");
+        (, address core, address logic) = ssAMMHook(mined).upgradeId();
+        assertEq(core, address(rentStub), "built for the core it was mined for");
+        assertEq(logic, mined, "and it is its own logic");
     }
 
-    /// @dev A front-runner who copies this call's calldata from the mempool can land
-    /// at the mined address first. Simulated here by deploying to it directly through the same
-    /// proxy before the "legitimate" call runs; that call must reuse the address rather than
-    /// revert, since CREATE2 guarantees whatever is already there is byte-identical to what it
-    /// would have deployed.
-    function test_ssammHookViaProxy_reusesAnAddressAFrontRunnerAlreadyOccupied() public {
-        (address mined, uint256 salt) =
-            Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(rentStub), SSAMM_A, SSAMM_TAU, 0);
-        bytes memory initcode = abi.encodePacked(
-            type(ssAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER, address(rentStub), SSAMM_A, SSAMM_TAU)
-        );
-        (bool ok,) = Addresses.CREATE2_PROXY.call(abi.encodePacked(bytes32(salt), initcode));
-        assertTrue(ok, "the front-runner's own deploy succeeds");
-        uint256 sizeAfterFrontRun = mined.code.length;
-        assertGt(sizeAfterFrontRun, 0, "occupied before the legitimate call runs");
+    /// @dev Anyone may ask the beacon for the same proxy first. It is the same proxy, so the mine finds it again
+    /// and the deploy returns it, however many another caller has made.
+    function test_ssammHook_reusesProxiesAnotherCallerDeployedFirst() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        bytes memory config = abi.encode(SSAMM_A, SSAMM_TAU);
+        uint256 start = Deploy.hookStartSalt("FRONTRUN");
+        (address first, uint256 firstSalt) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, start);
 
-        address reused = address(Deploy.ssammHookViaProxy(address(rentStub), SSAMM_A, SSAMM_TAU, bytes32(salt)));
-        assertEq(reused, mined, "same address, not a revert");
-        assertEq(mined.code.length, sizeAfterFrontRun, "same code, nothing deployed twice");
+        uint256 salt = start;
+        for (uint256 i = 0; i < 50; i++) {
+            (, salt) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, salt);
+            vm.prank(makeAddr("front runner"));
+            beacon.deploy(bytes32(salt), config);
+            salt++;
+        }
+
+        (address again, uint256 againSalt) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, start);
+        assertEq(again, first, "the first of them serves");
+        assertEq(againSalt, firstSalt, "at the same salt");
+        assertEq(
+            address(Deploy.ssammHook(beacon, SSAMM_A, SSAMM_TAU, bytes32(firstSalt))), first, "same address, no revert"
+        );
     }
 
-    /// @dev A hook serves one pool, so a salt whose hook the factory has already bound cannot be
-    /// reused for another currency. The test is the stand-in core's factory here, so it opens the
-    /// pool itself, and the later call must refuse the bound address rather than hand back a hook
-    /// the next currency can never bind.
-    function test_ssammHookViaProxy_refusesToReuseABoundAddress() public {
-        (address mined, uint256 salt) =
-            Deploy.minessAMMHook(Addresses.CREATE2_PROXY, address(rentStub), SSAMM_A, SSAMM_TAU, 0);
-        bytes memory initcode = abi.encodePacked(
-            type(ssAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER, address(rentStub), SSAMM_A, SSAMM_TAU)
-        );
-        (bool ok,) = Addresses.CREATE2_PROXY.call(abi.encodePacked(bytes32(salt), initcode));
-        assertTrue(ok, "the front-runner's own deploy succeeds");
-
+    /// @dev A hook serves one pool, so a proxy a currency has bound cannot serve another: the mine skips it and
+    /// the deploy refuses its salt.
+    function test_ssammHook_refusesAProxyThatIsBound() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        (address mined, uint256 salt) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, 0);
+        Deploy.ssammHook(beacon, SSAMM_A, SSAMM_TAU, bytes32(salt));
         (PoolKey memory rivalKey,) = _keyFor(ssAMMHook(mined), address(ft), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(rivalKey, _parityPriceX96(ftIsCurrency0));
-        assertEq(address(ssAMMHook(mined).poolKey().hooks), mined, "bound to the first pool");
+        _open(rivalKey, _parityPriceX96(ftIsCurrency0));
+
+        (, uint256 next) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, 0);
+        assertGt(next, salt, "the bound proxy is skipped");
 
         vm.expectRevert(bytes("hook already bound"));
-        Deploy.ssammHookViaProxy(address(rentStub), SSAMM_A, SSAMM_TAU, bytes32(salt));
+        Deploy.ssammHook(beacon, SSAMM_A, SSAMM_TAU, bytes32(salt));
+    }
+
+    /// @dev Two currencies with the same parameters start their mines apart, so they get proxies of their own.
+    function test_hookStartSalt_keepsCurrenciesWithEqualParametersApart() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        (address ngn,) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, Deploy.hookStartSalt("NGN"));
+        (address ars,) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, Deploy.hookStartSalt("ARS"));
+        assertTrue(ngn != ars, "two proxies");
+
+        // A VARQ proxy has no parameters, so the start alone keeps two currencies apart. Its logic also reads the
+        // core's USDC.
+        vm.mockCall(address(rentStub), abi.encodeWithSignature("usdc()"), abi.encode(Addresses.USDC));
+        HookBeacon varqs = _varqBeaconFor(address(rentStub));
+        (address ngnVarq,) = Deploy.mineVARQHook(varqs, Deploy.hookStartSalt("NGN"));
+        (address arsVarq,) = Deploy.mineVARQHook(varqs, Deploy.hookStartSalt("ARS"));
+        assertTrue(ngnVarq != arsVarq, "two VARQ proxies");
+    }
+
+    /// @dev The mine and the deploy checks hash the proxy's creation code from this checkout, so it must be the
+    /// code that the beacon creates.
+    function test_hookProxyInitCodeHash_matchesTheBeacons() public {
+        HookBeacon beacon = _ssammBeaconFor(address(rentStub));
+        (address mined, uint256 salt) = Deploy.minessAMMHook(beacon, SSAMM_A, SSAMM_TAU, 0);
+        address deployed = address(Deploy.ssammHook(beacon, SSAMM_A, SSAMM_TAU, bytes32(salt)));
+        assertEq(deployed, mined, "the address the beacon creates");
     }
 
     /*  the one-shot binding  */
@@ -445,18 +523,16 @@ contract ssAMMHookTest is ForkFixture {
         vm.prank(stranger);
         IPoolManager(Addresses.POOL_MANAGER).initialize(freshKey, price);
         assertEq(address(fresh.poolKey().hooks), address(0), "the stranger bound nothing");
-        assertEq(fresh.initializer(), address(0), "and is not the initializer");
 
         IPoolManager(Addresses.POOL_MANAGER).initialize(freshKey, price);
         assertEq(address(fresh.poolKey().hooks), address(fresh), "the factory opens the pool");
-        assertEq(fresh.initializer(), address(this), "and is the initializer");
     }
 
     /// @dev The pool key and both leg scales are frozen by the v4 `initialize` call itself,
-    /// which is the ordering trap this shape turns on: `A` can be a constructor immutable but the
+    /// which is the ordering trap this shape turns on: `A` can be set by initialize but the
     /// scales cannot, because the FT does not exist when the hook's address is mined.
     function test_beforeInitialize_bindsTheKeyAndFreezesBothScales() public view {
-        assertEq(hook.amplification(), SSAMM_A, "A^ss came from the constructor");
+        assertEq(hook.amplification(), SSAMM_A, "A^ss came from initialize");
         assertEq(PoolId.unwrap(hook.poolKey().toId()), PoolId.unwrap(id), "the key bound itself on initialize");
 
         (uint256 scale0, uint256 scale1) = hook.wadScales();
@@ -607,6 +683,29 @@ contract ssAMMHookTest is ForkFixture {
         _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, a1, lp))));
     }
 
+    /// @dev Legs that v4 can pay one by one, so that only the reserve write can refuse the fourth.
+    function test_addLiquidity_refusesDepositsThatAddUpPastUint128() public {
+        ft.mint(lp, 4 * OVERSIZE_HALF_FT_LEG);
+        fundCNGN(lp, 4 * OVERSIZE_HALF_FT_LEG / 1e12);
+        for (uint256 i = 0; i < 3; i++) {
+            _deposit(lp, OVERSIZE_HALF_FT_LEG, OVERSIZE_HALF_FT_LEG / 1e12);
+        }
+        (uint256 r0, uint256 r1) = hook.reserves();
+        assertEq(ftIsCurrency0 ? r0 : r1, 3 * OVERSIZE_HALF_FT_LEG, "three fit");
+        (uint256 a0, uint256 a1) = _legs(OVERSIZE_HALF_FT_LEG, OVERSIZE_HALF_FT_LEG / 1e12);
+        PoolKey memory k = hook.poolKey();
+        (address t0, address t1) = (V4Currency.unwrap(k.currency0), V4Currency.unwrap(k.currency1));
+        vm.startPrank(lp);
+        IERC20(t0).transfer(address(rentStub), a0);
+        IERC20(t1).transfer(address(rentStub), a1);
+        vm.stopPrank();
+        rentStub.approve(t0, address(hook), a0);
+        rentStub.approve(t1, address(hook), a1);
+
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, a1, lp))));
+    }
+
     /// @dev The discriminator between "pro-rata on D" and "pro-rata on the sum of the legs".
     /// Both deposits carry the same total value in WAD; the skewed one moves D less, so it
     /// must mint strictly fewer shares. A ledger that added the legs would mint the same.
@@ -713,54 +812,27 @@ contract ssAMMHookTest is ForkFixture {
         _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, 0, lp))));
     }
 
-    /// @dev Binding is anchored to the address that initialized the hook's pool, recorded by the
-    /// hook's own `beforeInitialize`, and never to anything the caller names. A stranger with a
-    /// fake core that reports the stranger as its factory cannot bind (`ssAMM__NotInitializer`); the
-    /// initializer can, once (`ssAMM__AlreadyBound` after).
-    function test_bindCurrency_admitsOnlyThePoolsInitializer() public {
+    /// @dev Only the core's factory binds, here the test, and only once. A stranger binds nothing.
+    function test_bindCurrency_admitsOnlyTheCoresFactoryOnce() public {
         ssAMMHook fresh = _deployHookFor(SSAMM_A);
-        (PoolKey memory freshKey, bool ftFirst) = _keyFor(fresh, address(ft), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(freshKey, _parityPriceX96(ftFirst));
-        assertEq(fresh.initializer(), address(this), "the pool's initializer is recorded");
+        bytes32 currency = keccak256("NGN");
 
-        address stranger = makeAddr("stranger");
-        FakeCore fake = new FakeCore(stranger);
-        vm.prank(stranger);
-        vm.expectRevert(Errors.ssAMM__NotInitializer.selector);
-        fresh.bindCurrency(address(fake), bytes32(0));
-        assertEq(fresh.metaVifi(), address(0), "the stranger bound nothing");
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert(Errors.ssAMM__NotFactory.selector);
+        fresh.bindCurrency(currency);
+        assertEq(fresh.currencyId(), bytes32(0), "the stranger bound nothing");
 
-        fresh.bindCurrency(address(rentStub), bytes32(0));
-        assertEq(fresh.metaVifi(), address(rentStub), "the initializer binds");
+        fresh.bindCurrency(currency);
+        assertEq(fresh.currencyId(), currency, "the factory binds");
 
         vm.expectRevert(Errors.ssAMM__AlreadyBound.selector);
-        fresh.bindCurrency(address(rentStub), bytes32(0));
+        fresh.bindCurrency(currency);
+        vm.expectRevert(Errors.ssAMM__AlreadyBound.selector);
+        fresh.bindCurrency(STUB_CURRENCY_ID);
     }
 
-    /// @dev A zero core would leave the hook reading as unbound, so the initializer could bind it again. It is
-    /// refused, and the initializer binds afterwards as usual.
-    function test_bindCurrency_refusesAZeroCore() public {
-        ssAMMHook fresh = _deployHookFor(SSAMM_A);
-        (PoolKey memory freshKey, bool ftFirst) = _keyFor(fresh, address(ft), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(freshKey, _parityPriceX96(ftFirst));
-
-        vm.expectRevert(Errors.ssAMM__ZeroMetaVifi.selector);
-        fresh.bindCurrency(address(0), bytes32(0));
-        assertEq(fresh.metaVifi(), address(0), "nothing was bound");
-
-        fresh.bindCurrency(address(rentStub), bytes32(0));
-        assertEq(fresh.metaVifi(), address(rentStub), "the initializer still binds");
-    }
-
-    /// @dev A mined hook whose pool nobody has opened has no initializer, so nobody can bind it.
-    function test_bindCurrency_refusesAHookWhosePoolIsNotOpen() public {
-        ssAMMHook unopened = _deployHookFor(SSAMM_A);
-        vm.expectRevert(Errors.ssAMM__NotInitializer.selector);
-        unopened.bindCurrency(address(rentStub), bytes32(0));
-    }
-
-    /// @dev A hook no core has bound has a zero `metaVifi`, and no caller is the zero address, so it
-    /// refuses every share change before it could skip a rent checkpoint it has nobody to ask for.
+    /// @dev A hook with no currency refuses every share change, the core's own included, before it could
+    /// checkpoint rent against no accumulator, and reports no claimable rent.
     function test_addLiquidity_revertsOnAnUnboundHook() public {
         ssAMMHook unbound = _deployHookFor(SSAMM_A);
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
@@ -768,6 +840,14 @@ contract ssAMMHookTest is ForkFixture {
         vm.prank(lp);
         vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
         unbound.addLiquidity(_addParams(a0, a1, lp));
+
+        vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
+        _viaCore(unbound, abi.encodeCall(unbound.addLiquidity, (_addParams(a0, a1, lp))));
+
+        vm.expectRevert(Errors.ssAMM__NotMetaVifi.selector);
+        _viaCore(unbound, abi.encodeCall(unbound.settleRent, (lp)));
+
+        assertEq(unbound.claimableRent(lp), 0, "no currency, no rent");
     }
 
     /// @dev The deadline is the base's, and it is the one liquidity parameter this hook does
@@ -814,7 +894,7 @@ contract ssAMMHookTest is ForkFixture {
 
         // At this index the 1,000 locked shares would read 1e6 USDC (6 dp): 1,000 * 1e33 / 1e18 / 1e12.
         uint256 index = 1e33;
-        vm.mockCall(hook.metaVifi(), abi.encodeCall(IRent.rentIndex, (bytes32(0))), abi.encode(index));
+        vm.mockCall(hook.metaVifi(), abi.encodeCall(IRent.rentIndex, (STUB_CURRENCY_ID)), abi.encode(index));
 
         assertEq(hook.claimableRent(address(0)), 0, "the locked row has no claimable rent");
         assertEq(
@@ -1641,6 +1721,15 @@ contract ssAMMHookTest is ForkFixture {
 
     /// @dev A call into a hook from its stand-in core, inside a lock the stand-in opens: the only
     /// caller and the only context the hook's liquidity doors admit (D115).
+    /// @dev The first salt at which the beacon's proxy for `config` has the ssAMM's bits.
+    function _mineConfig(HookBeacon beacon, bytes memory config) internal view returns (address at, uint256 salt) {
+        bytes32 initCodeHash = Deploy.hookProxyInitCodeHash(address(beacon), config);
+        for (;; salt++) {
+            at = vm.computeCreate2Address(bytes32(salt), initCodeHash, address(beacon));
+            if (uint160(at) & Hooks.ALL_HOOK_MASK == _ssammHookFlags()) return (at, salt);
+        }
+    }
+
     function _viaCore(ssAMMHook h, bytes memory data) internal returns (bytes memory) {
         return rentStub.run(address(h), data);
     }

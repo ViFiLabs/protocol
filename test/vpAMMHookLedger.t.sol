@@ -53,7 +53,7 @@ contract vpAMMHookLedgerTest is V4ReferenceDeployer {
         core = new MisbehavingCore(manager);
         // A hook address must carry the hook's permission bits, so the hook is built at one that does.
         address hookAddr = address(uint160(Deploy.VPAMM_HOOK_FLAGS) | (uint160(0x4444) << 144));
-        deployCodeTo("src/hooks/vpAMMHook.sol:vpAMMHook", abi.encode(manager, address(core)), hookAddr);
+        deployCodeTo("src/hooks/vpAMMHook.sol:vpAMMHook", abi.encode(address(core)), hookAddr);
         hook = vpAMMHook(hookAddr);
 
         LedgerToken a = new LedgerToken();

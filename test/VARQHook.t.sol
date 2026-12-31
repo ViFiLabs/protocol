@@ -18,6 +18,9 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
+import {HookBeacon} from "src/hooks/HookBeacon.sol";
+import {IHookLogic} from "src/interfaces/IHookLogic.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -33,6 +36,15 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {VARQExactIOBase} from "./VARQExactIO.t.sol";
 import {PrepaySwapper} from "test/utils/PrepaySwapper.sol";
 import {Errors} from "src/utils/Errors.sol";
+
+/// @dev A later VARQ logic: the same storage, one more answer
+contract VARQHookV2 is VARQHook {
+    constructor(address core) VARQHook(core) {}
+
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
 
 /// @notice The VARQ pool (D107): one `VARQHook` per currency, opened fee 0 and liquidity-free at
 /// genesis, whose `beforeSwap` runs `MetaVifi.expansion` or `contraction` and returns the delta.
@@ -467,17 +479,68 @@ contract VARQHookTest is ForkFixture {
         IPoolManager(Addresses.POOL_MANAGER).initialize(feeBearing, SQRT_PRICE_1_1);
     }
 
-    /// @notice The broadcast route `ProposeCurrencyAdmission` runs: mine against the canonical CREATE2
-    /// proxy, then deploy through the real proxy on the fork, and land on the mined address.
-    function test_hookDeploysThroughTheCanonicalCreate2Proxy() public {
-        (address mined, uint256 salt) =
-            Deploy.mineVARQHook(Addresses.CREATE2_PROXY, Addresses.POOL_MANAGER, address(metaVifi), Addresses.USDC, 0);
-        VARQHook fresh =
-            Deploy.varqHookViaProxy(Addresses.POOL_MANAGER, address(metaVifi), Addresses.USDC, bytes32(salt));
-        assertEq(address(fresh), mined, "at the mined address");
-        assertEq(address(fresh.metaVifi()), address(metaVifi), "naming the core it was mined for");
-        assertEq(address(fresh.usdc()), Addresses.USDC, "and the USDC");
+    /// @notice The hook is a proxy of the factory's VARQ beacon, runs the beacon's logic, and reads the core
+    /// and its USDC from that logic.
+    function test_proxy_runsTheBeaconsLogicForTheBeaconsCore() public {
+        HookBeacon beacon = HookBeacon(factory.varqBeacon());
+        VARQHook fresh = _deployVARQHookFor(metaVifi);
+        (DataTypes.UpgradeKind kind, address core, address logic) = fresh.upgradeId();
+
+        assertEq(uint256(kind), uint256(DataTypes.UpgradeKind.VARQHook), "the VARQ kind");
+        assertEq(core, address(metaVifi), "the core");
+        assertEq(logic, beacon.implementation(), "the beacon's logic");
+        assertTrue(beacon.isProxy(address(fresh)), "listed by the beacon");
+        assertEq(address(fresh.metaVifi()), address(metaVifi), "naming the core");
+        assertEq(address(fresh.usdc()), Addresses.USDC, "and the core's USDC");
         assertEq(fresh.currencyId(), bytes32(0), "and bound to no currency yet");
+    }
+
+    function test_initialize_runsOnceOnAProxyAndNeverOnTheLogic() public {
+        address logic = HookBeacon(factory.varqBeacon()).implementation();
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        varqHook.initialize("");
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        VARQHook(logic).initialize("");
+    }
+
+    /// @notice A VARQ hook has no parameters: initialize reads no config, so a proxy asked for with one is a hook
+    /// like any other, at its own address.
+    function test_initialize_readsNoConfig() public {
+        HookBeacon beacon = HookBeacon(factory.varqBeacon());
+        bytes[2] memory configs = [bytes(hex"00"), abi.encodeCall(IHookLogic.initialize, (""))];
+        for (uint256 i = 0; i < configs.length; i++) {
+            // The beacon checks the address bits before it creates, so the salt is mined for this config.
+            bytes32 initCodeHash = Deploy.hookProxyInitCodeHash(address(beacon), configs[i]);
+            uint256 salt;
+            while (
+                uint160(vm.computeCreate2Address(bytes32(salt), initCodeHash, address(beacon))) & Hooks.ALL_HOOK_MASK
+                    != Deploy.VARQ_HOOK_FLAGS
+            ) salt++;
+
+            VARQHook fresh = VARQHook(beacon.deploy(bytes32(salt), configs[i]));
+
+            assertEq(fresh.currencyId(), bytes32(0), "bound to no currency");
+            assertEq(address(fresh.metaVifi()), address(metaVifi), "it runs the beacon's logic");
+            vm.expectRevert(Initializable.InvalidInitialization.selector);
+            fresh.initialize("");
+        }
+    }
+
+    /// @notice An upgrade of the beacon changes the code of a live hook and keeps its pool key and currency,
+    /// and the pool still swaps.
+    function test_upgrade_keepsTheHooksKeyAndCurrency() public {
+        HookBeacon beacon = HookBeacon(factory.varqBeacon());
+        address next = address(uint160(uint256(keccak256("varq v2")) << 14) | Deploy.VARQ_HOOK_FLAGS);
+        deployCodeTo("test/VARQHook.t.sol:VARQHookV2", abi.encode(address(metaVifi)), next);
+        bytes32 key = PoolId.unwrap(varqHook.poolKey().toId());
+
+        beacon.upgradeTo(next);
+
+        assertEq(VARQHookV2(address(varqHook)).version(), 2, "the proxy runs the new logic");
+        assertEq(PoolId.unwrap(varqHook.poolKey().toId()), key, "the key is kept");
+        assertEq(varqHook.currencyId(), id, "the currency is kept");
+        assertGt(swapper.expand(id, -int256(1_000e6), alice), 0, "and the pool swaps");
     }
 
     /// @notice `bind` is the core's bound factory's, and once.
@@ -494,6 +557,22 @@ contract VARQHookTest is ForkFixture {
         assertEq(fresh.currencyId(), id, "the first binding stands");
     }
 
+    /// @notice A proxy that a currency uses serves no other: the mine passes over it and the deploy refuses its
+    /// salt.
+    function test_varqHook_refusesAProxyThatIsBound() public {
+        HookBeacon beacon = HookBeacon(factory.varqBeacon());
+        (, uint256 salt) = Deploy.mineVARQHook(beacon, 0);
+        VARQHook hook = Deploy.varqHook(beacon, bytes32(salt));
+        vm.prank(address(factory));
+        hook.bind(id);
+
+        (, uint256 next) = Deploy.mineVARQHook(beacon, salt);
+        assertGt(next, salt, "the bound proxy is passed over");
+
+        vm.expectRevert(bytes("hook already bound"));
+        Deploy.varqHook(beacon, bytes32(salt));
+    }
+
     /// @notice Only the core may ask the hook to pay: the callback takes from the PoolManager.
     function test_varqCallback_refusesAnyoneButTheCore() public {
         vm.expectRevert(Errors.VARQ__NotMetaVifi.selector);
@@ -503,39 +582,6 @@ contract VARQHookTest is ForkFixture {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Factory                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @notice The factory reads the VARQ hook's permission bits off its address, as v4 will.
-    function test_createCurrency_refusesAVARQHookWithTheWrongBits() public {
-        address wrong = address(_deployHookFor(SSAMM_A));
-        uint160 expected = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
-        );
-        ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
-            currencyName: "TKN",
-            rwaFiat: Addresses.CNGN,
-            rateSource: _gateFor("TKN"),
-            issuer: issuer,
-            provision: PROVISION / 10,
-            premium: PREMIUM,
-            buffer: BUFFER,
-            gamma: GAMMA,
-            thetaMin: THETA_MIN,
-            alphaBps: ALPHA_BPS,
-            ssammA: SSAMM_A,
-            ssammFee: 0,
-            ssammHook: address(_deployHookFor(SSAMM_A)),
-            varqHook: wrong,
-            vpammFee: 0,
-            vpammTickSpacing: 60
-        });
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Factory__HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
-            )
-        );
-        _admit(p);
-    }
 
     /// @dev A `CurrencyParams` for a second currency that names `varqHook`, everything else valid.
     function _paramsWith(address varqHook) internal returns (ViFiFactory.CurrencyParams memory) {
@@ -559,39 +605,48 @@ contract VARQHookTest is ForkFixture {
         });
     }
 
-    /// @dev A `VARQHook` with the right bits, mined for `metaVifi_` and `usdc_`.
-    function _foreignVARQHook(address metaVifi_, address usdc_) internal returns (address hook_) {
-        (address mined, uint256 salt) =
-            Deploy.mineVARQHook(address(this), Addresses.POOL_MANAGER, metaVifi_, usdc_, hookSalt);
-        hookSalt = salt + 1;
-        hook_ = address(Deploy.varqHook(Addresses.POOL_MANAGER, metaVifi_, usdc_, bytes32(salt)));
-        assertEq(hook_, mined, "the foreign hook deployed at the mined salt");
-    }
-
-    /// @notice The factory refuses a VARQ hook built for another core, whose swaps would run
-    /// against that core's books.
-    function test_createCurrency_refusesAVARQHookBuiltForAnotherCore() public {
-        address otherCore = makeAddr("otherCore");
-        address foreign = _foreignVARQHook(otherCore, Addresses.USDC);
-        assertEq(address(VARQHook(foreign).metaVifi()), otherCore, "not vacuous: it names the other core");
-        ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                Errors.Factory__VARQHookMetaVifiMismatch.selector, foreign, otherCore, address(metaVifi)
-            )
-        );
+    /// @notice The factory takes a VARQ hook only from the VARQ beacon's own list: an ssAMM proxy, with
+    /// other permission bits, is not on it.
+    function test_createCurrency_refusesAnSsammHookAsTheVARQHook() public {
+        address wrong = address(_deployHookFor(SSAMM_A));
+        ViFiFactory.CurrencyParams memory p = _paramsWith(wrong);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__HookNotProxy.selector, wrong));
         _admit(p);
     }
 
-    /// @notice The factory refuses a VARQ hook built for another USDC, which would read every swap
-    /// as a contraction and never find its pool's dollar leg.
-    function test_createCurrency_refusesAVARQHookBuiltForAnotherUsdc() public {
-        address otherUsdc = makeAddr("otherUsdc");
-        address foreign = _foreignVARQHook(address(metaVifi), otherUsdc);
-        assertEq(address(VARQHook(foreign).usdc()), otherUsdc, "not vacuous: it names the other USDC");
+    /// @notice A beacon of anyone's, with this core, kind, bits and logic, builds hooks that look the same and
+    /// are not the factory's: its owner could give them other code later.
+    function test_createCurrency_refusesAProxyOfAnotherVARQBeacon() public {
+        address logic = HookBeacon(factory.varqBeacon()).implementation();
+        HookBeacon rival = Deploy.varqHookBeacon(address(metaVifi), logic);
+        (, uint256 salt) = Deploy.mineVARQHook(rival, 0);
+        address foreign = address(Deploy.varqHook(rival, bytes32(salt)));
         ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__HookNotProxy.selector, foreign));
+        _admit(p);
+    }
+
+    /// @notice A proxy of the factory's own beacon that someone else built runs the same logic, but the beacon
+    /// did not list it, and its creator could have seeded its storage with anything.
+    function test_createCurrency_refusesALookAlikeProxyOfTheVARQBeacon() public {
+        address beacon = factory.varqBeacon();
+        address lookAlike = address(uint160(uint256(keccak256("look-alike proxy")) << 14) | Deploy.VARQ_HOOK_FLAGS);
+        deployCodeTo(
+            "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol:BeaconProxy",
+            abi.encode(beacon, abi.encodeCall(IHookLogic.initialize, (""))),
+            lookAlike
+        );
+        assertEq(address(VARQHook(lookAlike).metaVifi()), address(metaVifi), "it names the core");
+        ViFiFactory.CurrencyParams memory p = _paramsWith(lookAlike);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Factory__HookNotProxy.selector, lookAlike));
+        _admit(p);
+    }
+
+    /// @notice A hook that already serves a currency cannot open a second one.
+    function test_createCurrency_refusesAVARQHookAlreadyBoundToACurrency() public {
+        ViFiFactory.CurrencyParams memory p = _paramsWith(address(varqHook));
         vm.expectRevert(
-            abi.encodeWithSelector(Errors.Factory__VARQHookUsdcMismatch.selector, foreign, otherUsdc, Addresses.USDC)
+            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(Errors.VARQ__AlreadyInitialized.selector))
         );
         _admit(p);
     }

@@ -10,7 +10,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 
 /// @notice Genesis of a ViFi deployment, in one broadcast: the eight delegatecalled libraries,
-/// `VifiGovernance`, the `MetaVifi` singleton, the vpAMM door, the `ViFiFactory` bound to it,
+/// `VifiGovernance`, the `MetaVifi` singleton, the ssAMM, VARQ and vpAMM logic with a `HookBeacon` each, the
+/// vpAMM door, the `ViFiFactory` bound to them,
 /// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, and the `VifiUSDC`
 /// share vault bound by `setVault`, and the chain's `OracleGate` with its Curator and Guardian doors mapped.
 /// Its last calls sweep every role to `[governance.<chainId>]`. No AYC venue is listed here --
@@ -137,6 +138,12 @@ contract DeployVifi is Script {
         console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - implementation.code.length);
         console.log("UpgradeTimelock:  %s", address(g.upgradeTimelock));
         console.log("  delay:          %s seconds", g.upgradeTimelock.getMinDelay());
+        console.log("ssAMM beacon:     %s", address(g.ssammBeacon));
+        console.log("  logic:          %s", g.ssammBeacon.implementation());
+        console.log("VARQ beacon:      %s", address(g.varqBeacon));
+        console.log("  logic:          %s", g.varqBeacon.implementation());
+        console.log("vpAMM beacon:     %s", address(g.vpammBeacon));
+        console.log("  logic:          %s", g.vpammBeacon.implementation());
         console.log("vpAMM door:       %s", g.door);
         console.log("ViFiFactory:      %s", address(g.factory));
         console.log("VifiKeeper:       %s", address(g.keeper));
@@ -214,6 +221,12 @@ contract DeployVifi is Script {
         string memory path = string.concat(OUTPUT_DIR, "vifi.chain_", vm.toString(block.chainid), ".json");
         vm.serializeAddress("report", "vifi_governance", address(g.governance));
         vm.serializeAddress("report", "meta_vifi", address(g.metaVifi));
+        vm.serializeAddress("report", "ssamm_beacon", address(g.ssammBeacon));
+        vm.serializeAddress("report", "ssamm_logic", g.ssammBeacon.implementation());
+        vm.serializeAddress("report", "varq_beacon", address(g.varqBeacon));
+        vm.serializeAddress("report", "varq_logic", g.varqBeacon.implementation());
+        vm.serializeAddress("report", "vpamm_beacon", address(g.vpammBeacon));
+        vm.serializeAddress("report", "vpamm_logic", g.vpammBeacon.implementation());
         vm.serializeAddress("report", "vpamm_door", g.door);
         vm.serializeAddress("report", "vifi_factory", address(g.factory));
         vm.serializeAddress("report", "vifi_keeper", address(g.keeper));

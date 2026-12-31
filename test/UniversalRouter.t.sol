@@ -21,6 +21,7 @@ import {IV4Quoter} from "v4-periphery/src/interfaces/IV4Quoter.sol";
 import {IImmutableState} from "v4-periphery/src/interfaces/IImmutableState.sol";
 import {IV4Router} from "v4-periphery/src/interfaces/IV4Router.sol";
 import {IAllowanceTransfer} from "v4-periphery/lib/permit2/src/interfaces/IAllowanceTransfer.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 
 /// @notice The one entry point of Uniswap's stock Universal Router this suite drives.
 /// @dev Declared here because the universal-router source is not vendored.
@@ -400,9 +401,13 @@ contract UniversalRouterTest is ForkFixture {
         DataTypes.Currency memory c = metaVifi.currency(id);
         vm.snapshotValue("MetaVifi bytecode size", CoreProxy.implementationOf(address(metaVifi)).code.length);
         vm.snapshotValue("VifiKeeper bytecode size", address(keeper).code.length);
-        vm.snapshotValue("VARQHook bytecode size", address(varqHook).code.length);
-        vm.snapshotValue("vpAMMHook bytecode size", address(vpammDoor).code.length);
-        vm.snapshotValue("ssAMMHook bytecode size", address(c.ssammKey.hooks).code.length);
+        // The three hooks are proxies of their beacons, so the sizes recorded are their logics'.
+        (,, address vpammLogic_) = vpammDoor.upgradeId();
+        vm.snapshotValue("vpAMMHook bytecode size", vpammLogic_.code.length);
+        (,, address varqLogic_) = varqHook.upgradeId();
+        vm.snapshotValue("VARQHook bytecode size", varqLogic_.code.length);
+        (,, address ssammLogic_) = ssAMMHook(address(c.ssammKey.hooks)).upgradeId();
+        vm.snapshotValue("ssAMMHook bytecode size", ssammLogic_.code.length);
         vm.snapshotValue("ViFiFactory bytecode size", address(factory).code.length);
     }
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
+
 library Errors {
     error Vault__InvalidController(address controller);
     error Vault__ReceiverIsVault(address receiver);
@@ -262,17 +264,36 @@ library Errors {
     /// and zero is what a missing config key parses to.
     error Factory__FeeCeilingOutOfRange(uint256 maxGamma);
     error Factory__AlphaShareOutOfRange(uint256 alphaBps);
-    /// @notice The vpAMM door was built for a different core, so it would refuse this core's
-    /// genesis depth and every vpAMM swap.
+    /// @notice DEPRECATED: the factory admits only a proxy of its vpAMM beacon - see Factory__HookNotProxy
     error Factory__vpAMMHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
-    /// @notice The VARQ hook was built for a core other than this factory's.
+    /// @notice DEPRECATED: the factory admits only a proxy of its VARQ beacon - see Factory__HookNotProxy
     error Factory__VARQHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
-    /// @notice The VARQ hook was built for a USDC other than the core's.
+    /// @notice DEPRECATED: the factory admits only a proxy of its VARQ beacon - see Factory__HookNotProxy
     error Factory__VARQHookUsdcMismatch(address hook, address hookUsdc, address usdc);
+    /// @notice A hook beacon was built for a core other than this factory's.
+    error Factory__BeaconMetaVifiMismatch(address beacon, address beaconMetaVifi, address metaVifi);
+    /// @notice A hook beacon was built for another kind of contract than the hook it is meant to deploy.
+    error Factory__BeaconKindMismatch(address beacon, DataTypes.UpgradeKind kind, DataTypes.UpgradeKind expected);
+    /// @notice The hook was not deployed by the factory's beacon for that kind of hook.
+    error Factory__HookNotProxy(address hook);
 
     error Lens__ZeroMetaVifi();
 
     error Token__NotMetaVifi();
+
+    /// @notice An upgrade of a contract around the core was called by an account other than the core's upgrader
+    error Upgrade__NotAuthorized(address caller, bytes4 selector);
+    /// @notice An upgrade of a contract around the core was called inside an open v4 lock
+    error Upgrade__DuringLock();
+    /// @notice The new address answers with the identity of another address, as a proxy of logic does
+    error Upgrade__DelegatedLogic(address logic);
+    /// @notice The new logic is made for another kind of contract, or a logic contract is built with no kind
+    error Upgrade__WrongKind(DataTypes.UpgradeKind kind);
+    /// @notice The new logic was built with another core
+    error Upgrade__WrongCore(address core);
+
+    /// @notice A hook logic or a hook proxy address does not carry its beacon's v4 permission bits
+    error HookBeacon__WrongFlags(address account);
 
     /// @notice varqCallback was called by an address other than the core
     error VARQ__NotMetaVifi();
@@ -289,22 +310,24 @@ library Errors {
 
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
+    /// @notice DEPRECATED: the core is fixed in the hook's logic, so a bind names no core
     error ssAMM__ZeroMetaVifi();
     error ssAMM__NotKeeper();
     error ssAMM__NothingEscrowed();
     error ssAMM__EscrowRefused();
     error ssAMM__ZeroAmplification();
-    /// @notice A pool naming this hook was initialized by an address other than the core's bound factory
+    /// @notice A pool naming this hook was initialized, or the hook was bound, by an address other than the core's
+    /// bound factory
     error ssAMM__NotFactory();
     error ssAMM__NoLiquidityToAdd();
     error ssAMM__InsufficientShares();
     error ssAMM__UnsupportedDecimals(address token, uint8 tokenDecimals);
     /// @notice bindCurrency was called a second time
     error ssAMM__AlreadyBound();
-    /// @notice bindCurrency was called by an address other than the one that initialized this hook's pool
+    /// @notice DEPRECATED: bindCurrency admits the core's bound factory - see ssAMM__NotFactory
     error ssAMM__NotInitializer();
     /// @notice A function only the core may call was called by someone else. An unbound hook refuses every
-    /// caller, since its core is still zero
+    /// caller, the core included
     error ssAMM__NotMetaVifi();
     /// @notice The hook was asked to run a PoolManager callback; it never opens a lock of its own
     error ssAMM__NoUnlock();

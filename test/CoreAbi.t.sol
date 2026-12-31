@@ -7,8 +7,8 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
-/// @notice The core's selectors and return sizes that contracts with no upgrade path have built in: the three hooks,
-/// the factory, the keeper, the vault and the venue adapters
+/// @notice The core's selectors and return sizes that other contracts have built in: the three hooks, the factory,
+/// the keeper, the vault and the venue adapters. An upgrade of the core does not change them with it
 /// @dev Every selector and size is a literal, taken from `cast sig` of the signature beside it. A selector read off
 /// MetaVifi would follow a changed signature and prove nothing. Each call goes to a live core through its proxy: a
 /// gated function must answer with its own refusal, which a missing selector cannot (the core has no fallback, so an
@@ -71,6 +71,7 @@ contract CoreAbiTest is ForkFixture {
         _checkKeeper();
         _checkVault();
         _checkAdapters();
+        _checkUpgradeAuthority();
     }
 
     /// @dev VARQHook, ssAMMHook and vpAMMHook
@@ -158,6 +159,11 @@ contract CoreAbiTest is ForkFixture {
 
     function _checkAdapters() internal view {
         _read(0xcbe70a4a, abi.encode(stranger), WORD); // gainCeilingBps(address)
+    }
+
+    /// @dev The upgrade authority of the contracts around the core. A core without it would stop their upgrades
+    function _checkUpgradeAuthority() internal view {
+        assertEq(_addressAt(_read(0xaf269745, "", WORD), 0), address(this), "upgrader()");
     }
 
     /// @dev A view answers with exactly length bytes

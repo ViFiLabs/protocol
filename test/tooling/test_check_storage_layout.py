@@ -2,6 +2,7 @@ import contextlib
 import copy
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,67 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tooling"))
 import check_storage_layout as layout
+from check_event_surface import strip_comments
+
+DECLARATION = re.compile(r"(abstract\s+)?\bcontract\s+(\w+)\s+is\s+([^{]*)\{")
+# The tests here read base names, so none of these may be imported under another name.
+ALIASED_BASE = re.compile(r"\b(UUPSUpgradeable|Initializable|LogicId|UUPSLogic)\s+as\s+\w+")
+# The contracts that may define upgradeToAndCall: the core, and the zk verifier, which guards it against reentry.
+UPGRADE_ENTRY_OWNERS = {"MetaVifi", "OracleZk"}
+
+
+def upgrade_faults(files):
+    """What in files could replace or lose the upgrade entry or the closed initializer of an upgradeable contract.
+    files maps a path under src/ to its text."""
+    faults = []
+    for path, text in files.items():
+        code = strip_comments(text)
+        for alias in ALIASED_BASE.findall(code):
+            faults.append(f"{path}: imports {alias} under another name")
+        if "ERC1967Utils" in code:
+            faults.append(f"{path}: names ERC1967Utils, which sets an implementation with no check")
+        for function in ("_disableInitializers", "_checkProxy"):
+            if re.search(rf"\bfunction\s+{function}\b", code):
+                faults.append(f"{path}: replaces {function}")
+        if not path.startswith("interfaces/") and re.search(r"\bfunction\s+upgradeToAndCall\b", code):
+            if Path(path).stem not in UPGRADE_ENTRY_OWNERS:
+                faults.append(f"{path}: defines upgradeToAndCall")
+            elif "super.upgradeToAndCall(" not in code:
+                faults.append(f"{path}: replaces upgradeToAndCall without calling the base one")
+    return faults
+
+
+def declarations(sources):
+    """Each contract in sources that names a base: whether it can be deployed, and the names in its base list."""
+    declared = {}
+    for source in sources:
+        for abstract, name, bases in DECLARATION.findall(strip_comments(source)):
+            declared[name] = (not abstract, set(re.findall(r"\w+", bases)))
+    return declared
+
+
+def proxied_contracts(sources):
+    """The deployable contracts in sources that take OpenZeppelin's initializer or a logic identity, themselves or
+    through a base declared in sources. Each of them runs behind a proxy."""
+    declared = declarations(sources)
+    marked = {"Initializable", "UUPSUpgradeable", "LogicId"}
+    while True:
+        more = {name for name, (_, bases) in declared.items() if bases & marked} - marked
+        if not more:
+            return {name for name, (deployable, _) in declared.items() if deployable and name in marked}
+        marked |= more
+
+
+def src_files():
+    """The text of every first-party source, by its path under src/."""
+    src = ROOT / "src"
+    return {source.relative_to(src).as_posix(): source.read_text(encoding="utf-8") for source in src.rglob("*.sol")
+            if "mocks" not in source.parts}
+
+
+def sources():
+    """The text of every first-party source."""
+    return list(src_files().values())
 
 
 def word(label="uint256"):
@@ -35,12 +97,18 @@ def row(label, slot, kind):
     return {"label": label, "slot": slot, "offset": 0, "type": kind}
 
 
-def snapshot(*kinds, namespace=None):
-    core = [row(label, slot, kind) for slot, (label, kind) in enumerate(kinds)]
+def entry(*kinds, namespace=None):
+    """One contract's part of a snapshot."""
+    storage = [row(label, slot, kind) for slot, (label, kind) in enumerate(kinds)]
     namespaces = {}
     if namespace is not None:
         namespaces["vifi.storage.S"] = {"location": "0x01", "struct": namespace}
-    return {"core": core, "namespaces": namespaces}
+    return {"storage": storage, "namespaces": namespaces}
+
+
+def snapshot(*kinds, namespace=None):
+    """A snapshot of the core alone."""
+    return {"MetaVifi": entry(*kinds, namespace=namespace)}
 
 
 def swap_rows(rows, first, second):
@@ -59,21 +127,36 @@ class BaselineTest(unittest.TestCase):
         return copy.deepcopy(self.baseline)
 
     def core(self, snapshot_, label):
-        return next(entry for entry in snapshot_["core"] if entry["label"] == label)
+        return next(item for item in snapshot_["MetaVifi"]["storage"] if item["label"] == label)
 
     def test_the_baseline_matches_itself(self):
         self.assertEqual(layout.compare(self.baseline, self.changed()), [])
 
+    def test_the_baseline_holds_one_entry_for_each_named_contract(self):
+        self.assertEqual(sorted(self.baseline), sorted(layout.CONTRACTS))
+
+    def test_every_registry_target_ends_with_its_key(self):
+        for name, (target, _) in layout.CONTRACTS.items():
+            self.assertTrue(target.endswith(f".sol:{name}"), f"{name} is checked against {target}")
+
+    def test_every_initializable_contract_under_src_is_named(self):
+        found = proxied_contracts(sources())
+        self.assertIn("MetaVifi", found)
+        self.assertEqual(sorted(found - set(layout.CONTRACTS)), [])
+
     def test_the_baseline_covers_every_namespaced_struct_under_src(self):
         declared = layout.namespaces(ROOT)
         self.assertEqual(sorted(declared), ["vifi.storage.AycLib", "vifi.storage.OtcLib"])
+        recorded = {}
+        for contract in self.baseline.values():
+            recorded.update(contract["namespaces"])
         for identifier, (name, location) in declared.items():
-            entry = self.baseline["namespaces"][identifier]
-            self.assertEqual((entry["struct"]["type"], entry["location"]), (name, location))
+            found = recorded[identifier]
+            self.assertEqual((found["struct"]["type"], found["location"]), (name, location))
 
     def test_two_swapped_core_variables_are_refused(self):
         new = self.changed()
-        swap_rows(new["core"], "defendWindowStartOf", "rentPerShare")
+        swap_rows(new["MetaVifi"]["storage"], "defendWindowStartOf", "rentPerShare")
         errors = layout.compare(self.baseline, new)
         self.assertTrue(any("MetaVifi.defendWindowStartOf: slot 13 offset 0 now holds rentPerShare" in error
                             for error in errors), errors)
@@ -97,8 +180,48 @@ class BaselineTest(unittest.TestCase):
 
     def test_a_variable_added_after_the_last_one_passes(self):
         new = self.changed()
-        new["core"].append(row("added", new["core"][-1]["slot"] + 1, word()))
+        storage = new["MetaVifi"]["storage"]
+        storage.append(row("added", storage[-1]["slot"] + 1, word()))
         self.assertEqual(layout.compare(self.baseline, new), [])
+
+
+class UpgradeBaseTest(unittest.TestCase):
+    def test_only_the_core_and_the_shared_base_take_uups_upgrades_directly(self):
+        direct = {name for name, (_, bases) in declarations(sources()).items() if "UUPSUpgradeable" in bases}
+        self.assertEqual(sorted(direct), ["MetaVifi", "UUPSLogic"])
+
+    def test_no_source_can_replace_the_upgrade_entry_or_open_an_initializer(self):
+        self.assertEqual(upgrade_faults(src_files()), [])
+
+    def test_a_contract_that_defines_the_upgrade_entry_is_refused(self):
+        entry = "function upgradeToAndCall(address a, bytes memory d) public payable override "
+        good = entry + "{ super.upgradeToAndCall(a, d); }"
+        self.assertEqual(upgrade_faults({"oracle/OracleZk.sol": good, "MetaVifi.sol": good}), [])
+        self.assertEqual(upgrade_faults({"VifiKeeper.sol": good}), ["VifiKeeper.sol: defines upgradeToAndCall"])
+        self.assertEqual(upgrade_faults({"oracle/OracleZk.sol": entry + "{}"}),
+                         ["oracle/OracleZk.sol: replaces upgradeToAndCall without calling the base one"])
+        self.assertEqual(upgrade_faults({"interfaces/IUpgrade.sol": entry + ";", "A.sol": "// " + good}), [])
+
+    def test_the_other_ways_around_the_base_are_refused(self):
+        self.assertEqual(upgrade_faults({"A.sol": 'import {ERC1967Utils} from "x.sol";'}),
+                         ["A.sol: names ERC1967Utils, which sets an implementation with no check"])
+        for function in ("_disableInitializers", "_checkProxy"):
+            self.assertEqual(upgrade_faults({"A.sol": f"function {function}() internal override {{}}"}),
+                             [f"A.sol: replaces {function}"])
+        for name in ("UUPSUpgradeable", "Initializable", "LogicId", "UUPSLogic"):
+            self.assertEqual(upgrade_faults({"A.sol": f'import {{{name} as Base}} from "x.sol";'}),
+                             [f"A.sol: imports {name} under another name"])
+
+
+class ProxiedContractsTest(unittest.TestCase):
+    def test_a_contract_that_inherits_the_initializer_through_a_base_is_found(self):
+        base = "abstract contract GateStorage is IGate, Initializable {}"
+        middle = "abstract contract GateBase is GateStorage {}"
+        leaves = "contract Gate is GateBase {} contract Plain is IGate {} // contract Note is Initializable {}"
+        self.assertEqual(proxied_contracts([leaves, middle, base]), {"Gate"})
+
+    def test_a_contract_with_a_logic_identity_is_found(self):
+        self.assertEqual(proxied_contracts(["contract Hook is BaseHook, LogicId {}"]), {"Hook"})
 
 
 class CompareTest(unittest.TestCase):
@@ -117,13 +240,13 @@ class CompareTest(unittest.TestCase):
 
     def test_a_variable_that_moves_within_its_slot_is_refused(self):
         new = snapshot(("a", word()))
-        new["core"][0]["offset"] = 1
+        new["MetaVifi"]["storage"][0]["offset"] = 1
         self.assertRefused(snapshot(("a", word())), new, "moved from slot 0 offset 0 to slot 0 offset 1")
 
     def test_a_struct_held_inline_must_not_grow(self):
         old = snapshot(("s", struct(("x", word()))), ("a", word()))
         new = snapshot(("s", struct(("x", word()), ("y", word()))), ("a", word()))
-        new["core"][1]["slot"] = 1
+        new["MetaVifi"]["storage"][1]["slot"] = 1
         self.assertRefused(old, new, "MetaVifi.s: resized from 32 to 64 bytes")
 
     def test_a_struct_held_in_an_array_must_not_grow(self):
@@ -150,11 +273,23 @@ class CompareTest(unittest.TestCase):
 
     def test_a_moved_namespace_is_refused(self):
         new = snapshot(namespace=struct(("x", word())))
-        new["namespaces"]["vifi.storage.S"]["location"] = "0x02"
+        new["MetaVifi"]["namespaces"]["vifi.storage.S"]["location"] = "0x02"
         self.assertRefused(snapshot(namespace=struct(("x", word()))), new, "location changed from 0x01 to 0x02")
 
     def test_a_removed_namespace_is_refused(self):
         self.assertRefused(snapshot(namespace=struct(("x", word()))), snapshot(), "erc7201:vifi.storage.S: removed")
+
+    def test_each_contract_is_compared_with_its_own_entry(self):
+        old = {"A": entry(("a", word())), "B": entry(("b", word()))}
+        new = {"A": entry(("a", word())), "B": entry(("b", word("address")))}
+        self.assertEqual(layout.compare(old, new), ["B.b: retyped from uint256 to address"])
+
+    def test_a_contract_that_is_no_longer_checked_is_refused(self):
+        old = {"A": entry(("a", word())), "B": entry()}
+        self.assertRefused(old, {"A": entry(("a", word()))}, "B: in the baseline and not in CONTRACTS")
+
+    def test_a_newly_named_contract_has_no_rows_to_keep(self):
+        self.assertEqual(layout.compare({"A": entry()}, {"A": entry(), "B": entry(("b", word()))}), [])
 
 
 class ReadTest(unittest.TestCase):
@@ -178,9 +313,29 @@ class ReadTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "NewLib.sol: expected one namespaced struct"):
                 layout.namespaces(tmp)
 
-    def test_a_namespaced_struct_with_no_variable_in_the_harness_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "declares no variable of struct AycLib.AycStorage"):
-            layout.snapshot(ROOT, {"storage": [], "types": {}}, {"storage": [], "types": {}})
+    def test_a_namespaced_struct_with_no_variable_in_any_harness_is_refused(self):
+        empty = {"storage": [], "types": {}}
+        with self.assertRaisesRegex(ValueError, "declares a variable of struct AycLib.AycStorage"):
+            layout.snapshot(ROOT, {"A": (empty, empty), "B": (empty, None)})
+
+    def test_a_contract_holds_the_namespaces_its_own_harness_declares(self):
+        harness = {"storage": [], "types": {}}
+        for index, name in enumerate(("AycLib.AycStorage", "OtcLib.OtcStorage")):
+            harness["storage"].append({"label": f"s{index}", "slot": str(index), "offset": 0, "type": f"t{index}"})
+            harness["types"][f"t{index}"] = {"label": f"struct {name}", "encoding": "inplace", "numberOfBytes": "32"}
+        # forge prints no types for a contract with no storage.
+        no_storage = {"storage": [], "types": None}
+        found = layout.snapshot(ROOT, {"A": (no_storage, harness), "B": (no_storage, None)})
+        self.assertEqual(sorted(found["A"]["namespaces"]), ["vifi.storage.AycLib", "vifi.storage.OtcLib"])
+        self.assertEqual(found["B"], {"storage": [], "namespaces": {}})
+
+    def test_every_named_contract_and_harness_is_inspected(self):
+        contracts = {"A": ("src/A.sol:A", "test/H.sol:H"), "B": ("src/B.sol:B", None)}
+        with mock.patch.object(layout, "CONTRACTS", contracts), \
+                mock.patch.object(layout, "inspect", side_effect=lambda root, forge, target: target), \
+                mock.patch.object(layout, "snapshot", side_effect=lambda root, inspected: inspected):
+            self.assertEqual(layout.build(ROOT, "forge"),
+                             {"A": ("src/A.sol:A", "test/H.sol:H"), "B": ("src/B.sol:B", None)})
 
 
 class MainTest(unittest.TestCase):
@@ -196,8 +351,7 @@ class MainTest(unittest.TestCase):
     def run_main(self, current, *args):
         """The exit code of main() over a build that gives `current`."""
         output = io.StringIO()
-        with mock.patch.object(layout, "ROOT", self.root), mock.patch.object(layout, "inspect"), \
-                mock.patch.object(layout, "snapshot", return_value=current), \
+        with mock.patch.object(layout, "ROOT", self.root), mock.patch.object(layout, "build", return_value=current), \
                 mock.patch.object(sys, "argv", ["check_storage_layout.py", *args]), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             try:
@@ -244,6 +398,49 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.run_main(self.old, "--init")[0], 2)
         self.assertEqual(self.run_main(self.old, "--write", "--init")[0], 0)
         self.assertEqual(self.run_main(self.old)[0], 0)
+
+    def test_a_newly_named_contract_records_its_first_baseline_only_with_init(self):
+        both = {**self.old, "Proxied": entry(("c", word()))}
+        before = self.path.read_bytes()
+        for args in ([], ["--write"]):
+            code, output = self.run_main(both, *args)
+            self.assertEqual(code, 1)
+            self.assertIn("no baseline of Proxied", output)
+            self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.run_main(both, "--write", "--init")[0], 0)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), both)
+        self.assertEqual(self.run_main(both)[0], 0)
+
+    def test_init_does_not_let_a_recorded_contract_change(self):
+        reordered = {**snapshot(("b", word("address")), ("a", word())), "Proxied": entry()}
+        before = self.path.read_bytes()
+        code, output = self.run_main(reordered, "--write", "--init")
+        self.assertEqual(code, 1)
+        self.assertIn("only appended rows are allowed", output)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_init_does_not_drop_a_recorded_contract(self):
+        before = self.path.read_bytes()
+        code, output = self.run_main({"Proxied": entry()}, "--write", "--init")
+        self.assertEqual(code, 1)
+        self.assertIn("MetaVifi: in the baseline and not in CONTRACTS", output)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_a_variable_in_a_contract_with_no_storage_is_an_append(self):
+        self.path.write_text(json.dumps({"Proxied": entry()}), encoding="utf-8")
+        grown = {"Proxied": entry(("a", word()))}
+        code, output = self.run_main(grown)
+        self.assertEqual(code, 1)
+        self.assertIn("record them with --write", output)
+        self.assertEqual(self.run_main(grown, "--write")[0], 0)
+        self.assertEqual(self.run_main(grown)[0], 0)
+
+    def test_against_reports_a_contract_the_live_release_does_not_hold(self):
+        live = self.root / "live.json"
+        live.write_text(json.dumps(self.old), encoding="utf-8")
+        code, output = self.run_main({**self.old, "Proxied": entry()}, "--against", str(live))
+        self.assertEqual(code, 0)
+        self.assertIn("holds no Proxied: not checked", output)
 
 
 if __name__ == "__main__":

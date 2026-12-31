@@ -218,17 +218,20 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
    `MetaVifi` logic contract, which takes the governance and the timelock as immutables, and the
    `ERC1967Proxy` over it, initialized in the same transaction. **The proxy is the core**: every later address,
    binding and `CORE=` argument means the proxy;
-4. the vpAMM door, `vpAMMHook`, mined against the core's address (D108): one hook for every
-   currency's vpAMM, admitting only the core and trading on its own reserve ledger;
-5. `ViFiFactory(core, max_gamma, door)`, which checks the door's bits and core;
-6. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
-7. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
-8. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
-   (a bound vault takes deposits from anyone, so the fees go in first);
-9. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
+4. the three hook logics, `ssAMMHook`, `VARQHook` and `vpAMMHook`, each built against the core's address and
+   mined to its permission bits, and a `HookBeacon` for each. Every hook is a `BeaconProxy` of its beacon;
+5. the vpAMM door, the proxy that the vpAMM beacon deploys (D108): one hook for every currency's vpAMM,
+   admitting only the core and trading on its own reserve ledger;
+6. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
    registration, proof-request, guard and re-anchor doors to the Curator and its re-anchor approval
    door to the Guardian;
-10. `sweepRoles`: each role granted to its Safe at delay 0, the deploy key revoked, Admin last.
+7. `ViFiFactory(core, max_gamma, door, gate, ssammBeacon, varqBeacon, vpammBeacon)`, which checks each
+   beacon's core, kind and permission bits, and that the door is a proxy of the vpAMM beacon;
+8. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
+9. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
+10. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
+    (a bound vault takes deposits from anyone, so the fees go in first);
+11. `sweepRoles`: each role granted to its Safe at delay 0, the deploy key revoked, Admin last.
 
 No AYC venue is listed here. Listing is the Curator's own door (`listAdapter`), several venues at
 once rather than a single one-shot bind, and a step on its own: Step 3, below.
@@ -264,12 +267,13 @@ the receipts so far and what is pending, and `make verify-genesis` reports it as
 | Last confirmed transaction | What exists | Who can act |
 |---|---|---|
 | none, or only libraries | Libraries (inert, the next run reuses them) | Nobody |
-| `VifiGovernance`, the timelock, `MetaVifi`, `ERC1967Proxy`, `vpAMMHook`, `ViFiFactory` | Governance and core, nothing bound | The deploy key holds all five roles |
+| `VifiGovernance`, the timelock, `MetaVifi`, `ERC1967Proxy`, the hook logics, the `HookBeacon`s, the vpAMM `BeaconProxy` | Governance, core and hooks, nothing bound | The deploy key holds all five roles |
+| `OracleGate`, the first `setTargetFunctionRole` | Gate doors mapped to the Curator; `approveAnchorReset` still at its default role, the Admin's | Same |
+| the second `setTargetFunctionRole` | `approveAnchorReset` mapped to the Guardian | Same |
+| `ViFiFactory` | Factory deployed, not bound | Same |
 | `bindMetaVifi`, `setFactory` | Factory bound | Same |
 | `VifiKeeper`, `bindKeeper`, `setKeeper` | Keeper bound | Same |
 | `VifiUSDC`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |
-| `OracleGate`, the first `setTargetFunctionRole` | Gate doors mapped to the Curator; `approveAnchorReset` still at its default role, the Admin's | Same |
-| the second `setTargetFunctionRole` | `approveAnchorReset` mapped to the Guardian | Same |
 | the `grantRole` and `revokeRole` calls | Roles moving to the Safes | The deploy key and a Safe can both hold a role until the last revoke |
 
 Resume. Do not start again:
@@ -639,9 +643,11 @@ nothing and sends no transaction, for any Issuer. It writes two files under `out
 - **The hooks are recomputed before anything is signed.** The script rebuilds each hook's CREATE2
   address from the first-party initcode, the currency file and the salt `deploy-currency-hooks`
   printed (`SSAMM_SALT`, `VARQ_SALT`), and refuses to sign when either differs from `SSAMM_HOOK` or
-  `VARQ_HOOK`. The core and the factory take a hook's own getters as proof of its code, so this check
-  is what ties the Issuer's signature to first-party hooks. The Issuer runs it on its own machine,
-  from a clean checkout of the release tag, and does not rely on the Curator's proposal for it.
+  `VARQ_HOOK`. Both hooks are proxies, so an address does not fix the code. The script also compares
+  each of the factory's two beacons, and each beacon's logic, with this checkout's build, and reads
+  the amplification and the commitment lock from the ssAMM proxy. This check is what ties the Issuer's
+  signature to first-party hooks. The Issuer runs it on its own machine, from a clean checkout of
+  the release tag, and does not rely on the Curator's proposal for it.
 - **The amounts** are two caps, `usdcAmount` and `rwaAmount`. Genesis pulls exactly
   `GenesisMath.issuerUsdc` of USDC and `ViFiFactory.seedAmounts` of rwaFiat. The USDC is first, so
   it is on the core before the rwaFiat token's `transferFrom` runs.
@@ -687,13 +693,11 @@ The console output gives the Safe, chain ID, call targets and arguments, source 
 of the protocol and currency config text. The batch description carries the same source commit and
 config hash: signers compare them with this output, so an older import is not executed by mistake.
 
-**If `deploy-currency-hooks` reverts with `"create2 proxy"`, someone copied its calldata from the
-mempool and deployed first** (vifi#249): rerun with `SSAMM_SALT`/`VARQ_SALT` set to the salts the
-failed attempt printed. `DeployCurrencyHooks` skips mining and reuses that exact address, since
-CREATE2 ties it to the same salt and initcode, so whatever is already there is byte-identical to
-what this call would have deployed. Nobody but the core's factory can open a pool on either hook, so
-the front-runner cannot bind it. A rerun refuses with `"hook already bound"` only when the salt
-belongs to a hook an earlier currency already uses; rerun with `SSAMM_SALT=0` to mine a fresh one.
+**A copied hook deploy does not revert `deploy-currency-hooks`.** Each hook is a proxy of its beacon, and
+the beacon returns the proxy it already has at that salt. Nobody but the core's factory can open a pool on
+either hook, so the front-runner cannot bind it. Both salt searches start from the currency's name, so a
+rerun finds an unbound proxy again. A search passes over a proxy that a currency already uses,
+and an ssAMM proxy that holds other parameters, so read the printed salts.
 
 **Every currency reuses `DeployCurrencyHooks`, so `broadcast/DeployCurrencyHooks.s.sol/<chainId>/
 run-latest.json` is overwritten by the next currency's run** (vifi#247). `deploy-currency-hooks`
