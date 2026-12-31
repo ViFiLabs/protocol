@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {OracleZkStorage} from "src/oracle/OracleZkStorage.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
@@ -9,6 +9,7 @@ import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {UUPSLogic} from "src/utils/UUPSLogic.sol";
 
 /*
   ___                 _      ______ _
@@ -17,7 +18,7 @@ import {Errors} from "src/utils/Errors.sol";
 | |_| | | | (_| | (__| |  __// /_ |   <
  \___/|_|  \__,_|\___|_|\___/____||_|\_\
 */
-contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
+contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuardTransient, UUPSLogic {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Modifiers Definition                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -27,17 +28,22 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     }
 
     function _onlyGate() internal view {
-        require(msg.sender == i_gate, Errors.OracleZk__OnlyGate(msg.sender));
+        require(msg.sender == s_gate, Errors.OracleZk__OnlyGate(msg.sender));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                               Constructor                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    constructor() OracleZkStorage() {}
+    constructor(address _core) UUPSLogic(_core, DataTypes.UpgradeKind.OracleZk) {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                            External functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /// @inheritdoc IOracleZk
+    function initialize() external initializer {
+        s_gate = msg.sender;
+    }
+
     /// @inheritdoc IOracleZk
     function registerProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request)
         external
@@ -87,7 +93,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         uint256 observedAt = _observedAt(proof.claimInfo.context, publishedAt, request);
         // Proofs are ordered against the newest print the gate accepted, not against the stored print. A stored
         // print the gate rejected must not block an older proof it has not judged.
-        uint64 floor = IOracleGate(i_gate).lastAcceptedPublishedAt(currencyId);
+        uint64 floor = IOracleGate(s_gate).lastAcceptedPublishedAt(currencyId);
         require(publishedAt > floor, Errors.OracleZk__ProofNotNewer(publishedAt, floor));
         // The verifier takes its witnesses from whatever epoch the claim names, so a witness set it has
         // retired could still sign a fresh claim. Only its current epoch may authorize a print.
@@ -104,7 +110,12 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         _verify(request.verifier, proof);
         emit IOracleZk.RatePublished(currencyId, rate, publishedAt, observedAt, msg.sender);
         // A gate revert rolls back the publication. A policy rejection does not revert.
-        IOracleGate(i_gate).poke(currencyId);
+        IOracleGate(s_gate).poke(currencyId);
+    }
+
+    /// @dev Refused while publishRate runs, so the verifier call cannot change the logic part way through.
+    function upgradeToAndCall(address newImplementation, bytes memory data) public payable override nonReentrant {
+        super.upgradeToAndCall(newImplementation, data);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -147,7 +158,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
 
     /// @inheritdoc IOracleZk
     function gate() external view returns (address) {
-        return i_gate;
+        return s_gate;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
