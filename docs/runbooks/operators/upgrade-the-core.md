@@ -103,6 +103,8 @@ The core stores when a clock started and reads its length from the logic. Before
 2. Before the execute, the Admin Safe sends `setTargetFunctionRole(<Core>, [<selector>], <role>)` for each one. The upgrade timelock cannot send it: it holds no role in `VifiGovernance`.
 3. After the execute, run `make verify-genesis` from the new tag. It prints a `role table` error for each selector of the core, the keeper or the vault whose live role differs from the compiled one.
 
+**Limit.** A new row in a binder changes the bytecode of `VifiGovernance`. The check compares that bytecode with the build, so it does not pass from a tag that adds a row, before or after the execute ([Release rule](#release-rule)). Settle this before you cut such a release.
+
 ## Deploy and prove the code
 
 The core reaches eight libraries by `DELEGATECALL`. A library runs with the core's storage and USDC, and its address is fixed in the logic code.
@@ -131,7 +133,7 @@ The check puts each planned logic contract in place of the live one. Then it run
 - a planned logic contract already runs;
 - another operation waits on the timelock with a call to a contract of this upgrade, or to the timelock. Cancel it first;
 - a storage layout does not only append to that of the genesis release and of each later release tag in this history;
-- the operation is ready and a new gated function has no role row. Before that, the missing row is a `note:` line.
+- the operation is ready and the live role table lacks a row that this checkout compiles. Before that, the missing row is a `note:` line. See the limit under [Gated functions](#gated-functions).
 
 It prints the id and the salt of one `scheduleBatch` that runs the upgrades in this order, with predecessor `0x0` and value 0. Queue exactly that batch.
 
