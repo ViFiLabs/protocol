@@ -1325,6 +1325,10 @@ class DeploymentVerifierTest(unittest.TestCase):
             return "a264697066735822" + hash_byte * 34 + "64736f6c634300081e0033"
 
         built = self.cast.created_code
+        path = self.root / "out" / "MetaVifi.sol" / "MetaVifi.json"
+        build = json.loads(path.read_text(encoding="utf-8"))
+        build["deployedBytecode"]["object"] += tail("33")
+        path.write_text(json.dumps(build), encoding="utf-8")
         self.cast.codes[LOGIC] += tail("11")
         self.cast.created_code = lambda where, initcode: built(where, initcode) + (tail("22") if where == LOGIC else "")
         self.assertEqual(self.run_verify()[0], [])

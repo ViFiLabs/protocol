@@ -508,6 +508,9 @@ def check_logic(cast, root, name, where, arguments, libraries, errors):
     elif actual != expected:
         offset = next(i for i in range(2, len(actual), 2) if actual[i:i + 2] != expected[i:i + 2]) // 2 - 1
         errors.append(f"{name} {where}: code differs from the build at byte {offset}")
+    else:
+        # The call above proves the immutables. The artifact proves the other bytes with no call to the RPC.
+        check_code(cast, root, name, where, libraries, errors)
 
 
 # Wiring and roles -----------------------------------------------------------------------------------------

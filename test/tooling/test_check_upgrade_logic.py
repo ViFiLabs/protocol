@@ -92,6 +92,11 @@ class UpgradeLogicTest(unittest.TestCase):
         self.cast.set_word(fixtures.places("MetaVifi", 0)[1], (1 << 160) | int(fixtures.addr(0xBAD), 16))
         self.assertRefused(self.check(), f"MetaVifi {NEW}: code differs from the build at byte ")
 
+    def test_an_rpc_that_answers_with_the_deployed_code_does_not_pass_it(self):
+        self.cast.codes[NEW] = "0x6001600201"
+        self.cast.created_code = lambda where, initcode: self.cast.codes[where]
+        self.assertRefused(self.check(), f"MetaVifi {NEW}: code is 5 bytes, the build is ")
+
     def test_a_logic_contract_that_is_not_this_build_is_refused(self):
         self.cast.codes[NEW] += "00"
         self.assertRefused(self.check(), "MetaVifi")
