@@ -924,7 +924,7 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
 - **Why it takes research:** the ssAMM trades near 1:1 with no termination or rate check, so FT minted cheaply (subsidy, stale rate, desk) or after the lock drains the Guarantors.
 
 #### INV-GUAR-8: Currency admission cannot be blocked by an outsider
-FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_unbound_opener.spec#L19-L52) (in part: of two senders opening the pool, one is refused) (fixed: [known issue #277](../certora/VIFI-FV.md#issue-277))
+FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_unbound_opener.spec#L19-L51) (in part: of two senders opening the pool, one is refused) (fixed: [known issue #277](../certora/VIFI-FV.md#issue-277))
 - **Statement:** Once the Curator and the Issuer agree a currency, an outsider cannot block its admission.
 - **Where it applies:** per currency admission.
 - **Exceptions / tolerances:** none.
