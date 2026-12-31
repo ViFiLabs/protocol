@@ -34,7 +34,7 @@ contract MarkPathDepositor {
 /// burning its cap and failing, principal spending almost its cap, which is three capped calls each time a venue is
 /// read. The vault runs the launch fees (25 bps entry and exit) and the first epoch is one the float cannot fund in
 /// one call, the heaviest path: the vault reads every venue twice before the mark and twice after it (the float
-/// reservation and the fee booking), and the mark's floor check sits six frames below the vault's entry. Each path
+/// reservation and the fee booking), and the mark's floor check sits eight frames below the vault's entry. Each path
 /// must complete at the transaction's gas cap, through the three relay frames a smart account may add. Needs no RPC
 abstract contract AYCMarkPathBase is ForkFixture {
     uint256 internal constant TX_GAS = 16_777_216;
