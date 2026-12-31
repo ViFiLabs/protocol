@@ -19,10 +19,10 @@ Source: `Makefile`, `tooling/check_inputs.py`.
 | `error: LP_PASSWORD is unset` | `fund-float` ran with no `LP_PASSWORD`. | Export `LP_PASSWORD`, even when it equals `PASSWORD`. |
 | `error: could not read LP_ACCOUNT` | The LP keystore or its password is wrong. | Check `LP_ACCOUNT` and `LP_PASSWORD`. |
 | `error: FLOAT_AMOUNT unset - raw 6 dp USDC, above the sum of the provisions by the entry fee and the float buffer (script/README.md, Step 4)` | `fund-float` ran with no amount. | Pass `FLOAT_AMOUNT` in raw 6 dp USDC. |
-| `error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/<id>/run-latest.json)` | The recipe needs `CORE` and got none. | Take `MetaVifi` from the genesis record. |
+| `error: CORE unset - pass CORE=<core proxy address, the ERC1967Proxy over MetaVifi> (this chain's record: broadcast/DeployVifi.s.sol/<id>/run-latest.json)` | The recipe needs `CORE` and got none. | Take the `ERC1967Proxy` whose first constructor argument is the `MetaVifi` logic. |
 | `error: KEEPER unset - pass KEEPER=<VifiKeeper address> (...)` | The recipe needs `KEEPER` and got none. | Take `VifiKeeper` from the genesis record. |
 | `error: GOVERNANCE unset - pass GOVERNANCE=<VifiGovernance address> (...)` | A rebind or retune ran with no `GOVERNANCE`. | Take `VifiGovernance` from the genesis record. |
-| `error: ORACLE_GATE unset - pass ORACLE_GATE=<OracleGate address> (...)` | A rebind or retune ran with no `ORACLE_GATE`. | Take `OracleGate` from the genesis record. |
+| `error: ORACLE_GATE unset - pass ORACLE_GATE=<OracleGate proxy address> (...)` | A rebind or retune ran with no `ORACLE_GATE`. | Take the `ERC1967Proxy` whose first constructor argument is the `OracleGate` logic. |
 | `error: PERMIT_DEADLINE unset - pass the unix time the Issuer's seed permit expires, later than the Curator's delay` | `sign-issuer-permit` ran with no deadline. | Pass `PERMIT_DEADLINE` as unix seconds. |
 | `error: <KEY> <value> is not the <Name> in the record (<address>)` | `CORE`, `KEEPER`, `ORACLE_GATE`, `LP_VAULT` or `GOVERNANCE` is not the address in this chain's genesis record. | Take the address from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`. |
 
@@ -103,7 +103,9 @@ Source: `tooling/verify_deployment.py`. It exits non-zero and prints each `error
 | `error: <name> <address> has no code` | A recorded contract has no code. | The record or the chain is wrong. Do not fund the set. |
 | `error: <name> <address>: code is <n> bytes, the build is <m>`, `error: <name> <address>: code differs from the build at byte <n>`, `error: <name> <address>: library does not hold its own address` | The deployed code is not this build's code. | Check out the commit the record names and run `make compile`. |
 | `error: <name>: the receipt of <hash> created <a>, the record says <b>`, `error: <name>: the transaction <hash> did not succeed` | A recorded creation did not happen as the record says. | The record is wrong. Do not use the set. |
-| `error: <label> is <actual>, the record says <expected>` | A pointer (`core.factory()`, `core.keeper()`, `keeper.metaVifi()` and others) names another contract. | The set is not wired as genesis wires it. Do not fund it. |
+| `error: <label> is <actual>, the record says <expected>` | A pointer (`core.factory()`, `core.keeper()`, `keeper.metaVifi()` and others) names another contract, or a proxy runs other logic. | The set is not wired as genesis wires it, or it was upgraded. Do not fund a new set. |
+| `error: record deploys two proxies over the logic at <address>`, `error: record has no proxy over <name>: deploy the current genesis first`, `error: the <name> proxy's construction must create one contract, the <name> proxy` | The record's proxies are not those of one genesis. | Use the record of one complete genesis from a release tag. |
+| `error: <proxy>'s initialized version is <n>, expected 1` | A proxy was not initialized once. | Do not use the set. After an upgrade that reinitialized the proxy, the tool refuses until it reads upgrade records. |
 | `error: <label> is <actual>, the pinned <CONSTANT> in script/helpers/Addresses.sol is <expected>` | The core's USDC (Base only), PoolManager or the keeper's Permit2 is not the pinned address. | The set rents a look-alike dependency. Do not fund it. |
 | `error: <name> <address> holds <address> as an immutable, which the wiring does not give it`, `error: <name> <address> does not hold <address> as an immutable` | An immutable differs from the wiring. | Do not use the set. |
 | `error: OracleGate.<door> maps to role <n>, not the Curator's <role>` | A gate door maps to another role. The Guardian's door has the same form. | The genesis binding is wrong. Do not use the set. |

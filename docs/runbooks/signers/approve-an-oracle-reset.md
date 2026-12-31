@@ -11,7 +11,7 @@ A currency's rate can step further than the band lets a print through (at most 2
 | | |
 |---|---|
 | Who decides | The Guardian signers, by signing. Any one of them can propose the approval and queue it; it runs once the Guardian Safe's threshold of signers have signed. |
-| Contract and function | `OracleGate`, `approveAnchorReset(currencyId, minPrint, maxPrint)`. The `OracleGate` address is in the [deployment record](../../../deployments/84532.md). |
+| Contract and function | `OracleGate`, `approveAnchorReset(currencyId, minPrint, maxPrint)`. The `OracleGate` address is in the [deployment record](../../../deployments/84532.md). Where the record shows the gate behind an `ERC1967Proxy`, use the proxy, not the logic contract. |
 | Delay | None. |
 | What it covers | One currency and one exact range. The Curator's `resetAnchor` must name the same currency and the same two numbers, or it reverts. |
 | How long it lasts | Seven days from the block that executes it. The reset that uses it ends it. A new approval of the same currency replaces it and restarts the seven days. |

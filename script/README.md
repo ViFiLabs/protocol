@@ -222,7 +222,9 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
    mined to its permission bits, and a `HookBeacon` for each. Every hook is a `BeaconProxy` of its beacon;
 5. the vpAMM door, the proxy that the vpAMM beacon deploys (D108): one hook for every currency's vpAMM,
    admitting only the core and trading on its own reserve ledger;
-6. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
+6. the `OracleZk` and `OracleGate` logic contracts, and an `ERC1967Proxy` over the gate logic, whose
+   initialization creates the `OracleZk` proxy. **The gate's proxy is the oracle gate**: every later
+   address, binding and `ORACLE_GATE=` argument means it. Then `bindOracleGate`, which maps its
    registration, proof-request, guard and re-anchor doors to the Curator and its re-anchor approval
    door to the Guardian;
 7. `ViFiFactory(core, max_gamma, door, gate, ssammBeacon, varqBeacon, vpammBeacon)`, which checks each
@@ -242,8 +244,11 @@ table (above), the escrow asset and AYC venue resolve and hold code, the PoolMan
 the libraries are linked. Also reads `[vault_fees]` and `[vault_epochs]`, the Curator's two vifiUSDC
 parameter rows, which `bindVaultGovernance` writes before the sweep.
 
-Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`. The core is the `ERC1967Proxy`
-entry. The `MetaVifi` entry is the logic contract: never pass it as `CORE`.
+Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`. It has two `ERC1967Proxy`
+entries, and the first constructor argument of each is its logic contract. The core is the proxy over
+`MetaVifi`. The oracle gate is the proxy over `OracleGate`, and `zk()` on it gives the `OracleZk` proxy.
+The `MetaVifi`, `OracleGate` and `OracleZk` entries are logic contracts: never pass one as `CORE` or
+`ORACLE_GATE`.
 
 ### Check the result
 
@@ -268,7 +273,7 @@ the receipts so far and what is pending, and `make verify-genesis` reports it as
 |---|---|---|
 | none, or only libraries | Libraries (inert, the next run reuses them) | Nobody |
 | `VifiGovernance`, the timelock, `MetaVifi`, `ERC1967Proxy`, the hook logics, the `HookBeacon`s, the vpAMM `BeaconProxy` | Governance, core and hooks, nothing bound | The deploy key holds all five roles |
-| `OracleGate`, the first `setTargetFunctionRole` | Gate doors mapped to the Curator; `approveAnchorReset` still at its default role, the Admin's | Same |
+| the `OracleZk` and `OracleGate` logic, the gate's `ERC1967Proxy`, the first `setTargetFunctionRole` | Gate doors mapped to the Curator; `approveAnchorReset` still at its default role, the Admin's | Same |
 | the second `setTargetFunctionRole` | `approveAnchorReset` mapped to the Guardian | Same |
 | `ViFiFactory` | Factory deployed, not bound | Same |
 | `bindMetaVifi`, `setFactory` | Factory bound | Same |
@@ -800,9 +805,9 @@ The COP table is reloaded about 55 minutes before the next date begins, so a pro
 23:00 and 00:00 UTC carries a date after its signed time and reverts. Do not schedule the COP feed in that
 window.
 
-**Moving the NGN feed to the date request.** The `OracleZk` that reads the date is new code, and
-`OracleZk` is deployed by the gate's constructor, so a chain that runs the earlier build keeps
-ignoring the date. A new deployment from this build binds the new `request_parameters`, format and age
+**Moving the NGN feed to the date request.** The `OracleZk` that reads the date is new code. An
+`OracleZk` that the gate's constructor deployed has no upgrade path, so a chain that runs the earlier
+build keeps ignoring the date. A new deployment from this build binds the new `request_parameters`, format and age
 at admission. One feeder `sources.js` serves every chain, so the order matters: a feeder that prints
 the new NGN line while a chain still binds the old one stops sending for that chain, because it
 compares the proof's request hash with the bound hash first. The date rule is enforced only on a gate
@@ -963,7 +968,7 @@ After a currency's book is seeded, send one small trade each way through the cha
 
 The committed record is `broadcast/<Script>.s.sol/<chainId>/run-latest.json`: what was deployed,
 with what calldata, in what order. Read upstream addresses (`CORE=`, `KEEPER=`, `ORACLE_GATE=`, `LP_VAULT=`) from there or
-from the chain. Reports under `output/` are disposable logs of the last run and are never a
+from the chain. `CORE` and `ORACLE_GATE` are proxies, not the logic entries of the same name. Reports under `output/` are disposable logs of the last run and are never a
 source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
 `vpammKey`, the key of the vpAMM pool, whose reserves the hook's ledger holds (D109).
 
