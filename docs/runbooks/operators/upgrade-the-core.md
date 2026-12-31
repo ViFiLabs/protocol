@@ -21,6 +21,7 @@ The delay is `[upgrade.<chainId>].delay` in `config.toml`: 7 days on Base mainne
 - A queued upgrade never expires. The timelock keeps it runnable until someone cancels it, so an old one can roll the core back to older code.
 - One delayed `updateDelay(0)` on the timelock makes every later upgrade instant. Treat a queued call to the timelock itself like a queued upgrade.
 - It keeps the storage. A new logic contract must only add variables after the last one. It must never reorder, remove or resize one.
+- It cannot reach `VifiGovernance`, `ViFiFactory`, `VifiKeeper` or a `HookBeacon`. See [Release rule](#release-rule).
 - Nothing is frozen while an upgrade waits. Holders can use every door during the delay. A pause stops exits, so it does not help them leave.
 
 ## Contracts that depend on the core
@@ -45,7 +46,13 @@ Adding a field to `DataTypes.Currency` or to `AdmissionParams` keeps the storage
 Two rules:
 
 1. **Replace the factory and the keeper in one call.** The keeper holds the factory as an immutable, and the factory admits only the keeper that the core names. The migration code in the new logic sets both pointers in the same `upgradeToAndCall`. `VifiGovernance.bindKeeper` also runs once, so the Admin Safe maps the new keeper's gated functions with `setTargetFunctionRole`.
-2. **Deploy a new lens after each upgrade.** The old lens still answers, with the maths of the old logic. `make deploy-lens` refuses an upgraded core, so run `script/deploy/DeployLens.s.sol` from the release tag with `forge script`. The lens takes no role.
+2. **Deploy a new lens after each upgrade.** The old lens still answers, with the maths of the old logic. Run `make deploy-lens` from the new release tag. The lens takes no role.
+
+## Release rule
+
+The deployment check compares every deployed contract with the build of one checkout. So a release must not change the bytecode of `ViFiFactory` or `VifiKeeper` unless it replaces them. The same holds for `VifiGovernance` and `HookBeacon`, which nothing can upgrade. A release that breaks this rule fails the check before the queue, and every `make` recipe with a `check-*` prerequisite refuses at its tag.
+
+The check reads the factory, the keeper and the governance from the genesis record. A release that replaces one of them must also change the check.
 
 ## Before you queue
 
@@ -70,7 +77,7 @@ A new variable reads zero for every currency, venue and clock from before the up
 3. Gate the function on the upgrader. Without the gate, anyone can run it first. In the second upgrade of [a move](#move-the-upgrader), gate the function on the old upgrader.
 4. The function must not be `nonReentrant`, and it must not call back into the core: `upgradeToAndCall` holds the reentrancy guard.
 5. A loop over `currencyIds` also visits terminated currencies. The core limits live currencies only, so measure the gas of the call. Skip a terminated currency unless its claims read the value. If the call does not fit in one transaction, do not split it. Make the new logic read zero as "not set", and fill the values later.
-6. `tooling/verify_deployment.py` accepts initialized version 1 only. It refuses a reinitialized core until it reads upgrade records.
+6. After the execute, the deployment check prints a higher initialized version of an upgraded proxy as a `note:` line.
 
 `test/CoreUpgradeState.t.sol` runs this shape.
 
@@ -94,7 +101,7 @@ The core stores when a clock started and reads its length from the logic. Before
 
 1. Compare `bindMetaVifi` in `src/VifiGovernance.sol` at the new tag with the live release. List each added and each changed selector with its role.
 2. Before the execute, the Admin Safe sends `setTargetFunctionRole(<Core>, [<selector>], <role>)` for each one. The upgrade timelock cannot send it: it holds no role in `VifiGovernance`.
-3. After the execute, run `tooling/verify_deployment.py` from the new tag. It prints a `role table` error for each selector of the core, the keeper or the vault whose live role differs from the compiled one. It refuses an upgraded core for other reasons too.
+3. After the execute, run `make verify-genesis` from the new tag. It prints a `role table` error for each selector of the core, the keeper or the vault whose live role differs from the compiled one.
 
 ## Deploy and prove the code
 
@@ -109,42 +116,45 @@ The core reaches eight libraries by `DELEGATECALL`. A library runs with the core
 
 ## Check before you queue
 
-The core refuses a logic contract whose `upgrader()` differs from its own (`Core__UpgraderChanged`), but only at the execute, after the delay. It reads nothing else: it accepts any other logic contract that names the same upgrader and answers `proxiableUUID`. Run the check before you queue.
-
-Run this from the release tag, after `make compile`. Run it again before the execute. On Base mainnet pass `--rpc` twice, with two providers.
+The timelock accepts any call. The core refuses new logic with another `upgrader()`, but only at the execute, after the delay. Run the check from the new release tag before you queue, and again before you execute:
 
 ```
-python3 tooling/check_upgrade_logic.py --chain <chainId> --rpc <url> --core <Core> --logic <logic> \
-  --library AycLib=<address> --library AirlockLib=<address> --library WaterfallLib=<address> \
-  --library TerminationLib=<address> --library OtcLib=<address> --library GuarantorLib=<address> \
-  --library VARQLib=<address> --library MintLib=<address>
+make check-upgrade CHAIN_ID=<chainId> CORE=<Core> UPGRADE=<Name>:<logic>[:<data>],...
 ```
 
-It fails when:
+`<Name>` is `MetaVifi`, `ssAMMHook`, `VARQHook`, `vpAMMHook`, `OracleGate`, `OracleZk` or `VifiUSDC`. List the upgrades in the order that they must run. Name every upgradeable contract whose code the release changes: the check fails for one that you leave out. `<data>` is the call that fills [new state](#new-state), for a proxy only. On Base mainnet set `CHECK_RPC_URL_8453` and `BUILD_DIGEST`, as for `verify-genesis`.
 
-- the logic contract or a library is not the build of this checkout;
-- `upgrader()`, `governance()`, `usdc()` or `poolManager()` differ from the proxy's;
-- a numeric limit in the logic code differs from `config.toml`;
-- the live role table lacks a row of `VifiGovernance.sol`. It prints the `setTargetFunctionRole` call.
+The check puts each planned logic contract in place of the live one. Then it runs the whole deployment check over that state, with the events replayed. It reads the live logic and the eight libraries from the chain, so you pass no other address. It fails when:
 
-Before the queue, a missing role row may stay open, because the Admin Safe can send it up to the execute. Fix every other failure first.
+- a planned logic contract, or another contract of the deployment, is not the build of this checkout;
+- an address that a logic contract holds, its `upgradeId()` or a numeric limit differs from what the deployment and `config.toml` give;
+- a planned logic contract already runs;
+- another operation waits on the timelock with a call to a contract of this upgrade, or to the timelock. Cancel it first;
+- a storage layout does not only append to that of the genesis release and of each later release tag in this history;
+- the operation is ready and a new gated function has no role row. Before that, the missing row is a `note:` line.
 
-Pass `--upgrader <address>` only for the second upgrade of [a move](#move-the-upgrader). The check then reads that timelock's delay. Check its admin, proposers, executors, cancellers and queued operations by hand.
+It prints the id and the salt of one `scheduleBatch` that runs the upgrades in this order, with predecessor `0x0` and value 0. Queue exactly that batch.
+
+The check does not prove these:
+
+- A constructor value that has no getter. Deploy the logic contract yourself from the tag, or confirm its address from its `CREATE2` salt.
+- That the execute succeeds, or that `<data>` does what you mean. Rehearse the exact Safe batch on a fork.
+- The storage layout against logic that was built from a commit outside this history, such as a release candidate.
 
 ## Queue, watch, execute
 
 Before you queue, after every execute, and after an execute that the core refused, cancel every pending operation that you no longer mean to run.
 
-1. Owner Safe: `schedule(<Core>, 0, <upgradeToAndCall(<logic>, <data>)>, 0x0, <salt>, <delay>)` on the timelock. `<data>` is `0x`, or the call that fills [new state](#new-state).
+1. Owner Safe: `scheduleBatch([<target>,...], [0,...], [<call>,...], 0x0, <salt>, <delay>)` on the timelock, with the salt that the check printed. The call is `upgradeToAndCall(<logic>, <data>)` on a proxy, and `upgradeTo(<logic>)` on a hook beacon. `<data>` is `0x`, or the call that fills [new state](#new-state). Use `scheduleBatch` also for one call: the check expects its id.
 2. Publish the operation id and the logic address. Watch the timelock's `CallScheduled` event. Treat one that nobody announced as an incident, and cancel it.
 3. Anyone: run the [check](#check-before-you-queue) on `<logic>` from the tag.
 4. Before the execute, do [Before you execute](#before-you-execute).
-5. After the delay, Guardian Safe: `execute(<Core>, 0, <the same calldata>, 0x0, <salt>)`.
+5. After the delay, Guardian Safe: `executeBatch` with the same targets, values, calls, `0x0` and salt.
 6. Confirm: the proxy's implementation slot holds `<logic>`. Then read `upgrader()`, `governance()`, `usdc()` and `poolManager()` on the proxy. Confirm each one, also the ones that the core guards.
 
 The call reverts with `Core__UpgradeDuringLock` if it runs inside a v4 lock. Send it as its own transaction. The calldata of an upgrade cannot call a `nonReentrant` function of the new logic: it reverts with `ReentrancyGuardReentrantCall`.
 
-The deployment checks compare the core with the genesis record. After an upgrade, every `make` recipe with a `check-*` prerequisite refuses, the propose recipes included, until the tool reads the upgrade's record.
+After the execute, run `make verify-genesis` from the new tag. It reads the live logic from each proxy and beacon, and prints a `note:` line for logic that genesis did not create. From then on, run every `make` recipe from that tag. On a fork rehearsal, do not send a transaction from a Safe's own address: the check fails on it, because it has no Safe execution. Impersonate the owners and use `approveHash` and `execTransaction`.
 
 ## Before you execute
 
@@ -161,13 +171,13 @@ Use this when the new code would show a live bug. This repo is public, so a comm
 1. Write, review and test the fix in a private repository. Compare the storage layout.
 2. Compute the `CREATE2` address of each changed library. Link the new logic against them.
 3. Compute the `CREATE2` address of the new logic with a random salt. `CREATE2` fixes the code at that address. Do not queue a plain `CREATE` address before its code is deployed: it fixes only the deployer and its nonce, so the code could be chosen after the queue.
-4. Rehearse the execute batch on a fork, and run the [check](#check-before-you-queue) there. Measure the gas of each transaction against 2^24. On a fork, pass the same node twice: `--rpc http://127.0.0.1:8545 --rpc http://localhost:8545`. Do not add the batch to the Safe transaction service, which is public.
+4. Rehearse the execute batch on a fork, and run the [check](#check-before-you-queue) there, after the logic is deployed on the fork and before the rehearsal executes. Measure the gas of each transaction against 2^24. On a fork of Base mainnet, name the same node twice: `RPC_URL_8453=http://127.0.0.1:8545 CHECK_RPC_URL_8453=http://localhost:8545`. A private fix has no merge gate log, so take `BUILD_DIGEST` from a second person's clean build of the same commit. Do not add the batch to the Safe transaction service, which is public.
 5. If the bug can drain funds, the Guardian Safe pauses first.
-6. Owner Safe: queue `upgradeToAndCall(<logic>, <data>)`, with `<data>` as in [New state](#new-state). The queue makes `<data>` public. The address has no code yet.
+6. Owner Safe: queue the `scheduleBatch` of [Queue, watch, execute](#queue-watch-execute), with `<data>` as in [New state](#new-state). The queue makes `<data>` public. The address has no code yet.
 7. Publish the operation id, the logic address, the deployer, the salt and the initcode hash. They fix the code now without showing it.
 8. Renew a pause before it ends. One pause lasts at most 7 days.
 9. Just before the execute, do steps 2 to 5 of [Before you execute](#before-you-execute), and map every new or changed [gated function](#gated-functions). The mapping call is public.
-10. After the delay, deploy the changed libraries first, in as many transactions as the 2^24 gas cap of one transaction needs. Then the Guardian Safe sends one batch that deploys the logic and executes. Keep the pause in force from the first library to the execute. Deployed code is public, so send these transactions back to back. Collect signatures outside the Safe transaction service. If someone already deployed a contract at its address, remove that step. An execute before the logic exists reverts with `FailedCall()`.
+10. After the delay, deploy the changed libraries first, in as many transactions as the 2^24 gas cap of one transaction needs. Then the Guardian Safe sends one Safe batch that deploys the logic and calls `executeBatch`. Keep the pause in force from the first library to the execute. Deployed code is public, so send these transactions back to back. Collect signatures outside the Safe transaction service. If someone already deployed a contract at its address, remove that step. An execute before the logic exists reverts with `FailedCall()`.
 11. Confirm the implementation slot, then release the pause.
 12. Publish the source, the tag and the deployment record.
 
@@ -179,7 +189,15 @@ The running logic holds the compare of the two upgraders, so a move to a new tim
 2. Cancel every pending operation on the current timelock. A queued upgrade never expires.
 3. Write the first logic: the whole core, with the same upgrader. In `_authorizeUpgrade`, take out only the compare that reverts with `Core__UpgraderChanged`. Keep `_onlyUpgrader()` and the v4 lock check.
 4. Build the second logic with the new upgrader and that compare back.
-5. Deploy both. Run the [check](#check-before-you-queue) on each from the checkout that built it: the first without `--upgrader`, the second with `--upgrader <new timelock>`.
+5. Deploy both. `make check-upgrade` does not fit a move: it expects the timelock of the genesis record. Run `tooling/check_upgrade_logic.py` on each logic contract from the checkout that built it, the first without `--upgrader`, the second with `--upgrader <new timelock>`. Then check the new timelock by hand. On Base mainnet pass `--rpc` twice, with two providers.
+
+   ```
+   python3 tooling/check_upgrade_logic.py --chain <chainId> --rpc <url> --core <Core> --logic <logic> \
+     --library AycLib=<address> --library AirlockLib=<address> --library WaterfallLib=<address> \
+     --library TerminationLib=<address> --library OtcLib=<address> --library GuarantorLib=<address> \
+     --library VARQLib=<address> --library MintLib=<address>
+   ```
+
 6. Owner Safe: queue both `upgradeToAndCall` calls in one `scheduleBatch`. Publish the operation id, both logic addresses and the new timelock. Do [Before you execute](#before-you-execute).
 7. Guardian Safe: after the delay, run `executeBatch`. Then confirm that `upgrader()` on the proxy reads the new timelock.
 
@@ -187,7 +205,7 @@ The running logic holds the compare of the two upgraders, so a move to a new tim
 
 ## Upgrade a hook
 
-Every hook is a `BeaconProxy`. Each kind of hook has one `HookBeacon`, which names the logic that all its proxies run. The upgrade timelock upgrades a hook with `upgradeTo(<logic>)` on its beacon. The roles and the delay are the same as for the core. **There is no upgrade script and no check script for a hook yet.**
+Every hook is a `BeaconProxy`. Each kind of hook has one `HookBeacon`, which names the logic that all its proxies run. The upgrade timelock upgrades a hook with `upgradeTo(<logic>)` on its beacon. The roles and the delay are the same as for the core. **There is no upgrade script yet.** [Check before you queue](#check-before-you-queue) covers new hook logic.
 
 Find a beacon:
 
@@ -213,7 +231,7 @@ After the execute:
 
 - Confirm `implementation()` on the beacon.
 - Run `deploy-currency-hooks`, `sign-issuer-permit` and `propose-currency-admission` only from the tag that built the live logic.
-- vpAMM: `tooling/verify_deployment.py` refuses the deployment, as after a core upgrade, until the tool reads the upgrade's record. It does not read the ssAMM and VARQ beacons.
+- Run `make verify-genesis` from the new tag. It reads all three beacons.
 
 If the new logic changes the ssAMM curve:
 
@@ -224,7 +242,7 @@ If the new logic changes the ssAMM curve:
 
 ## Upgrade the oracle
 
-`OracleGate` and `OracleZk` each run behind an `ERC1967Proxy`. The upgrade timelock upgrades each one with `upgradeToAndCall(<logic>, <data>)` on its proxy. The roles and the delay are the same as for the core. **There is no upgrade script and no check script for the oracle yet.**
+`OracleGate` and `OracleZk` each run behind an `ERC1967Proxy`. The upgrade timelock upgrades each one with `upgradeToAndCall(<logic>, <data>)` on its proxy. The roles and the delay are the same as for the core. **There is no upgrade script yet.** [Check before you queue](#check-before-you-queue) covers new oracle logic.
 
 Find the proxies:
 
@@ -264,11 +282,11 @@ After the execute:
 
 - Confirm the logic address in the proxy: `cast storage <proxy> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`.
 - Read `rate` and `isStale` on `OracleGate` for each currency. Then watch one publication land.
-- `tooling/verify_deployment.py` refuses the deployment, as after a core upgrade, until the tool reads the upgrade's record.
+- Run `make verify-genesis` from the new tag.
 
 ## Upgrade the vault
 
-`VifiUSDC` runs behind an `ERC1967Proxy`. The proxy holds the depositors' shares, the redemption queue and the users' USDC approvals. The upgrade timelock upgrades it with `upgradeToAndCall(<logic>, <data>)` on the proxy. The roles and the delay are the same as for the core. **There is no upgrade script and no check script for the vault yet. Add the vault to `tooling/check_upgrade_logic.py` before the first vault upgrade.**
+`VifiUSDC` runs behind an `ERC1967Proxy`. The proxy holds the depositors' shares, the redemption queue and the users' USDC approvals. The upgrade timelock upgrades it with `upgradeToAndCall(<logic>, <data>)` on the proxy. The roles and the delay are the same as for the core. **There is no upgrade script yet.** [Check before you queue](#check-before-you-queue) covers new vault logic.
 
 In the genesis record, the `VifiUSDC` entry is the first logic contract. `<VifiUSDC>` is the proxy: the `ERC1967Proxy` entry whose first constructor argument is that logic contract. Use the proxy, never the logic contract.
 
@@ -296,7 +314,7 @@ After the execute:
 
 - Confirm the logic address in the proxy: `cast storage <VifiUSDC> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`.
 - Read `name()`, `totalSupply()`, `totalAssets()`, `outstandingObligationTotal()`, `fundingShortfall()` and `settlementEpochIndex()`. Compare them with the values from before.
-- `tooling/verify_deployment.py` refuses the deployment, as after a core upgrade, until the tool reads the upgrade's record.
+- Run `make verify-genesis` from the new tag.
 
 ## Change a Safe on the timelock
 

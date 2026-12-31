@@ -86,7 +86,7 @@ Source: `script/deploy/DeployVifi.s.sol`, `script/helpers/Deploy.sol`, `src/Meta
 
 ## `verify-genesis`
 
-Source: `tooling/verify_deployment.py`. It exits non-zero and prints each `error:` line. Lines that start with `note:` are facts to read, not refusals.
+Source: `tooling/verify_deployment.py`. It exits non-zero and prints each `error:` line. Lines that start with `note:` are facts to read, not refusals. `check-upgrade` and the `check-*` recipes run the same tool, so they print these lines too.
 
 | Message | Cause | Fix |
 |---|---|---|
@@ -103,11 +103,14 @@ Source: `tooling/verify_deployment.py`. It exits non-zero and prints each `error
 | `error: <name> <address> has no code` | A recorded contract has no code. | The record or the chain is wrong. Do not fund the set. |
 | `error: <name> <address>: code is <n> bytes, the build is <m>`, `error: <name> <address>: code differs from the build at byte <n>`, `error: <name> <address>: library does not hold its own address` | The deployed code is not this build's code. | Check out the commit the record names and run `make compile`. |
 | `error: <name>: the receipt of <hash> created <a>, the record says <b>`, `error: <name>: the transaction <hash> did not succeed` | A recorded creation did not happen as the record says. | The record is wrong. Do not use the set. |
-| `error: <label> is <actual>, the record says <expected>` | A pointer (`core.factory()`, `core.keeper()`, `keeper.metaVifi()` and others) names another contract, or a proxy runs other logic. | The set is not wired as genesis wires it, or it was upgraded. Do not fund a new set. |
+| `error: <label> is <actual>, the record says <expected>` | A pointer (`core.factory()`, `core.keeper()`, `keeper.metaVifi()` and others) names another contract. | The set is not wired as genesis wires it. Do not fund a new set. |
 | `error: record deploys two proxies over the logic at <address>`, `error: record has no proxy over <name>: deploy the current genesis first`, `error: the <name> proxy's construction must create one contract, the <name> proxy` | The record's proxies are not those of one genesis. | Use the record of one complete genesis from a release tag. |
 | `error: the vault's cooldown_seconds is <n>, config.toml gives <m>` (or `epoch_length_seconds`) | `verify-genesis` found an epoch timing other than `[vault_epochs]`. | Right after genesis, do not fund the set. If the Curator retuned the timing later, `config.toml` must carry the new values. |
 | `error: the vault's name() is empty`, `error: the vault's symbol() is empty` | The vault proxy answers without a share name or symbol. | Do not use the set. |
-| `error: <proxy>'s initialized version is <n>, expected 1` | A proxy was not initialized once. | Do not use the set. After an upgrade that reinitialized the proxy, the tool refuses until it reads upgrade records. |
+| `error: <proxy>'s initialized version is <n>, expected 1` | A proxy was not initialized once, or it runs genesis logic at a later version. | Do not use the set. |
+| `error: <name> logic <address>: upgradeId() gives <answer>, expected <values>` | The logic behind a proxy or beacon is of another kind, names another core or delegates. | Do not use the set, and do not queue that logic. |
+| `error: factory.vpammHook() is <address>, which the beacon <beacon> does not list` | The vpAMM hook that the factory names is not a proxy of the vpAMM beacon. | Do not use the set. |
+| `error: the CREATE2 transaction <hash> was not sent to <address>` | A recorded `CREATE2` did not go through the deterministic deployer. | The record is wrong. Do not use the set. |
 | `error: <label> is <actual>, the pinned <CONSTANT> in script/helpers/Addresses.sol is <expected>` | The core's USDC (Base only), PoolManager or the keeper's Permit2 is not the pinned address. | The set rents a look-alike dependency. Do not fund it. |
 | `error: <name> <address> holds <address> as an immutable, which the wiring does not give it`, `error: <name> <address> does not hold <address> as an immutable` | An immutable differs from the wiring. | Do not use the set. |
 | `error: OracleGate.<door> maps to role <n>, not the Curator's <role>` | A gate door maps to another role. The Guardian's door has the same form. | The genesis binding is wrong. Do not use the set. |
@@ -116,6 +119,19 @@ Source: `tooling/verify_deployment.py`. It exits non-zero and prints each `error
 | `error: governance changed in <hash>, which is not a genesis transaction or a Safe execution` | An account other than genesis or a configured Safe changed governance. | Treat the set as compromised. |
 | `error: <address> holds role <n>, and the config does not give it that role` | The events leave an account with a role the config does not give it. | Treat the set as compromised. |
 | `error: OracleZk proof request of <currency> is <address>, the pinned <CONSTANT> in script/helpers/Addresses.sol is <expected>` | A bound request names a verifier other than the pinned Reclaim verifier. | Rebind the request through the Curator. |
+
+## `check-upgrade`
+
+Source: `tooling/verify_deployment.py` with `--upgrade`. It also prints every refusal of `verify-genesis`.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `error: CORE unset ...`, `error: UPGRADE unset ...` | An input is missing. | Pass both. |
+| `error: UPGRADE is not the shape it must have (value not shown)`, `error: UPGRADE names <name> twice` | `UPGRADE` has another shape, a name that no upgrade reaches, data for a hook, or one name twice. | Write it as `<Name>:<logic>[:<data>],...`, with the names in [Upgrade the core](upgrade-the-core.md#check-before-you-queue). |
+| `error: <name> already runs <address>` | The proxy or beacon already holds the planned logic. | Remove that entry. |
+| `error: operation <id> waits on the timelock and calls <address>: cancel it first` | Another queued operation touches a contract of this upgrade, or the timelock. It never expires. | Cancel it with the Owner or Guardian Safe. A batch that was queued with another salt or data is also such an operation. |
+| `error: storage layout against <ref>: <change>` | The new build moves, retypes or removes a stored value of that release. | Do not queue it. Fix the source. |
+| `error: <ref> has no tooling/storage_layout.json, so its layout cannot be compared` | The genesis release or a later tag is older than the layout file. | Compare the layouts by hand with `tooling/check_storage_layout.py --against`. |
 
 ## `approve-issuer`
 
