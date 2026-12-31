@@ -236,6 +236,7 @@ In the genesis record, the `OracleGate` and `OracleZk` entries are the first log
 Before you queue:
 
 1. Build from a release tag. One upgrade changes the oracle for every currency at once, so test the new logic on a fork against every live currency.
+   For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead, with the `OracleGate` or `OracleZk` proxy as the target and `upgradeToAndCall(<logic>, <data>)` as the call.
 2. Add new variables only after the last one. Do not add a field to `OracleGuardParams`, and do not move, rename or remove a member of `SourceDateFormat`. Check the layout with `tooling/check_storage_layout.py`, as in [Before you queue](#before-you-queue).
 3. Keep every function that the core, the factory, the keeper, the lens and the other oracle contract call. `test/PeripheryAbi.t.sol` holds those selectors of `OracleGate` and `OracleZk`. Each currency holds the gate's address as its rate source. `rate`, `isStale` and `isPending` must never revert. If they do, `expansion` stops, and so do exits of a currency with a posted reverse OTC price. The Allocator then sets both OTC prices to zero.
 4. Compare `Deploy.bindOracleGate` with the live release. For each new or changed gated function of the gate, the Admin Safe sends `setTargetFunctionRole(<OracleGate>, [<selector>], <role>)` before the execute ([Gated functions](#gated-functions)). If `RateProofRequestParams` changes, upgrade both proxies in one `scheduleBatch`.
