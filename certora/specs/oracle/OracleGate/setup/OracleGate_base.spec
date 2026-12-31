@@ -7,8 +7,12 @@ using OracleGate as _OracleGate;
 methods {
     function _OracleGate.zk() external returns (address) envfree;
 
-    // SCOPE: the proxy's constructor runs initialize once, and no upgrade runs in this scene.
+    // SAFE: the proxy runs initialize inside its own constructor, and the initializer modifier refuses every later
+    // call. There it creates the OracleZk proxy: no rule shows that the store runs this core's logic, or that it
+    // records this gate.
     function _OracleGate.initialize(address) external => NONDET DELETE;
+    // UNSAFE: an upgrade replaces the code and can write any slot; we lose every state an upgrade can leave, so no
+    // rule or invariant of this scene says anything about one
     function _OracleGate.upgradeToAndCall(address, bytes) external => NONDET DELETE;
 
     // The guard ranges every setter enforces (OracleGateStorage), read through their getters, never retyped.

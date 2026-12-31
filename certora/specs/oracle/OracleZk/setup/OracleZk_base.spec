@@ -11,8 +11,11 @@ methods {
     function _OracleZk.MIN_SOURCE_AGE() external returns (uint64) envfree;
     function _OracleZk.MAX_SOURCE_AGE_LIMIT() external returns (uint64) envfree;
 
-    // SCOPE: the gate runs initialize once, in the proxy's constructor, and no upgrade runs in this scene.
+    // SAFE: the gate runs initialize once, inside the proxy's constructor, and the initializer modifier refuses every
+    // later call. It records its caller as the gate: no rule shows that this caller is the gate.
     function _OracleZk.initialize() external => NONDET DELETE;
+    // UNSAFE: an upgrade replaces the code and can write any slot; we lose every state an upgrade can leave, so no
+    // rule or invariant of this scene says anything about one, also not that publishRate refuses it
     function _OracleZk.upgradeToAndCall(address, bytes) external => NONDET DELETE;
 }
 

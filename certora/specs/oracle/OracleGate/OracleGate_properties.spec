@@ -1153,3 +1153,20 @@ rule hlOgAnUnregisteredCurrencyReadsAsStale(env e) {
 }
 
 // NOTE: eight rules here run in properties_pending_order.conf alone: this setup admits starts the gate never reaches.
+
+// --- variable_transitions, continued ---
+
+// OG-VT-20: no call on a deployed gate moves the pointer to its OracleZk.
+// NOTE: the pointer was an immutable before the gate sat behind a proxy. initialize and upgradeToAndCall are out of the
+// scene (OracleGate_base.spec), so this says nothing about them.
+rule vtOgTheOracleZkPointerNeverMoves(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
+    env eFunc;
+    SETUP_CORE_OG(e, eFunc);
+
+    address zkBefore = _OracleGate.zk();
+
+    f(eFunc, args);
+
+    assert(_OracleGate.zk() == zkBefore, "no call moves the gate to another OracleZk");
+}
