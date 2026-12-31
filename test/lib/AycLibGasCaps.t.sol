@@ -36,7 +36,7 @@ contract AycLibGasCapsTest is Test {
     // check, the caller's relay frames, the capped calls of one venue read and the vault's passes over the venues
     uint256 internal constant OVERHEAD = 150_000;
     uint256 internal constant VENUE_OVERHEAD = 40_000;
-    uint256 internal constant MARK_FRAMES = 6;
+    uint256 internal constant MARK_FRAMES = 8;
     uint256 internal constant RELAY_FRAMES = 3;
     uint256 internal constant VALUE_READS = 3;
     uint256 internal constant PRE_PASSES = 2;

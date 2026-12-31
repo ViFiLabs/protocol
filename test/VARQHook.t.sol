@@ -490,8 +490,6 @@ contract VARQHookTest is ForkFixture {
         assertEq(core, address(metaVifi), "the core");
         assertEq(logic, beacon.implementation(), "the beacon's logic");
         assertTrue(beacon.isProxy(address(fresh)), "listed by the beacon");
-        assertEq(address(fresh.metaVifi()), address(metaVifi), "naming the core");
-        assertEq(address(fresh.usdc()), Addresses.USDC, "and the core's USDC");
         assertEq(fresh.currencyId(), bytes32(0), "and bound to no currency yet");
     }
 
@@ -521,7 +519,8 @@ contract VARQHookTest is ForkFixture {
             VARQHook fresh = VARQHook(beacon.deploy(bytes32(salt), configs[i]));
 
             assertEq(fresh.currencyId(), bytes32(0), "bound to no currency");
-            assertEq(address(fresh.metaVifi()), address(metaVifi), "it runs the beacon's logic");
+            (,, address logic) = fresh.upgradeId();
+            assertEq(logic, beacon.implementation(), "it runs the beacon's logic");
             vm.expectRevert(Initializable.InvalidInitialization.selector);
             fresh.initialize("");
         }
@@ -636,7 +635,8 @@ contract VARQHookTest is ForkFixture {
             abi.encode(beacon, abi.encodeCall(IHookLogic.initialize, (""))),
             lookAlike
         );
-        assertEq(address(VARQHook(lookAlike).metaVifi()), address(metaVifi), "it names the core");
+        (, address core,) = VARQHook(lookAlike).upgradeId();
+        assertEq(core, address(metaVifi), "it names the core");
         ViFiFactory.CurrencyParams memory p = _paramsWith(lookAlike);
         vm.expectRevert(abi.encodeWithSelector(Errors.Factory__HookNotProxy.selector, lookAlike));
         _admit(p);

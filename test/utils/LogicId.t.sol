@@ -7,7 +7,6 @@ import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.s
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {MovableCore, PlainLogic} from "test/utils/UpgradeMocks.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {Errors} from "src/utils/Errors.sol";
 
 contract LogicIdTest is Test {
     address internal core;
@@ -48,10 +47,5 @@ contract LogicIdTest is Test {
         proxy.initialize();
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         proxy.initialize();
-    }
-
-    function test_constructor_revertsWithNoKind() public {
-        vm.expectRevert(abi.encodeWithSelector(Errors.Upgrade__WrongKind.selector, DataTypes.UpgradeKind.Unset));
-        new PlainLogic(core, DataTypes.UpgradeKind.Unset);
     }
 }

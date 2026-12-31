@@ -58,14 +58,12 @@ contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLog
     /*                     State variables                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    MetaVifi internal immutable i_metaVifi;
     IERC20 internal immutable i_usdc;
 
     /// @dev Takes no factory and no id, both of which a proxy learns later. The core fixes the PoolManager
     /// and USDC. BaseHook refuses an address that does not encode getHookPermissions, so the logic is mined
     /// as each proxy is
     constructor(address _core) BaseHook(IBindings(_core).poolManager()) LogicId(_core, DataTypes.UpgradeKind.VARQHook) {
-        i_metaVifi = MetaVifi(_core);
         i_usdc = IBindings(_core).usdc();
     }
 
@@ -81,7 +79,7 @@ contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLog
     /// @dev The factory is read from the core at call time, so the core's one-shot setFactory is the only
     /// authority
     function bind(bytes32 id) external {
-        if (msg.sender != i_metaVifi.factory()) revert Errors.VARQ__NotFactory();
+        if (msg.sender != IBindings(i_core).factory()) revert Errors.VARQ__NotFactory();
         if (currencyId != bytes32(0)) revert Errors.VARQ__AlreadyBound();
         currencyId = id;
     }
@@ -90,8 +88,8 @@ contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLog
     /// @dev Core only, reached from this hook's own beforeSwap. Pays the core out of the PoolManager; the
     /// returned swap delta charges that to the swapper.
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external {
-        if (msg.sender != address(i_metaVifi)) revert Errors.VARQ__NotMetaVifi();
-        poolManager.take(V4Currency.wrap(token), address(i_metaVifi), amountOwed);
+        if (msg.sender != i_core) revert Errors.VARQ__NotMetaVifi();
+        poolManager.take(V4Currency.wrap(token), i_core, amountOwed);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -102,7 +100,7 @@ contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLog
     /// must have a USDC leg and no pool fee, since the fee is charged inside expansion and contraction.
     /// MetaVifi.registerCurrency checks the FT leg against the registry entry.
     function _beforeInitialize(address sender, PoolKey calldata key, uint160) internal override returns (bytes4) {
-        if (sender != i_metaVifi.factory()) revert Errors.VARQ__NotFactory();
+        if (sender != IBindings(i_core).factory()) revert Errors.VARQ__NotFactory();
         if (address(boundKey.hooks) != address(0)) revert Errors.VARQ__AlreadyInitialized();
         if (
             key.fee != 0
@@ -140,8 +138,8 @@ contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLog
     {
         V4Currency input = params.zeroForOne ? key.currency0 : key.currency1;
         (uint256 inAmount, uint256 outAmount) = V4Currency.unwrap(input) == address(i_usdc)
-            ? i_metaVifi.expansion(currencyId, params.amountSpecified, address(poolManager), "")
-            : i_metaVifi.contraction(currencyId, params.amountSpecified, address(poolManager), "");
+            ? MetaVifi(i_core).expansion(currencyId, params.amountSpecified, address(poolManager), "")
+            : MetaVifi(i_core).contraction(currencyId, params.amountSpecified, address(poolManager), "");
 
         poolManager.settle();
 
@@ -166,16 +164,6 @@ contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLog
         p.beforeAddLiquidity = true;
         p.beforeSwap = true;
         p.beforeSwapReturnDelta = true;
-    }
-
-    /// @notice Returns the core this hook runs its swaps against
-    function metaVifi() external view returns (MetaVifi) {
-        return i_metaVifi;
-    }
-
-    /// @notice Returns the USDC this hook expects on its key, the core's
-    function usdc() external view returns (IERC20) {
-        return i_usdc;
     }
 
     /// @notice Returns the key this hook is bound to; zero until the pool is initialized
