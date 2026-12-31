@@ -272,7 +272,7 @@ Where the prover cannot read a source file as written, the scene compiles a patc
 Two files are patched. OracleZk's `publishRate` accepts a proof only from the `http` provider, and the source checks that by comparing
 keccak256 hashes. The prover's hash of the provider's bytes never equals the constant the compiler folds for
 `keccak256("http")`. So the OracleZk scenes compile a copy that compares the bytes instead
-([`OracleZk.sol`](../certora/munged/oracle/OracleZk.sol#L188-L192)). Every changed or added line is marked `// FV:`.
+([`OracleZk.sol`](../certora/munged/oracle/OracleZk.sol#L199-L203)). Every changed or added line is marked `// FV:`.
 A script in that folder rebuilds the copy from the source and checks that nothing else differs
 ([`check_oracle_zk.py`](../certora/munged/check_oracle_zk.py)).
 

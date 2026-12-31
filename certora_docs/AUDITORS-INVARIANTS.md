@@ -944,7 +944,7 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** the band is capped at 25% (`OracleGateStorage.sol:15`), so a real step above it is
   never adopted and the rate goes stale.
-- **Enforcement:** `OracleGate.sol:95-99`.
+- **Enforcement:** `OracleGate.sol:103-107`.
 
 #### INV-ORACLE-2: Total movement per window stays inside the move budget
 FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_band_check.spec#L14-L30) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_valid_state_band_within_budget.spec#L12-L15) (in part: for its last clause: right after a change of the budget a print at the live rate is not refused for it, and the band never exceeds the budget) (fixed: [issue #18](../certora/VIFI-FV.md#issue-18), [issue #19](../certora/VIFI-FV.md#issue-19))
@@ -953,7 +953,7 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** windows are fixed, so up to twice the budget can pass across a window boundary (by
   design).
-- **Enforcement:** `OracleGate.sol:100-104`; window roll `:208-214`; guard ranges `OracleGateStorage.sol:53-66`.
+- **Enforcement:** `OracleGate.sol:108-112`; window roll `:208-214`; guard ranges `OracleGateStorage.sol:53-65`.
 
 #### INV-ORACLE-3: Prints are ordered, judged once and not replayable
 FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_properties_claim_epoch.spec#L22-L35) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate_LinkedOracleZk/OracleGate_LinkedOracleZk_properties_same_block.spec#L6-L16) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate_LinkedOracleZk/OracleGate_LinkedOracleZk_properties_rebind.spec#L6-L18) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_rebind_same_print_point.spec#L12-L30) (in part: for its last clause: a proof of another epoch refused, no print served in the block that accepts it, and none of a replaced request accepted; and, from one start, a print a rebind dropped not accepted again) (fixed: [finding #9](../certora/VIFI-FV.md#issue-fv-9), [issue #11](../certora/VIFI-FV.md#issue-11), [issue #25](../certora/VIFI-FV.md#issue-25), [issue #27](../certora/VIFI-FV.md#issue-27))
@@ -963,7 +963,7 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** freshness is measured from the signed claim time, not from when the source observed
   the rate (known issue #351).
-- **Enforcement:** `OracleZk.sol:72-77`; `OracleGate.sol:88-90`.
+- **Enforcement:** `OracleZk.sol:78-83`; `OracleGate.sol:96-98`.
 
 #### INV-ORACLE-4: A stale rate is detected and stops subsidy and OTC
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_activation.spec#L317-L328) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_valid_state.spec#L58-L61) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/MetaVifi/MetaVifi_otc/MetaVifi_otc_slice.spec#L92-L113) (proved for the stale read, the desk filling nothing on a stale rate, and a staleness age always above the maximum proof age; the subsidy and a new currency's admission not stated)
@@ -974,7 +974,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Exceptions / tolerances:** known issue #351 (a stalled source keeps producing fresh proofs). A Curator retune of
   `tauStale`/`tauO` can re-validate an older rate (trusted governance). The mint leg still runs on the stale rate
   (INV-VFE-8).
-- **Enforcement:** `OracleGate.isStale` (`OracleGate.sol:168-171`); `CoreLib.sol:68`; `OracleGateStorage.sol:65`.
+- **Enforcement:** `OracleGate.isStale` (`OracleGate.sol:176-179`); `CoreLib.sol:68`; `OracleGateStorage.sol:64`.
 
 #### INV-ORACLE-5: Only a bound, proven source sets the rate
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_decoded_properties.spec#L26-L37) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_decoded_properties.spec#L39-L50) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_properties.spec#L356-L368) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_properties.spec#L384-L396) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/ViFiFactory/ViFiFactory_create_currency_ngn_point_gate_refused.spec#L9-L18) (in part: for a proof's provider, parameters, URL prefix and verifier checks, each refusing the publication, and the policy gate as the source at NGN's creation with the client's configuration; that the rate parses exactly not stated) (fixed: [issue #14](../certora/VIFI-FV.md#issue-14))
@@ -983,9 +983,9 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   currency's rate source is the policy gate, so the band, budget and proof rules always apply.
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** the genesis rate is not proven: `registerCurrency` seeds `acceptedRate` from a
-  Curator input (`OracleGate.sol:45-58`; tome oracle-governance §1.3). The Reclaim witness network is trusted (§10). Secret headers outside the bound
+  Curator input (`OracleGate.sol:53-66`; tome oracle-governance §1.3). The Reclaim witness network is trusted (§10). Secret headers outside the bound
   parameters are not checked (depends on attestor policy).
-- **Enforcement:** `OracleZk.sol:56-80`.
+- **Enforcement:** `OracleZk.sol:62-86`.
 
 #### INV-ORACLE-7: Oracle policy changes go through the Curator's delay and the Guardian's veto
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1080-L1095) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1097-L1121) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1123-L1139) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L855-L865) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L919-L929) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L973-L983) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1027-L1037) (proved for the gate's side: each policy change runs only through a governance-allowed door)
@@ -1006,8 +1006,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** a Curator retune of `tauStale` (staleness window) can revive an old rate without a new
   acceptance (INV-ORACLE-4).
-- **Enforcement:** `registerCurrency` (`OracleGate.sol:45-58`: `CurrencyAlreadyRegistered`, `BadGenesisRate`); the
-  only other write is in `poke` (`OracleGate.sol:110`); `_reject` emits only (`OracleGate.sol:216-222`).
+- **Enforcement:** `registerCurrency` (`OracleGate.sol:53-66`: `CurrencyAlreadyRegistered`, `BadGenesisRate`); the
+  only other write is in `poke` (`OracleGate.sol:118`); `_reject` emits only (`OracleGate.sol:224-230`).
 
 
 
@@ -1019,7 +1019,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   new window), never by passing around it.
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** next-window adoption is intended and permissionless.
-- **Enforcement:** `OracleGate.sol:83-119`.
+- **Enforcement:** `OracleGate.sol:91-127`.
 - **Why it takes research:** a rejected print can be accepted unchanged when the move-budget window rolls over. Held as intended.
 
 ---
