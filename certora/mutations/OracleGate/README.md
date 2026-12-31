@@ -24,7 +24,7 @@ poke measures a print's age against the staleness age instead of the maximum pri
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -103,7 +103,7 @@
+@@ -111,7 +111,7 @@
          if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
              return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
          }
@@ -47,7 +47,7 @@ poke checks a print's age against the move window instead of the print age, so a
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -103,7 +103,7 @@
+@@ -111,7 +111,7 @@
          if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
              return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
          }
@@ -70,7 +70,7 @@ registration starts a currency's first window with one move already spent, so th
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -61,7 +61,7 @@
+@@ -69,7 +69,7 @@
              acceptedPublishedAt: 0,
              // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain; the + tauM addition is checked uint64 arithmetic
              windowEnd: uint64(block.timestamp) + limits.tauM,
@@ -93,7 +93,7 @@ the staleness test of a print measures the time since the last acceptance instea
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -103,7 +103,7 @@
+@@ -111,7 +111,7 @@
          if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
              return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
          }
@@ -116,7 +116,7 @@ a guard retune after the move window ended resets the moves spent to the old mov
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -313,7 +313,7 @@
+@@ -321,7 +321,7 @@
          // End an expired window under the old duration before a retune can change future windows.
          if (block.timestamp >= state.windowEnd) {
              _rollWindow(state);
@@ -139,7 +139,7 @@ poke refuses a print whose age is exactly the currency's longest allowed age.
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -103,7 +103,7 @@
+@@ -111,7 +111,7 @@
          if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
              return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
          }
@@ -162,7 +162,7 @@ poke accepts a print without charging its move to the window's budget.
 ```diff
 --- a/src/oracle/OracleGate.sol
 +++ b/src/oracle/OracleGate.sol
-@@ -133,7 +133,7 @@
+@@ -141,7 +141,7 @@
  
          _rollWindow(state);
          // forge-lint: disable-next-line(unsafe-typecast) , a nonzero move passed the budget check and a zero move preserves a previously capped sum
