@@ -50,10 +50,10 @@ uint256 constant AYC_TX_GAS_CAP = 1 << 24;
 // set must also fit the gas bound below, which admits fewer venues than this when their caps are high.
 uint256 constant AYC_MAX_VENUES = 4;
 // The frames between the vault's entry and the floor check of the mark, each of which keeps 1/64 of the gas it
-// forwards: vault, keeper, PoolManager.unlock, keeper callback, core, WaterfallLib, AycLib. The keeper's own
-// entries are one frame fewer. A termination's final mark and the raise's write-down run one frame deeper, through
-// TerminationLib after the core.
-uint256 constant AYC_MARK_FRAMES = 6;
+// forwards: vault logic behind its proxy, keeper, PoolManager.unlock, keeper callback, core proxy, core logic,
+// WaterfallLib, AycLib. The keeper's own mark runs two frames fewer. A termination's final mark runs one frame
+// deeper than the keeper's own, through TerminationLib after the core.
+uint256 constant AYC_MARK_FRAMES = 8;
 // The frames a caller may add in front of the path, as a smart account does. Each keeps 1/64 of the gas it forwards.
 uint256 constant AYC_RELAY_FRAMES = 3;
 // The capped calls one read of a venue's value can make: its valuation, its price time and, when either fails,
