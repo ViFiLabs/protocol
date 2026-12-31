@@ -158,7 +158,7 @@ contract RealizationTest is ForkFixture {
     /// own instruction to a caller sizing a P8 off it.
     uint256 internal constant USDC_TO_WAD_T = 1e12;
 
-    /// @dev The expansion and contraction that put `_funded()` where a removal of the spot-priced
+    /// @dev The expansion and contraction that put `_fundedWithOrder(true)` where a removal of the spot-priced
     /// capacity reverts: the expansion leaves the spot price reading above the position's ratio, and
     /// the contraction leaves the most a removal accepts 20,000 wei of redemption tokens below a 6 dp
     /// boundary, less than the 47,984 wei the spot-priced figure overstates it by. The exit buys whole
@@ -1554,9 +1554,9 @@ contract RealizationTest is ForkFixture {
     /// spot-priced capacity overstated by 47,984 wei and the contraction left the most a removal accepts
     /// 20,000 wei under a 6 dp boundary.
     function test_liquidCapacity_fullCapacityRemovalSucceedsAfterAnExpansionAndAContraction() public {
-        bytes32 id = _funded();
+        // The currency0 order, where rho reads high.
+        bytes32 id = _fundedWithOrder(true);
         address user = makeAddr("user");
-        assertTrue(meta.currency(id).ftIsCurrency0, "the fixture is the currency0 order, where rho reads high");
 
         fundUSDC(address(router), WINDOW_EXPANSION_USDC);
         router.expansion(id, WINDOW_EXPANSION_USDC, user);
@@ -1573,7 +1573,7 @@ contract RealizationTest is ForkFixture {
     }
 
     function test_realizeForLoss_succeedsWhenTheLossPassesEveryCapacityInTheWindow() public {
-        bytes32 id = _funded();
+        bytes32 id = _fundedWithOrder(true);
         address user = makeAddr("user");
         fundUSDC(address(router), WINDOW_EXPANSION_USDC);
         router.expansion(id, WINDOW_EXPANSION_USDC, user);
@@ -1608,7 +1608,7 @@ contract RealizationTest is ForkFixture {
     function test_fuzz_liquidCapacity_isExecutableWhenFtIsCurrency0(uint256 usdcSeed, uint256 ftSeed, bool justAbove)
         public
     {
-        _assertCapacityIsExecutable(_funded(), usdcSeed, ftSeed, justAbove);
+        _assertCapacityIsExecutable(_fundedWithOrder(true), usdcSeed, ftSeed, justAbove);
     }
 
     /// @dev The other token order, where the spot price reads low instead of high. A 64-case run took 37
