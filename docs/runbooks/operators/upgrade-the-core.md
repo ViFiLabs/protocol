@@ -199,6 +199,7 @@ In the genesis record, `ssAMMHook`, `VARQHook` and `vpAMMHook` are the first log
 Before you queue:
 
 1. Build from a release tag. One upgrade changes that hook for every currency at once, so test the new logic on a fork against every live currency.
+   For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead, with the beacon as the target and `upgradeTo(<logic>)` as the call. Search for the salt from a random start, because the address must carry the permission bits.
 2. Add new variables only after the last one. An upgrade calls nothing on a proxy, so the new logic must read zero as a valid value of each new variable. Check the layout with `tooling/check_storage_layout.py`, as in [Before you queue](#before-you-queue).
 3. Keep every function that the core, the keeper, the lens and the factory call, and `initialize(bytes)`. Without `initialize(bytes)` the beacon cannot deploy a new hook.
 4. vpAMM: keep `reserves`, `priceReserves`, `deposit` and `withdraw` as the core calls them. The ERC-6909 claims of the hook must never fall below its reserves.
