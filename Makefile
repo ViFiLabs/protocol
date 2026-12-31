@@ -102,6 +102,11 @@ VARQ_HOOK ?= 0x0000000000000000000000000000000000000000
 # propose-currency-admission recomputes each address from its salt and refuses a mismatch.
 SSAMM_SALT ?= 0
 VARQ_SALT ?= 0
+# An upgrade's inputs. TARGETS=MetaVifi,ssAMMHook,... names the contracts to deploy. START_SALT is their first
+# CREATE2 salt, and the proposal takes the one that the deploy took. OPERATION is the id to cancel.
+TARGETS ?=
+START_SALT ?= 0
+OPERATION ?=
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
@@ -147,6 +152,7 @@ COVERAGE_MIN ?= 95
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
 .PHONY: check-build check-upgrade safe-tx-hash
+.PHONY: deploy-upgrade deploy-upgrade-simulate propose-upgrade propose-cancel-upgrade check-targets
 .PHONY: check-lp-password check-lp-sender
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
@@ -293,7 +299,7 @@ clean:
 # Refuse an input that is not the shape it claims before a recipe expands it. See tooling/check_inputs.py.
 export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT
 export RPC_URL
-export CHECK_RPC_URL LOG_QUERY_SIZE BUILD_DIGEST BATCH SAFE_NONCE UPGRADE
+export CHECK_RPC_URL LOG_QUERY_SIZE BUILD_DIGEST BATCH SAFE_NONCE UPGRADE TARGETS START_SALT OPERATION
 export USDC ADAPTER VENUE VAULT SSAMM_HOOK VARQ_HOOK GOVERNANCE STRATEGY LP_VAULT ORACLE_GATE CORE KEEPER
 check-inputs:
 	@python3 tooling/check_inputs.py
@@ -702,6 +708,39 @@ propose-retune-oracle-guard: check-rpc check-oracle-gate check-governance
 	@$(FORGE) script script/propose/ProposeRetuneOracleGuard.s.sol:ProposeRetuneOracleGuard \
 		--sig "run(address,address,string,string)" $(ORACLE_GATE) $(GOVERNANCE) $(CURRENCY_CONFIG) $(SOURCE_COMMIT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+# An upgrade, in order: deploy-upgrade from the new release tag, check-upgrade, propose-upgrade, then the Owner and
+# Guardian Safes run the two batches. None of these runs check-core: before the upgrade the live code is the old
+# release's build, which that check refuses.
+UPGRADE_RECORD = broadcast/DeployUpgrade.s.sol/$(CHAIN_ID)
+DEPLOY_UPGRADE = $(SIGN_VIFI) $(FORGE) script script/deploy/DeployUpgrade.s.sol:DeployUpgrade $(FORGE_SCRIPT_FLAGS) \
+	--sig "run(address,string,uint256)" $(CORE) "$(TARGETS)" $(START_SALT) --rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+PROPOSE_UPGRADE = $(FORGE) script script/propose/ProposeUpgrade.s.sol:ProposeUpgrade \
+	--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+check-targets: check-inputs
+	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<core proxy address>"; exit 1; }
+	@test -n "$(TARGETS)" || { echo "error: TARGETS unset - pass TARGETS=<Name>,..."; exit 1; }
+
+deploy-upgrade-simulate: check-password check-sender check-rpc check-targets
+	@$(DEPLOY_UPGRADE)
+
+# The last run's record goes first, so a run that sends nothing cannot archive it again.
+deploy-upgrade: check-release check-password check-sender check-rpc check-targets
+	@rm -f $(UPGRADE_RECORD)/run-latest.json
+	@$(DEPLOY_UPGRADE) --broadcast
+	@test -f $(UPGRADE_RECORD)/run-latest.json || { echo "nothing was sent: every logic is deployed already, so there is no record to archive"; exit 1; }
+	@name=$$(git describe --tags --always)-$$(date +%s).json; \
+		cp $(UPGRADE_RECORD)/run-latest.json $(UPGRADE_RECORD)/$$name && echo "archived: $(UPGRADE_RECORD)/$$name"
+
+propose-upgrade: check-upgrade
+	@$(PROPOSE_UPGRADE) --sig "run(address,string,uint256)" $(CORE) "$(UPGRADE)" $(START_SALT)
+
+# No check of the build or of the queue: a stale operation is what this removes.
+propose-cancel-upgrade: check-rpc
+	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<core proxy address>"; exit 1; }
+	@test -n "$(OPERATION)" || { echo "error: OPERATION unset - pass OPERATION=<the queued operation id>"; exit 1; }
+	@$(PROPOSE_UPGRADE) --sig "cancel(address,bytes32)" $(CORE) $(OPERATION)
 
 # Print the hashes a Safe signer must see on the device before signing BATCH. See tooling/safe_tx_hash.py.
 safe-tx-hash: check-inputs check-rpc

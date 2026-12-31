@@ -93,5 +93,57 @@ class CheckUpgradeRecipeTest(unittest.TestCase):
         self.assertIn("UPGRADE unset", lines)
 
 
+class UpgradeRecipeTest(unittest.TestCase):
+    def test_the_target_list_the_salt_and_the_operation_id_have_one_shape(self):
+        operation = "0x" + "ab" * 32
+        for name, good, bad in (
+            ("TARGETS", ["", "MetaVifi", "ssAMMHook,VARQHook,vpAMMHook,OracleGate,OracleZk,VifiUSDC"],
+             ["ViFiFactory", "MetaVifi,", "MetaVifi ssAMMHook", "MetaVifi;id", "$(id)"]),
+            ("START_SALT", ["0", "7"], ["", "-1", "0x1", "1;id"]),
+            ("OPERATION", ["", operation], [operation[:-1], operation + "0", "0x;id"]),
+        ):
+            for value in good:
+                self.assertEqual(check_inputs.bad_names({name: value}), [], (name, value))
+            for value in bad:
+                self.assertEqual(check_inputs.bad_names({name: value}), [name], (name, value))
+
+    def lines(self, target, *variables):
+        # VIFI_SENDER is given so that make never reads a keystore for it.
+        run = subprocess.run(["make", "-n", target, "CHAIN_ID=31337", "RPC_URL_31337=http://127.0.0.1:1",
+                              f"VIFI_SENDER={GOOD}", f"CORE={GOOD}", *variables], cwd=ROOT, capture_output=True,
+                             text=True, check=True)
+        return run.stdout
+
+    def test_a_broadcast_drops_the_last_record_first_and_archives_the_new_one(self):
+        text = self.lines("deploy-upgrade", "TARGETS=MetaVifi,ssAMMHook")
+        record = "broadcast/DeployUpgrade.s.sol/31337/run-latest.json"
+        release, drop, send, keep = (text.index("check_release.py"), text.index(f"rm -f {record}"),
+                                     text.index("DeployUpgrade.s.sol:DeployUpgrade"), text.index(f"cp {record}"))
+        self.assertTrue(release < drop < send < keep)
+        self.assertIn('"MetaVifi,ssAMMHook" 0', text)
+        self.assertIn("--broadcast", text[send:keep])
+
+    def test_a_simulation_sends_nothing(self):
+        text = self.lines("deploy-upgrade-simulate", "TARGETS=MetaVifi", "START_SALT=9")
+        self.assertIn('"MetaVifi" 9', text)
+        self.assertNotIn("--broadcast", text)
+        self.assertNotIn("run-latest", text)
+
+    def test_the_upgrade_is_checked_before_it_is_proposed(self):
+        text = self.lines("propose-upgrade", f"UPGRADE=MetaVifi:{GOOD}", "START_SALT=9")
+        self.assertTrue(text.index("build_digest.py") < text.index("--upgrade") < text.index("ProposeUpgrade.s.sol"))
+        self.assertIn(f'"MetaVifi:{GOOD}" 9', text)
+
+    def test_no_recipe_of_an_upgrade_compares_the_live_code_with_this_build(self):
+        # check-core runs the verifier with --core and no --upgrade, and refuses the old release's code.
+        for target in ("deploy-upgrade", "deploy-upgrade-simulate", "propose-upgrade", "propose-cancel-upgrade"):
+            text = self.lines(target, "TARGETS=MetaVifi", f"UPGRADE=MetaVifi:{GOOD}", "OPERATION=0x" + "ab" * 32)
+            self.assertEqual(text.count("verify_deployment.py"), 1 if target == "propose-upgrade" else 0, target)
+
+    def test_each_recipe_requires_its_inputs(self):
+        self.assertIn("TARGETS unset", self.lines("deploy-upgrade"))
+        self.assertIn('test -n ""', self.lines("propose-cancel-upgrade"))
+
+
 if __name__ == "__main__":
     unittest.main()
