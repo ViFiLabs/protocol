@@ -68,8 +68,7 @@ contract CoreUpgradeGuardTest is ForkFixture, IUnlockCallback {
 
     function test_checkUpgrade_revertsForLogicOfEveryOtherKind() public {
         uint256 last = uint256(type(DataTypes.UpgradeKind).max);
-        // Unset is left out: no logic can be built with it.
-        for (uint256 i = 1; i <= last; i++) {
+        for (uint256 i = 0; i <= last; i++) {
             DataTypes.UpgradeKind other = DataTypes.UpgradeKind(i);
             if (other == KIND) continue;
             address next = address(new GuardedLogic(address(meta), other));

@@ -5,7 +5,6 @@ import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.s
 import {IUpgradeId} from "src/interfaces/IUpgradeId.sol";
 import {CoreUpgradeGuard} from "src/utils/CoreUpgradeGuard.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The identity of the logic of an upgradeable contract around the core: its kind, its core and its own
 /// address, all fixed in its code. Logic that a beacon holds inherits this, and logic that upgrades itself
@@ -18,7 +17,6 @@ abstract contract LogicId is CoreUpgradeGuard, Initializable, IUpgradeId {
     address private immutable i_logic = address(this);
 
     constructor(address _core, DataTypes.UpgradeKind _kind) CoreUpgradeGuard(_core) {
-        if (_kind == DataTypes.UpgradeKind.Unset) revert Errors.Upgrade__WrongKind(_kind);
         i_kind = _kind;
         _disableInitializers();
     }

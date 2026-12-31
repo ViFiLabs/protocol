@@ -17,7 +17,6 @@ import {vpAMMHookStorage} from "src/hooks/vpAMMHookStorage.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {IHookLogic} from "src/interfaces/IHookLogic.sol";
 import {IvpAMMHook} from "src/interfaces/IvpAMMHook.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
 import {vpAMMMath} from "src/math/vpAMMMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -62,21 +61,12 @@ contract vpAMMHook is BaseHook, vpAMMHookStorage, LogicId, IvpAMMHook, IHookLogi
     using CurrencyLibrary for V4Currency;
     using SafeCast for uint256;
 
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                     State variables                        */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @dev The one address this hook admits.
-    address internal immutable i_metaVifi;
-
     /// @dev Takes only the core, which fixes the PoolManager. BaseHook refuses an address that does not encode
     /// getHookPermissions, so the logic is mined as the proxy is
     constructor(address _metaVifi)
         BaseHook(IBindings(_metaVifi).poolManager())
         LogicId(_metaVifi, DataTypes.UpgradeKind.vpAMMHook)
-    {
-        i_metaVifi = _metaVifi;
-    }
+    {}
 
     /// @inheritdoc IHookLogic
     /// @dev A vpAMM hook has no parameters, so config is ignored
@@ -145,7 +135,7 @@ contract vpAMMHook is BaseHook, vpAMMHookStorage, LogicId, IvpAMMHook, IHookLogi
 
     /// @dev Admits only the core's bound factory, so no one can open a currency's vpAMM before genesis does.
     function _beforeInitialize(address sender, PoolKey calldata, uint160) internal view override returns (bytes4) {
-        if (sender != MetaVifi(i_metaVifi).factory()) revert Errors.vpAMM__UnauthorizedvpAMMInitialize(sender);
+        if (sender != IBindings(i_core).factory()) revert Errors.vpAMM__UnauthorizedvpAMMInitialize(sender);
         return this.beforeInitialize.selector;
     }
 
@@ -157,7 +147,7 @@ contract vpAMMHook is BaseHook, vpAMMHookStorage, LogicId, IvpAMMHook, IHookLogi
         override
         returns (bytes4, BeforeSwapDelta returnDelta, uint24)
     {
-        if (sender != i_metaVifi) revert Errors.vpAMM__UnauthorizedvpAMMSwap(sender);
+        if (sender != i_core) revert Errors.vpAMM__UnauthorizedvpAMMSwap(sender);
         bool exactInput = params.amountSpecified < 0;
         (uint256 inAmount, uint256 outAmount) = _exchange(key.toId(), params.zeroForOne, params.amountSpecified);
 
@@ -230,7 +220,7 @@ contract vpAMMHook is BaseHook, vpAMMHookStorage, LogicId, IvpAMMHook, IHookLogi
 
     /// @dev The core is the only caller of deposit and withdraw, and the key must name this hook.
     function _onlyCoreFor(PoolKey calldata key) internal view {
-        if (msg.sender != i_metaVifi) revert Errors.vpAMM__UnauthorizedvpAMMLiquidity(msg.sender);
+        if (msg.sender != i_core) revert Errors.vpAMM__UnauthorizedvpAMMLiquidity(msg.sender);
         if (address(key.hooks) != address(this)) revert Errors.vpAMM__KeyNotThisHook();
     }
 
@@ -275,7 +265,7 @@ contract vpAMMHook is BaseHook, vpAMMHookStorage, LogicId, IvpAMMHook, IHookLogi
 
     /// @inheritdoc IvpAMMHook
     function metaVifi() external view returns (address) {
-        return i_metaVifi;
+        return i_core;
     }
 
     function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
