@@ -7,16 +7,13 @@ import "../../../shared/models/PoolManager_removal_tie_none.spec";
 
 methods {
     function ssAMMHookHarness.poolManager() external returns (address) envfree;
-    function ssAMMHookHarness.metaVifiAtDeployExt() external returns (address) envfree;
 }
 
 function setupssAMMHookNeighbours() {
     address pm = _ssAMMHook.poolManager();
-    require(pm != _ssAMMHook && pm != _HelperCVL && ghostSsCore != _ssAMMHook && ghostSsCore != pm,
-        "TRUSTED: the deployment wires the PoolManager and the core as contracts other than this hook");
-    address deployCore = _ssAMMHook.metaVifiAtDeployExt();
-    require(deployCore != _ssAMMHook && deployCore != pm && deployCore != _HelperCVL,
-        "TRUSTED: the deployment names the core, a contract other than this hook, the PoolManager and the helper");
+    require(pm != _ssAMMHook && pm != _HelperCVL && ghostSsCore != _ssAMMHook && ghostSsCore != pm
+        && ghostSsCore != _HelperCVL,
+        "TRUSTED: the deployment wires the PoolManager and the core as contracts other than this hook and the helper");
     require(ghostSsPoolKeyHooks == 0
         || (ghostSsPoolKeyCurrencyZero != _ssAMMHook && ghostSsPoolKeyCurrencyZero != pm
         && ghostSsPoolKeyCurrencyZero != ghostSsCore && ghostSsPoolKeyCurrencyZero != _HelperCVL

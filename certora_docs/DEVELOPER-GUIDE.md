@@ -168,7 +168,7 @@ for one run. This run checks the core, MetaVifi, and its StableSwap hook, ssAMMH
         "certora/harnesses/AycVenueStandIn.sol:AycVenueStandInB"
     ],
     "link": [
-        "ssAMMHookHarness:metaVifi=MetaVifiHarness"
+        "ssAMMHookHarness:i_core=MetaVifiHarness"
     ],
     "verify": "MetaVifiHarness:certora/specs/MetaVifi_LinkedssAMMHook/MetaVifi_LinkedssAMMHook_valid_state.spec",
     "rule": [

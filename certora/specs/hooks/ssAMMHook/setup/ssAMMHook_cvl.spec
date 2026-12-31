@@ -2,6 +2,7 @@
 
 import "../../../shared/tokens/erc20.spec";
 import "../../../shared/delta_word.spec";
+import "../../../shared/libraries/ssAMMMath.spec";
 
 methods {
     // One entry for every hook the core asks for its key, the VARQ hook included: each answers from its own row.
@@ -23,9 +24,13 @@ methods {
     function _.wadScales() external
         => ssWadScalesCVL(calledContract) expect (uint256, uint256) UNRESOLVED;
 
-    // SAFE: the hook's amplification immutable, one fixed value per hook (the core's theta read takes it)
+    // SAFE: the hook's amplification, stored by initialize alone, one fixed value per hook
     function _.amplification() external
-        => require_uint256(ghostSsCvlAmplification256[calledContract]) expect uint256 UNRESOLVED;
+        => require_uint64(ghostSsCvlAmplification256[calledContract]) expect uint64 UNRESOLVED;
+
+    // The core's theta read. SAFE: invariantD is readD of the two booked reserves scaled to WAD at the hook's
+    // amplification; the solve is the ssAMMMath model, as when the core made that read itself
+    function _.invariantD() external => ssInvariantDCVL(calledContract) expect uint256 UNRESOLVED;
 
     // UNSAFE: drops NoLiquidityToAdd and InsufficientInitialLiquidity; a deposit mints a free share count (INV-S11 off)
     function _.addLiquidity(BaseCustomAccounting.AddLiquidityParams params) external with (env e)
@@ -150,16 +155,23 @@ persistent ghost mapping(address => mathint) ghostSsCvlWadScale164 {
     axiom forall address h. ghostSsCvlWadScale164[h] >= 0 && ghostSsCvlWadScale164[h] <= max_uint64;
 }
 
-// The hook's commitmentLock immutable, set at deployment, so it has no initial zero.
+// The hook's commitmentLock, stored when the proxy is built, so it has no initial zero.
 persistent ghost mapping(address => mathint) ghostSsCvlCommitmentLock256 {
-    // SAFE: the width of the uint256 immutable
-    axiom forall address h. ghostSsCvlCommitmentLock256[h] >= 0 && ghostSsCvlCommitmentLock256[h] <= max_uint256;
+    // SAFE: the width of the uint64 storage
+    axiom forall address h. ghostSsCvlCommitmentLock256[h] >= 0 && ghostSsCvlCommitmentLock256[h] <= max_uint64;
 }
 
-// The hook's amplification immutable, set at deployment, so it has no initial zero.
+// The hook's amplification, stored when the proxy is built, so it has no initial zero.
 persistent ghost mapping(address => mathint) ghostSsCvlAmplification256 {
-    // SAFE: the width of the uint256 immutable
-    axiom forall address h. ghostSsCvlAmplification256[h] >= 0 && ghostSsCvlAmplification256[h] <= max_uint256;
+    // SAFE: the width of the uint64 storage
+    axiom forall address h. ghostSsCvlAmplification256[h] >= 0 && ghostSsCvlAmplification256[h] <= max_uint64;
+}
+
+// ssAMMHook.invariantD on the model's book: each reserve times its frozen scale, then readD at the amplification.
+function ssInvariantDCVL(address h) returns uint256 {
+    return readDSsAMMMathCVL(require_uint256(ghostSsCvlReserve0128[h] * ghostSsCvlWadScale064[h]),
+        require_uint256(ghostSsCvlReserve1128[h] * ghostSsCvlWadScale164[h]),
+        require_uint256(ghostSsCvlAmplification256[h]));
 }
 
 // The rent the next settleRent pays a holder, USDC 6 dp. The core's rent index that feeds it is not visible here.

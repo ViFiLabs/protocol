@@ -17,6 +17,10 @@ methods {
     function _HelperCVL.getSpecifiedDelta(HelperCVL.BeforeSwapDelta) external returns (int128) envfree;
     function _HelperCVL.getUnspecifiedDelta(HelperCVL.BeforeSwapDelta) external returns (int128) envfree;
     function _HelperCVL.unwrapCurrency(HelperCVL.Currency) external returns (address) envfree;
+
+    // SAFE: a hook proxy runs initialize inside its own constructor, the initializer modifier refuses every later
+    // call, and the factory admits only proxies of its beacon. For this hook initialize writes nothing but that latch.
+    function VARQHookHarness.initialize(bytes) external => NONDET DELETE;
 }
 
 definition EXCLUDED_FUNCTION_VA(method f) returns bool =

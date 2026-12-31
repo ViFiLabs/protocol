@@ -37,22 +37,21 @@ function pinSsPointDeployment(address owner, address issuer) {
     requireSsPointOrdinaryAddress(owner);
     requireSsPointOrdinaryAddress(issuer);
     requireSsPointOrdinaryAddress(ghostSsCore);
-    requireSsPointOrdinaryAddress(ghostSsInitializer);
+    requireSsPointOrdinaryAddress(ghostMvCvlFactory);
     requireSsPointOrdinaryAddress(ghostSsPoolKeyCurrencyZero);
     requireSsPointOrdinaryAddress(ghostSsPoolKeyCurrencyOne);
     require(to_mathint(_ssAMMHook) > 65535 && to_mathint(_ssAMMHook.poolManager()) > 65535,
         "SCOPE: the hook and the PoolManager are ordinary addresses");
-    require(owner != issuer && owner != ghostSsCore && owner != ghostSsInitializer
+    require(owner != issuer && owner != ghostSsCore && owner != ghostMvCvlFactory
         && owner != ghostSsPoolKeyCurrencyZero && owner != ghostSsPoolKeyCurrencyOne,
         "SCOPE: the Guarantor is an account of its own");
-    require(issuer != ghostSsCore && issuer != ghostSsInitializer
+    require(issuer != ghostSsCore && issuer != ghostMvCvlFactory
         && issuer != ghostSsPoolKeyCurrencyZero && issuer != ghostSsPoolKeyCurrencyOne,
         "SCOPE: the Issuer is an account of its own");
-    require(ghostSsCore != ghostSsInitializer
+    require(ghostSsCore != ghostMvCvlFactory
         && ghostSsCore != ghostSsPoolKeyCurrencyZero && ghostSsCore != ghostSsPoolKeyCurrencyOne
-        && ghostSsInitializer != ghostSsPoolKeyCurrencyZero && ghostSsInitializer != ghostSsPoolKeyCurrencyOne,
+        && ghostMvCvlFactory != ghostSsPoolKeyCurrencyZero && ghostMvCvlFactory != ghostSsPoolKeyCurrencyOne,
         "SCOPE: the core, the factory and the two tokens are four contracts");
-    require(_ssAMMHook.metaVifiAtDeployExt() == ghostSsCore, "SCOPE: the hook is bound to its own core");
     require(ghostSsPoolKeyHooks == _ssAMMHook && ghostSsPoolKeyFee24 == 0 && ghostSsPoolKeyTickSpacing24 == 1,
         "SCOPE: the pool key the factory builds, fee 0 and tick spacing 1");
     // (config: config/ars.config.toml currency.ssamm.amplification, currency.ssamm.commitment_lock)
@@ -64,13 +63,12 @@ function pinSsPointDeployment(address owner, address issuer) {
         "SCOPE: both legs have 18 decimals, as the peso file gives");
 }
 
-// Who opened the pool, and where the hook stands. ViFiFactory opens the pool, so _beforeInitialize records it as the
-// initializer, and bindCurrency admits no one else. It lists a currency on the word of the core's keeper alone.
+// Who may bind the hook, and where the hook stands. bindCurrency admits the core's factory alone, which lists a
+// currency on the word of the core's keeper alone.
 function pinSsPointFactoryAndFlags(address owner, address issuer) {
-    require(ghostSsInitializer == ghostMvCvlFactory, "SCOPE: the core's factory opened the pool and bound the hook");
     requireSsPointOrdinaryAddress(ghostMvCvlKeeper);
     require(ghostMvCvlKeeper != owner && ghostMvCvlKeeper != issuer && ghostMvCvlKeeper != ghostSsCore
-        && ghostMvCvlKeeper != ghostSsInitializer
+        && ghostMvCvlKeeper != ghostMvCvlFactory
         && ghostMvCvlKeeper != ghostSsPoolKeyCurrencyZero && ghostMvCvlKeeper != ghostSsPoolKeyCurrencyOne,
         "SCOPE: the core's keeper is an account of its own");
     // SSAMM_HOOK_FLAGS of ViFiFactory, 1<<13 | 1<<11 | 1<<9 | 1<<7 | 1<<3, in the low fourteen bits of the address.

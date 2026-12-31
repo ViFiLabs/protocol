@@ -3,7 +3,7 @@
  * @rules:  vtMvClosedEscrowWithItsCutFallsOnlyByAFiatClaim
  * @conf:   certora/confs/MetaVifi/MetaVifi_termination_valid_state/mark_termination_variable_transitions_raise_cut.conf
  * @target: src/lib/TerminationLib.sol
- * Was:     (_cutClaims, :449) c.sLossU += take;
+ * Was:     (_cutClaims, :441) c.sLossU += take;
  * Now:     c.sLossU += 0;
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -24,7 +24,6 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {ThetaClockLib} from "src/lib/ThetaClockLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook, PULL_ROUNDINGS_PER_CURRENCY} from "src/MetaVifi.sol";
 
 /// @notice Termination and what follows it: the loss raise that can force it, the terminal unwind, holders'
@@ -118,11 +117,10 @@ library TerminationLib {
         emit ITerminator.Claimed(id, msg.sender, fiatAmount, 0, usdcOut);
     }
 
-    /// @dev The body of MetaVifi.theta, WAD: the ssAMM pool's invariant D now over its D at genesis. D is
-    /// solved over the hook's reserves at its own fixed scales, not a live decimals() read, and at the hook's
-    /// amplification; the circulating FT is no input. Never reverts: a currency with no genesis D yet reads as
-    /// type(uint256).max, above any floor, and an empty or one-sided pool reads as zero. A pool whose D settles
-    /// in neither reserve order reads the sum of its reserves, an upper bound of D, so no pool reads low
+    /// @dev The body of MetaVifi.theta, WAD: the ssAMM pool's invariant D now over its D at genesis. D is what
+    /// the pool's hook returns from invariantD; the circulating FT is no input. A currency with no genesis D yet
+    /// reads as type(uint256).max, above any floor, and an empty or one-sided pool reads as zero. The read
+    /// reverts only if invariantD does, which every hook logic undertakes not to
     function theta(
         mapping(bytes32 => DataTypes.Currency) storage currencies,
         mapping(bytes32 => uint256) storage genesisDOf,
@@ -319,15 +317,9 @@ library TerminationLib {
         return Math.mulDiv(_invariant(c), 1e18, genesisD);
     }
 
-    /// @dev The ssAMM pool's D over the hook's reserves scaled to WAD at its amplification, never reverting. D
-    /// is solved in key order, then in reverse order; a pool that settles neither way reads the sum of its
-    /// reserves. The invariant never exceeds that sum, so that fallback cannot read low, and a dust pool's sum
-    /// is dust. An empty or one-sided pool reads zero
+    /// @dev The ssAMM pool's D, as its hook's curve solves it. An empty or one-sided pool reads zero
     function _invariant(DataTypes.Currency storage c) private view returns (uint256) {
-        IssAMMHook hook = IssAMMHook(address(c.ssammKey.hooks));
-        (uint256 r0, uint256 r1) = hook.reserves();
-        (uint256 s0, uint256 s1) = hook.wadScales();
-        return ssAMMMath.readD(r0 * s0, r1 * s1, hook.amplification());
+        return IssAMMHook(address(c.ssammKey.hooks)).invariantD();
     }
 
     /// @dev MetaVifi._raise's body: pulls depth from the live currencies to cover the loss past the vault's

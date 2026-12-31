@@ -10,10 +10,10 @@ import "../../oracle/OracleZk/setup/OracleZk_cvl.spec";
 using OracleGate as _NgnGate;
 
 methods {
-    // SAFE: the ssAMM hook's lock, an immutable getter that never reverts; one ghost answers it
-    function _.commitmentLock() external => ghostVfNgnCommitmentLock expect uint256 ALL;
-    // SAFE: the ssAMM hook's amplification, an immutable getter that never reverts; one ghost per hook answers it
-    function _.amplification() external => ghostVfNgnAmplification[calledContract] expect uint256 ALL;
+    // SAFE: the ssAMM hook's lock, a getter of the proxy's storage that never reverts; one ghost answers it
+    function _.commitmentLock() external => ghostVfNgnCommitmentLock expect uint64 ALL;
+    // SAFE: the ssAMM hook's amplification, a getter of the proxy's storage that never reverts; one ghost per hook
+    function _.amplification() external => ghostVfNgnAmplification[calledContract] expect uint64 ALL;
     // SAFE: the hook's scale of a leg, which the door reads once, for the fiat leg; one ghost per hook answers it
     function _.wadScale(address) external => ghostVfNgnWadScale[calledContract] expect uint256 ALL;
     // SAFE: the core's keeper, a getter of stored state that never reverts; one ghost answers it
@@ -32,8 +32,8 @@ methods {
 }
 
 // The hooks' and the core's answers the door reads, fixed within a rule.
-persistent ghost uint256 ghostVfNgnCommitmentLock;
-persistent ghost mapping(address => uint256) ghostVfNgnAmplification;
+persistent ghost uint64 ghostVfNgnCommitmentLock;
+persistent ghost mapping(address => uint64) ghostVfNgnAmplification;
 persistent ghost mapping(address => uint256) ghostVfNgnWadScale;
 persistent ghost address ghostVfNgnKeeper;
 persistent ghost mapping(address => address) ghostVfNgnHookCore;
