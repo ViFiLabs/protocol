@@ -47,13 +47,16 @@ PINNED_DEPENDENCIES = {
     84532: {"usdc": None, "pool_manager": "POOL_MANAGER_BASE_SEPOLIA", "permit2": "PERMIT2",
             "reclaim_verifier": "RECLAIM_VERIFIER_BASE_SEPOLIA"},
 }
-CONTRACTS = ("VifiGovernance", "MetaVifi", "ERC1967Proxy", "TimelockController", "vpAMMHook", "ViFiFactory",
-             "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk")
-# The core is a proxy. Past deployed(), the name MetaVifi means the address callers use, which is the proxy's.
-# The record calls the logic contract MetaVifi, so that address is kept under its own name.
+CONTRACTS = ("VifiGovernance", "MetaVifi", "TimelockController", "vpAMMHook", "ViFiFactory", "VifiKeeper", "VifiUSDC",
+             "OracleGate", "OracleZk")
+# The contracts behind an ERC-1967 proxy. Past deployed(), such a name means the address callers use, which is the
+# proxy's. The record calls the logic contract by the name, so that address is kept under its own name.
+PROXIED = ("MetaVifi", "OracleGate", "OracleZk")
+# A proxy that the construction of another proxy creates, and that other one. The record gives it no arguments.
+CREATED_BY = {"OracleZk": "OracleGate"}
 IMPLEMENTATION = "MetaVifiImplementation"
 # The address that holds each build, where it is not the address of the same name.
-CODE_AT = {"MetaVifi": IMPLEMENTATION, "ERC1967Proxy": "MetaVifi"}
+CODE_AT = {name: f"{name}Implementation" for name in PROXIED}
 # The ERC-1967 implementation slot of a proxy.
 IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
 # The ERC-1967 beacon slot of a hook proxy.
@@ -298,8 +301,35 @@ def deployed(record):
     missing = [name for name in LIBRARIES + CONTRACTS if name not in found]
     if missing:
         raise ValueError(f"record lacks {', '.join(missing)}: deploy the current genesis first")
-    found[IMPLEMENTATION], found["MetaVifi"] = found["MetaVifi"], found["ERC1967Proxy"]
+    add_proxies(record, found)
     return found
+
+
+def add_proxies(record, found):
+    """Moves each PROXIED name from its logic contract to its proxy. A proxy that the record creates by itself is
+    the one whose first constructor argument is the logic contract's address."""
+    proxies = {}
+    for tx in record["transactions"]:
+        if tx.get("contractName") == "ERC1967Proxy" and tx.get("transactionType") in ("CREATE", "CREATE2"):
+            logic = address((tx.get("arguments") or [None])[0])
+            if proxies.setdefault(logic, tx) is not tx:
+                raise ValueError(f"record deploys two proxies over the logic at {logic}")
+    # A second proxy adds no entry of its own under this name.
+    found.pop("ERC1967Proxy", None)
+    for name in PROXIED:
+        found[CODE_AT[name]] = found[name]
+    for name in PROXIED:
+        creator = CREATED_BY.get(name)
+        tx = proxies.get(found[CODE_AT[creator or name]])
+        if tx is None:
+            raise ValueError(f"record has no proxy over {creator or name}: deploy the current genesis first")
+        if creator is None:
+            found[name] = address(tx["contractAddress"])
+            continue
+        inside = tx.get("additionalContracts") or []
+        if len(inside) != 1:
+            raise ValueError(f"the {creator} proxy's construction must create one contract, the {name} proxy")
+        found[name] = address(inside[0]["address"])
 
 
 def constructor_arguments(record, name):
@@ -538,18 +568,17 @@ def check_immutables(cast, root, names, errors):
     pool_manager = cast.call(core, "poolManager()(address)")[0]
     permit2 = cast.call(names["VifiKeeper"], "permit2()(address)")[0]
     expected = {
-        "OracleGate": {governance, names["OracleZk"]},
-        "OracleZk": {names["OracleGate"]},
         "VifiKeeper": {pool_manager, core, names["ViFiFactory"], permit2, usdc, governance},
         # The vault also holds its own address, which the cached EIP-712 domain keeps.
         "VifiUSDC": {usdc, core, governance, names["VifiUSDC"]},
     }
     for name, values in expected.items():
         section(errors, name, check_immutable_addresses, cast, root, name, names[name], values, errors)
-    # The logic contract also holds its own address, which the upgrade guard compares against.
-    logic = names[IMPLEMENTATION]
-    core_values = {governance, usdc, pool_manager, names["TimelockController"], logic}
-    section(errors, "MetaVifi", check_immutable_addresses, cast, root, "MetaVifi", logic, core_values, errors)
+    # Each logic contract also holds its own address, which the upgrade guard compares against.
+    for name, values in (("MetaVifi", {governance, usdc, pool_manager, names["TimelockController"]}),
+                         ("OracleGate", {governance, core, pool_manager}), ("OracleZk", {core, pool_manager})):
+        logic = names[CODE_AT[name]]
+        section(errors, name, check_immutable_addresses, cast, root, name, logic, values | {logic}, errors)
 
 
 def immutable_declarations(artifact):
@@ -613,11 +642,22 @@ def check_core_limits(cast, root, config_text, where, errors, notes):
             errors.append(f"the core at {where} holds an immutable that MetaVifi.sol does not declare")
 
 
-def check_initialized(cast, config_text, core, errors):
-    """initialize ran once, with the ramp of config.toml. A proxy built without it lets anyone call it."""
-    version = int(cast.storage(core, INITIALIZABLE_SLOT), 16) % 2**64
+def check_initialized(cast, where, label, errors):
+    """initialize ran once. A proxy built without it lets anyone call it."""
+    version = int(cast.storage(where, INITIALIZABLE_SLOT), 16) % 2**64
     if version != 1:
-        errors.append(f"the proxy's initialized version is {version}, expected 1")
+        errors.append(f"{label}'s initialized version is {version}, expected 1")
+
+
+def check_proxy(cast, names, name, label, errors):
+    """The proxy runs the recorded logic contract and is initialized."""
+    word = int(cast.storage(names[name], IMPLEMENTATION_SLOT), 16)
+    check_pointer(errors, f"{label}'s implementation", "0x" + format(word, "040x"), names[CODE_AT[name]])
+    check_initialized(cast, names[name], label, errors)
+
+
+def check_ramp(cast, config_text, core, errors):
+    """The ramp that initialize wrote is config.toml's."""
     ramp = read_table(config_text, "ayc.ramp")
     for offset, key in enumerate(RAMP_KEYS):
         actual = int(cast.storage(core, RAMP_SLOT + offset), 16)
@@ -627,15 +667,16 @@ def check_initialized(cast, config_text, core, errors):
 
 
 def check_upgrade(cast, config_text, chain, names, errors, notes):
-    """The proxy runs the recorded logic contract, and only the timelock can replace it.
+    """Each proxy runs the recorded logic contract, and only the timelock, the core's upgrader, can replace it.
 
-    An upgraded core fails the first check until this tool reads the record of the upgrade.
+    An upgraded proxy fails the first check until this tool reads the record of the upgrade.
     """
     core, timelock = names["MetaVifi"], names["TimelockController"]
-    word = int(cast.storage(core, IMPLEMENTATION_SLOT), 16)
-    check_pointer(errors, "the proxy's implementation", "0x" + format(word, "040x"), names[IMPLEMENTATION])
+    check_proxy(cast, names, "MetaVifi", "the proxy", errors)
+    check_proxy(cast, names, "OracleGate", "the OracleGate proxy", errors)
+    check_proxy(cast, names, "OracleZk", "the OracleZk proxy", errors)
     check_pointer(errors, "core.upgrader()", cast.call(core, "upgrader()(address)")[0], timelock)
-    check_initialized(cast, config_text, core, errors)
+    check_ramp(cast, config_text, core, errors)
     delay = int(cast.call(timelock, "getMinDelay()(uint256)")[0].split()[0])
     wanted = int(read_table(config_text, f"upgrade.{chain}")["delay"].strip('"').replace("_", ""))
     if delay != wanted:
@@ -933,6 +974,8 @@ def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, confi
         section(errors, name, check_code, cast, root, name, names[name], libraries, errors, names[name])
     for name in CONTRACTS:
         section(errors, name, check_code, cast, root, name, names[CODE_AT.get(name, name)], libraries, errors)
+    for name in PROXIED:
+        section(errors, f"{name} proxy", check_code, cast, root, "ERC1967Proxy", names[name], libraries, errors)
     section(errors, "receipts", check_receipts, cast, record, errors)
     section(errors, "wiring", check_wiring, cast, root, record, names, errors)
     section(errors, "pinned addresses", check_pins, cast, root, chain, names, errors, notes)

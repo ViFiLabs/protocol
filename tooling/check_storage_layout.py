@@ -1,8 +1,8 @@
 """Check that the storage layout of each proxied contract only appends to the committed one.
 
 A contract that runs behind a proxy keeps every stored word across an upgrade. A new logic contract may add a variable
-after the last one, and a member at the end of a struct that a mapping holds or that a library keeps at its own location.
-It must never move, rename, retype, resize or remove one.
+after the last one, a member at the end of a struct that a mapping holds or that a library keeps at its own location,
+and a member at the end of a stored enum. It must never move, rename, retype, resize or remove one.
 
 CONTRACTS names the contracts the check covers, and tooling/storage_layout.json holds one entry under each name: the
 contract's linear layout, every type reached from it, and the namespaced structs that its linked libraries keep outside
@@ -39,7 +39,10 @@ CONTRACTS = {
     "ssAMMHook": ("src/hooks/ssAMMHook.sol:ssAMMHook", None),
     "VARQHook": ("src/hooks/VARQHook.sol:VARQHook", None),
     "vpAMMHook": ("src/hooks/vpAMMHook.sol:vpAMMHook", None),
+    "OracleGate": ("src/oracle/OracleGate.sol:OracleGate", None),
+    "OracleZk": ("src/oracle/OracleZk.sol:OracleZk", None),
 }
+ENUM = re.compile(r"\benum\s+(\w+)\s*\{([^}]*)\}")
 ANNOTATION = re.compile(r"@custom:storage-location\s+erc7201:(\S+)\s+struct\s+(\w+)")
 LOCATION = re.compile(r"bytes32\s+(?:\w+\s+)?constant\s+\w+_STORAGE_LOCATION\s*=\s*([^;]+);")
 
@@ -52,21 +55,35 @@ def inspect(root, forge, target):
     return json.loads(result.stdout)
 
 
-def described(layout, type_id):
+def enum_members(root):
+    """Enum name to its members in order, from the sources under src/, and None for a name declared twice. forge does
+    not print them, and a stored number means the member at that place."""
+    found = {}
+    for path in sorted((Path(root) / "src").rglob("*.sol")):
+        for name, body in ENUM.findall(strip_comments(path.read_text(encoding="utf-8"))):
+            found[name] = None if name in found else re.findall(r"\w+", body)
+    return found
+
+
+def described(layout, type_id, enums):
     """A type without its AST ids, which differ from build to build."""
     kind = layout["types"][type_id]
     out = {"type": kind["label"], "encoding": kind["encoding"], "bytes": int(kind["numberOfBytes"])}
+    if kind["label"].startswith("enum "):
+        out["values"] = enums.get(kind["label"].split()[1].split(".")[-1])
+        if not out["values"]:
+            raise ValueError(f"src/ has no single declaration of {kind['label']}, so its members cannot be recorded")
     if "members" in kind:
-        out["members"] = rows(layout, kind["members"])
+        out["members"] = rows(layout, kind["members"], enums)
     for part in ("key", "value", "base"):
         if part in kind:
-            out[part] = described(layout, kind[part])
+            out[part] = described(layout, kind[part], enums)
     return out
 
 
-def rows(layout, entries):
+def rows(layout, entries, enums):
     return [{"label": entry["label"], "slot": int(entry["slot"]), "offset": int(entry["offset"]),
-             "type": described(layout, entry["type"])} for entry in entries]
+             "type": described(layout, entry["type"], enums)} for entry in entries]
 
 
 def namespaces(root):
@@ -89,15 +106,16 @@ def snapshot(root, inspected):
     """What the baseline holds, from the sources under src/ and the inspected layouts: inspected maps a contract name to
     its layout and the layout of its harness, or None."""
     declared = namespaces(root)
+    enums = enum_members(root)
     contracts = {}
     covered = set()
     for name, (layout, harness) in inspected.items():
         variables = {}
         if harness is not None:
-            variables = {row["type"]["type"]: row["type"] for row in rows(harness, harness["storage"])}
+            variables = {row["type"]["type"]: row["type"] for row in rows(harness, harness["storage"], enums)}
         covered.update(variables)
         contracts[name] = {
-            "storage": rows(layout, layout["storage"]),
+            "storage": rows(layout, layout["storage"], enums),
             "namespaces": {identifier: {"location": location, "struct": variables[struct]}
                            for identifier, (struct, location) in declared.items() if struct in variables},
         }
@@ -133,6 +151,8 @@ def compare_types(old, new, where, growable, errors):
         return
     if new["bytes"] != old["bytes"] and not (growable and "members" in old and new["bytes"] > old["bytes"]):
         errors.append(f"{where}: resized from {old['bytes']} to {new['bytes']} bytes")
+    if "values" in old and new["values"][: len(old["values"])] != old["values"]:
+        errors.append(f"{where}: a member of {old['type']} moved, was renamed or removed")
     if "members" in old:
         compare_rows(old["members"], new["members"], where, errors)
     if "key" in old:

@@ -132,6 +132,11 @@ class BaselineTest(unittest.TestCase):
     def test_the_baseline_matches_itself(self):
         self.assertEqual(layout.compare(self.baseline, self.changed()), [])
 
+    def test_the_baseline_records_the_members_of_the_stored_date_format(self):
+        requests = next(item for item in self.baseline["OracleZk"]["storage"] if item["label"] == "s_proofRequests")
+        members = {item["label"]: item["type"] for item in requests["type"]["value"]["members"]}
+        self.assertEqual(members["dateFormat"]["values"], ["MonthNameDayYear", "IsoDate"])
+
     def test_the_baseline_holds_one_entry_for_each_named_contract(self):
         self.assertEqual(sorted(self.baseline), sorted(layout.CONTRACTS))
 
@@ -271,6 +276,21 @@ class CompareTest(unittest.TestCase):
         self.assertRefused(snapshot(namespace=struct(("t", inner))), snapshot(namespace=struct(("t", grown))),
                            "erc7201:vifi.storage.S.t: resized")
 
+    def test_a_member_added_at_the_end_of_a_stored_enum_passes(self):
+        self.assertEqual(self.enum_changes(["Long", "Iso"], ["Long", "Iso", "Unix"]), [])
+
+    def test_a_stored_enum_whose_members_are_reordered_renamed_or_removed_is_refused(self):
+        for after in (["Iso", "Long"], ["Long", "Unix"], ["Long"], ["Unix", "Long", "Iso"]):
+            with self.subTest(after=after):
+                errors = self.enum_changes(["Long", "Iso"], after)
+                self.assertEqual(errors, ["MetaVifi.f: a member of enum Types.Format moved, was renamed or removed"])
+
+    def enum_changes(self, before, after):
+        def stored(values):
+            return {"type": "enum Types.Format", "encoding": "inplace", "bytes": 1, "values": values}
+
+        return layout.compare(snapshot(("f", stored(before))), snapshot(("f", stored(after))))
+
     def test_a_moved_namespace_is_refused(self):
         new = snapshot(namespace=struct(("x", word())))
         new["MetaVifi"]["namespaces"]["vifi.storage.S"]["location"] = "0x02"
@@ -302,7 +322,33 @@ class ReadTest(unittest.TestCase):
 
     def test_ast_ids_do_not_reach_the_rows(self):
         one, two = self.forge_layout(7), self.forge_layout(8)
-        self.assertEqual(layout.rows(one, one["storage"]), layout.rows(two, two["storage"]))
+        self.assertEqual(layout.rows(one, one["storage"], {}), layout.rows(two, two["storage"], {}))
+
+    def enum_layout(self):
+        kind = "t_enum(Format)9"
+        return {"storage": [{"label": "f", "slot": "0", "offset": 0, "type": kind}],
+                "types": {kind: {"label": "enum Types.Format", "encoding": "inplace", "numberOfBytes": "1"}}}
+
+    def declared(self, **files):
+        """The enum members read from a src/ that holds these files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "src").mkdir()
+            for name, text in files.items():
+                (Path(tmp) / "src" / f"{name}.sol").write_text(text, encoding="utf-8")
+            return layout.enum_members(tmp)
+
+    def test_the_members_of_a_stored_enum_are_read_from_src_in_order(self):
+        enums = self.declared(Types="library Types {\n    enum Format {\n        Long, // the first\n        /* two */ Iso\n    }\n}\n")
+        source = self.enum_layout()
+        self.assertEqual(layout.rows(source, source["storage"], enums)[0]["type"]["values"], ["Long", "Iso"])
+
+    def test_a_stored_enum_that_src_does_not_declare_once_is_refused(self):
+        source = self.enum_layout()
+        twice = {"A": "library A { enum Format { Long } }", "B": "library B { enum Format { Iso } }"}
+        for files in ({}, twice):
+            with self.subTest(files=sorted(files)):
+                with self.assertRaisesRegex(ValueError, "no single declaration of enum Types.Format"):
+                    layout.rows(source, source["storage"], self.declared(**files))
 
     def test_a_location_constant_with_no_annotated_struct_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

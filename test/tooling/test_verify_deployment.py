@@ -28,8 +28,10 @@ USDC = addr(0xC0)
 HOLDERS = {"admin": addr(0xA1), "owner": addr(0xA2), "curator": addr(0xA3), "allocator": addr(0xA4), "guardian": addr(0xA5)}
 ROLE_IDS = {"ADMIN_ROLE": 0, "OWNER_ROLE": 4, "CURATOR_ROLE": 1, "ALLOCATOR_ROLE": 2, "GUARDIAN_ROLE": 3}
 NAMES = {name: addr(0x1000 + i) for i, name in enumerate(vd.LIBRARIES + vd.CONTRACTS)}
-# The core is the proxy. NAMES["MetaVifi"] is the logic contract behind it.
-CORE, LOGIC, TIMELOCK = NAMES["ERC1967Proxy"], NAMES["MetaVifi"], NAMES["TimelockController"]
+# The core, the gate and OracleZk are proxies. NAMES holds the logic contract behind each.
+CORE, GATE, ZK = addr(0x3001), addr(0x3002), addr(0x3003)
+LOGIC, TIMELOCK = NAMES["MetaVifi"], NAMES["TimelockController"]
+PROXIES = {CORE: "MetaVifi", GATE: "OracleGate", ZK: "OracleZk"}
 TIMELOCK_IDS = {"PROPOSER_ROLE": "0x" + "01" * 32, "EXECUTOR_ROLE": "0x" + "02" * 32,
                 "CANCELLER_ROLE": "0x" + "03" * 32}
 VAULT_SLOT, VAULT_OFFSET = 7, 4
@@ -60,7 +62,7 @@ LIMITS = {"i_rrMax": 1_500_000_000_000_000_000, "i_pauseMax": 604_800, "i_defend
           "i_thetaMinCeiling": 500_000_000_000_000_000, "i_graceWindow": 604_800, "i_pendingLossWindow": 604_800}
 CONSTRUCTOR_ONLY = ("i_graceWindowFloor", "i_graceWindowCeiling")
 # Immutable slots per build. Every other build has one slot, which holds its own address.
-IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 2, "OracleZk": 1, "VifiKeeper": 6, "VifiUSDC": 7,
+IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 4, "OracleZk": 3, "VifiKeeper": 6, "VifiUSDC": 7,
                    "HookBeacon": 4}
 CURRENCY = "0x" + "c1" * 32
 CONFIG = (
@@ -126,8 +128,8 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
     governance = NAMES["VifiGovernance"]
     values = {
         "MetaVifi": [governance, usdc, pm, TIMELOCK, where, *LIMITS.values()],
-        "OracleGate": [governance, NAMES["OracleZk"]],
-        "OracleZk": [NAMES["OracleGate"]],
+        "OracleGate": [governance, CORE, pm, where],
+        "OracleZk": [CORE, pm, where],
         # The core, its PoolManager, then the kind and the permission bits, which are numbers.
         "HookBeacon": [CORE, pm, 3, 0x2A88],
         "VifiKeeper": [pm, CORE, NAMES["ViFiFactory"], permit2, usdc, governance],
@@ -190,6 +192,7 @@ def onchain_code(name, where, **pins):
 class FakeCast:
     def __init__(self):
         self.codes = {where: onchain_code(name, where) for name, where in NAMES.items()}
+        self.codes.update({where: onchain_code("ERC1967Proxy", where) for where in PROXIES})
         self.codes.update({where: onchain_code("HookBeacon", where) for where in BEACONS})
         self.door_logic, self.door_listed = NAMES["vpAMMHook"], True
         self.members = {(role, HOLDERS[key]) for role, key in zip(ROLE_IDS.values(), HOLDERS)}
@@ -206,9 +209,9 @@ class FakeCast:
             ("keeper", "usdc()(address)"): USDC,
             ("factory", "vpammHook()(address)"): DOOR,
             ("factory", "meta()(address)"): CORE,
-            ("factory", "oracleGate()(address)"): NAMES["OracleGate"],
-            ("gate", "zk()(address)"): NAMES["OracleZk"],
-            ("zk", "gate()(address)"): NAMES["OracleGate"],
+            ("factory", "oracleGate()(address)"): GATE,
+            ("gate", "zk()(address)"): ZK,
+            ("zk", "gate()(address)"): GATE,
             ("hook", "metaVifi()(address)"): CORE,
             ("hook", "poolManager()(address)"): PM,
             ("vault", "asset()(address)"): USDC,
@@ -216,6 +219,9 @@ class FakeCast:
         }
         self.implementation = LOGIC
         self.initialized = 1
+        # The same two reads of the oracle proxies.
+        self.oracle_logic = {GATE: NAMES["OracleGate"], ZK: NAMES["OracleZk"]}
+        self.oracle_initialized = {GATE: 1, ZK: 1}
         self.ramp = [500, 500, 4_000, 604_800]
         self.min_delay = 3600
         anyone_but = [("PROPOSER_ROLE", "owner"), ("EXECUTOR_ROLE", "guardian"), ("CANCELLER_ROLE", "owner"),
@@ -257,7 +263,7 @@ class FakeCast:
                            (("keeper", "poolManager()(address)"), pm), (("hook", "poolManager()(address)"), pm),
                            (("keeper", "permit2()(address)"), permit2)):
             self.pointers[key] = value
-        for name in ("MetaVifi", "VifiKeeper", "VifiUSDC"):
+        for name in ("MetaVifi", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk"):
             self.codes[NAMES[name]] = onchain_code(name, NAMES[name], usdc=usdc, pm=pm, permit2=permit2)
         self.codes.update({where: onchain_code("HookBeacon", where, pm=pm) for where in BEACONS})
 
@@ -272,7 +278,7 @@ class FakeCast:
 
     def logs(self, where, from_block):
         assert from_block == 7
-        return {NAMES["VifiGovernance"]: self.events, NAMES["OracleZk"]: self.zk_events,
+        return {NAMES["VifiGovernance"]: self.events, ZK: self.zk_events,
                 TIMELOCK: self.timelock_events}[where.lower()]
 
     def receipt_logs(self, tx_hash):
@@ -290,6 +296,11 @@ class FakeCast:
         if str(slot) == vd.BEACON_SLOT:
             assert to.lower() == DOOR
             return "0x" + VPAMM_BEACON[2:].rjust(64, "0")
+        if to.lower() in self.oracle_logic:
+            if str(slot) == vd.INITIALIZABLE_SLOT:
+                return hex(self.oracle_initialized[to.lower()])
+            assert str(slot) == vd.IMPLEMENTATION_SLOT
+            return "0x" + self.oracle_logic[to.lower()][2:].rjust(64, "0")
         assert to.lower() == CORE
         if str(slot) == vd.INITIALIZABLE_SLOT:
             return hex(self.initialized)
@@ -338,7 +349,7 @@ class FakeCast:
                 return ["true" if (args[0], args[1].lower()) in self.timelock_members else "false"]
             return [TIMELOCK_IDS[signature.split("(")[0]]]
         holder = {CORE: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
-                  NAMES["OracleGate"]: "gate", NAMES["VifiUSDC"]: "vault", NAMES["OracleZk"]: "zk",
+                  GATE: "gate", NAMES["VifiUSDC"]: "vault", ZK: "zk",
                   NAMES["vpAMMHook"]: "hook"}[to]
         return [self.pointers[(holder, signature)]]
 
@@ -377,17 +388,22 @@ def make_record(commit):
     chain = {"from": DEPLOYER, "chainId": "0x14a34"}
     txs = []
     for name in ("VifiGovernance", "MetaVifi", "ERC1967Proxy", "TimelockController", "vpAMMHook", "ViFiFactory",
-                 "VifiKeeper"):
+                 "VifiKeeper", "OracleZk"):
+        core_proxy = name == "ERC1967Proxy"
         txs.append({"hash": tx_hash(name), "transactionType": "CREATE", "contractName": name,
-                    "contractAddress": NAMES[name], "arguments": ["x"], "transaction": chain})
+                    "contractAddress": CORE if core_proxy else NAMES[name],
+                    "arguments": [LOGIC, "0x"] if core_proxy else ["x"], "transaction": chain})
     txs.append({"hash": tx_hash("VifiUSDC"), "transactionType": "CREATE", "contractName": "VifiUSDC",
                 "contractAddress": NAMES["VifiUSDC"],
                 "arguments": [CORE, USDC, NAMES["VifiGovernance"], "86400", "172800"],
                 "transaction": chain})
     txs.append({"hash": tx_hash("OracleGate"), "transactionType": "CREATE", "contractName": "OracleGate",
-                "contractAddress": NAMES["OracleGate"], "arguments": ["x"], "transaction": chain,
-                "additionalContracts": [{"transactionType": "CREATE", "contractName": "OracleZk",
-                                         "address": NAMES["OracleZk"]}]})
+                "contractAddress": NAMES["OracleGate"], "arguments": ["x"], "transaction": chain})
+    # The gate proxy's initialize creates the OracleZk proxy.
+    txs.append({"hash": tx_hash("GateProxy"), "transactionType": "CREATE", "contractName": "ERC1967Proxy",
+                "contractAddress": GATE, "arguments": [NAMES["OracleGate"], "0x"], "transaction": chain,
+                "additionalContracts": [{"transactionType": "CREATE", "contractName": "ERC1967Proxy",
+                                         "address": ZK}]})
     for i, where in enumerate(BEACONS):
         txs.append({"hash": tx_hash(f"HookBeacon{i}"), "transactionType": "CREATE", "contractName": "HookBeacon",
                     "contractAddress": where, "arguments": ["x"], "transaction": chain})
@@ -415,7 +431,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         git(self.root, "add", ".")
         git(self.root, "commit", "-q", "-m", "tagged source")
         self.commit = git(self.root, "rev-parse", "--short", "HEAD")
-        for name in (*NAMES, "HookBeacon"):
+        for name in (*NAMES, "HookBeacon", "ERC1967Proxy"):
             path = self.root / "out" / f"{name}.sol" / f"{name}.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(artifact(name)), encoding="utf-8")
@@ -516,7 +532,8 @@ class DeploymentVerifierTest(unittest.TestCase):
         (self.root / "config.toml").write_text(config, encoding="utf-8")
         errors = []
         vd.check_upgrade(self.cast, config, vd.MAINNET_CHAIN_ID,
-                         {"MetaVifi": CORE, "TimelockController": TIMELOCK, vd.IMPLEMENTATION: LOGIC}, errors, [])
+                         {"MetaVifi": CORE, "OracleGate": GATE, "OracleZk": ZK, "TimelockController": TIMELOCK,
+                      **{f"{name}Implementation": NAMES[name] for name in PROXIES.values()}}, errors, [])
         self.assertRefused(errors, "mainnet minimum")
 
     def test_a_missing_timelock_role_is_refused(self):
@@ -546,7 +563,7 @@ class DeploymentVerifierTest(unittest.TestCase):
 
     def test_operator_inputs_that_match_the_record_pass(self):
         supplied = {"core": CORE.upper().replace("0X", "0x"), "keeper": NAMES["VifiKeeper"],
-                    "oracle_gate": NAMES["OracleGate"], "lp_vault": NAMES["VifiUSDC"], "governance": NAMES["VifiGovernance"]}
+                    "oracle_gate": GATE, "lp_vault": NAMES["VifiUSDC"], "governance": NAMES["VifiGovernance"]}
         self.assertEqual(self.run_verify(supplied=supplied)[0], [])
 
     def test_a_look_alike_input_is_refused_even_with_good_code(self):
@@ -998,7 +1015,72 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertForeign("VifiUSDC", 3, NAMES["VifiGovernance"])
 
     def test_an_oracle_that_accepts_publishes_from_another_gate_is_refused(self):
-        self.assertForeign("OracleZk", 0, NAMES["OracleGate"])
+        self.cast.pointers[("zk", "gate()(address)")] = addr(0xBAD)
+        self.assertEqual(self.run_verify()[0], [f"zk.gate() is {addr(0xBAD)}, the record says {GATE}"])
+
+    def test_an_oracle_logic_built_over_another_core_is_refused(self):
+        self.assertForeign("OracleZk", 0, CORE)
+
+    def test_each_proxy_is_named_by_the_logic_it_was_created_over(self):
+        names = self.run_verify()[1]
+        for where, name in PROXIES.items():
+            self.assertEqual((names[name], names[f"{name}Implementation"]), (where, NAMES[name]))
+        self.assertNotIn("ERC1967Proxy", names)
+
+    def test_the_order_of_the_proxies_in_the_record_does_not_name_them(self):
+        txs = self.record["transactions"]
+        core_proxy = next(tx for tx in txs if tx["contractAddress"] == CORE)
+        txs.remove(core_proxy)
+        txs.append(core_proxy)
+        self.assertEqual(self.run_verify()[0], [])
+
+    def test_two_proxies_over_one_logic_contract_are_refused(self):
+        twin = copy.deepcopy(next(tx for tx in self.record["transactions"] if tx["contractAddress"] == GATE))
+        twin["contractAddress"] = addr(0xBAD)
+        self.record["transactions"].append(twin)
+        self.record["receipts"].append({"status": "0x1"})
+        with self.assertRaisesRegex(ValueError, "two proxies over the logic"):
+            self.run_verify()
+
+    def test_a_record_with_no_proxy_over_a_logic_contract_is_refused(self):
+        for name in ("MetaVifi", "OracleGate"):
+            with self.subTest(name):
+                record = copy.deepcopy(self.record)
+                proxy = next(tx for tx in self.record["transactions"] if tx.get("arguments", [None])[0] == NAMES[name])
+                proxy["arguments"][0] = addr(0xBAD)
+                with self.assertRaisesRegex(ValueError, f"no proxy over {name}"):
+                    self.run_verify()
+                self.record = record
+
+    def test_a_gate_proxy_that_creates_no_oracle_proxy_is_refused(self):
+        next(tx for tx in self.record["transactions"] if tx["contractAddress"] == GATE).pop("additionalContracts")
+        with self.assertRaisesRegex(ValueError, "must create one contract, the OracleZk proxy"):
+            self.run_verify()
+
+    def test_an_oracle_proxy_over_another_logic_contract_is_refused(self):
+        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk")):
+            with self.subTest(label):
+                logic = self.cast.oracle_logic[where]
+                self.cast.oracle_logic[where] = addr(0xBAD)
+                self.assertEqual(self.run_verify()[0], [
+                    f"the {label} proxy's implementation is {addr(0xBAD)}, the record says {logic}"])
+                self.cast.oracle_logic[where] = logic
+
+    def test_an_oracle_proxy_that_was_never_initialized_is_refused(self):
+        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk")):
+            with self.subTest(label):
+                self.cast.oracle_initialized[where] = 0
+                self.assertEqual(self.run_verify()[0],
+                                 [f"the {label} proxy's initialized version is 0, expected 1"])
+                self.cast.oracle_initialized[where] = 1
+
+    def test_an_oracle_proxy_with_other_code_is_refused(self):
+        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk")):
+            with self.subTest(label):
+                code = self.cast.codes[where]
+                self.cast.codes[where] = code + "00"
+                self.assertRefused(self.run_verify()[0], f"ERC1967Proxy {where}: code is")
+                self.cast.codes[where] = code
 
     def test_a_keeper_immutable_that_disagrees_with_its_getter_is_refused(self):
         self.assertForeign("VifiKeeper", 3, PERMIT2)
@@ -1064,7 +1146,7 @@ class DeploymentVerifierTest(unittest.TestCase):
     # Reclaim verifier -------------------------------------------------------------------------------------------
 
     def bind(self, verifier=RECLAIM, currency=CURRENCY):
-        self.cast.zk_events.append({"address": NAMES["OracleZk"], "topics": [
+        self.cast.zk_events.append({"address": ZK, "topics": [
             vd.PROOF_REQUEST_BOUND, currency, "0x" + verifier[2:].rjust(64, "0")], "data": "0x",
             "transactionHash": tx_hash("OracleGate")})
         self.cast.verifiers[currency] = verifier
@@ -1092,7 +1174,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertEqual(len(self.run_verify()[0]), 1)
 
     def test_other_oracle_events_are_not_proof_requests(self):
-        self.cast.zk_events.append({"address": NAMES["OracleZk"], "topics": ["0x" + "11" * 32, CURRENCY], "data": "0x",
+        self.cast.zk_events.append({"address": ZK, "topics": ["0x" + "11" * 32, CURRENCY], "data": "0x",
                                     "transactionHash": tx_hash("OracleGate")})
         self.assertEqual(self.run_verify()[0], [])
         self.assertNoted("0 proof request(s) bound")
