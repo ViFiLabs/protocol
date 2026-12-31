@@ -1,6 +1,7 @@
 """The deployment verifier must accept the recorded, built contracts and refuse everything else."""
 
 import copy
+import hashlib
 import json
 import re
 import shutil
@@ -28,6 +29,19 @@ USDC = addr(0xC0)
 HOLDERS = {"admin": addr(0xA1), "owner": addr(0xA2), "curator": addr(0xA3), "allocator": addr(0xA4), "guardian": addr(0xA5)}
 ROLE_IDS = {"ADMIN_ROLE": 0, "OWNER_ROLE": 4, "CURATOR_ROLE": 1, "ALLOCATOR_ROLE": 2, "GUARDIAN_ROLE": 3}
 NAMES = {name: addr(0x1000 + i) for i, name in enumerate(vd.LIBRARIES + vd.CONTRACTS)}
+
+
+def fake_keccak(data):
+    """Stands in for keccak-256, which Python lacks. The fake chain and the record both derive from it."""
+    return "0x" + hashlib.sha256(bytes.fromhex(data[2:])).hexdigest()
+
+
+# The ssAMM and VARQ logic contracts are CREATE2 deployments, so their addresses follow from what was sent.
+CREATE2_SALT = "11" * 32
+CREATE2_INPUTS = {name: "0x" + CREATE2_SALT + name.encode().hex() for name in vd.HOOK_BUILDS}
+NAMES.update({name: "0x" + fake_keccak("0xff" + vd.CREATE2_DEPLOYER[2:] + CREATE2_SALT
+                                       + fake_keccak("0x" + sent[66:])[2:])[-40:]
+              for name, sent in CREATE2_INPUTS.items()})
 # The core, the gate, OracleZk and the vault are proxies. NAMES holds the logic contract behind each.
 CORE, GATE, ZK, VAULT = addr(0x3001), addr(0x3002), addr(0x3003), addr(0x3004)
 LOGIC, TIMELOCK = NAMES["MetaVifi"], NAMES["TimelockController"]
@@ -38,6 +52,8 @@ VAULT_SLOT, VAULT_OFFSET = 7, 4
 # Genesis creates one beacon per hook kind, and the vpAMM one deploys the door the factory names.
 BEACONS = (addr(0x2B1), addr(0x2B2), addr(0x2B3))
 VPAMM_BEACON, DOOR = BEACONS[2], addr(0xD008)
+SSAMM_BEACON, VARQ_BEACON = BEACONS[0], BEACONS[1]
+BEACON_HOOKS = {SSAMM_BEACON: "ssAMMHook", VARQ_BEACON: "VARQHook", VPAMM_BEACON: "vpAMMHook"}
 # Stand-ins for the pinned third-party addresses, written into the checkout's Addresses.sol so the tool reads them
 # there. PM and RECLAIM are Base Sepolia's, MAINNET_* are Base's, and Permit2 is one address on both.
 PSM3, SUSDS = addr(0x95), addr(0x5D5)
@@ -63,7 +79,7 @@ LIMITS = {"i_rrMax": 1_500_000_000_000_000_000, "i_pauseMax": 604_800, "i_defend
 CONSTRUCTOR_ONLY = ("i_graceWindowFloor", "i_graceWindowCeiling")
 # Immutable slots per build. Every other build has one slot, which holds its own address.
 IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 4, "OracleZk": 3, "VifiKeeper": 6, "VifiUSDC": 8,
-                   "HookBeacon": 4}
+                   "HookBeacon": 4, "ssAMMHook": 3, "VARQHook": 4, "vpAMMHook": 3}
 CURRENCY = "0x" + "c1" * 32
 CONFIG = (
     f"[governance.{CHAIN}]\n"
@@ -110,6 +126,13 @@ def write_governance_source(root):
     (root / vd.GOVERNANCE_SOURCE).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def layout_of(*labels):
+    """A storage layout of the core with one uint256 per label, in the form of tooling/storage_layout.json."""
+    word = {"type": "uint256", "encoding": "inplace", "bytes": 32}
+    rows = [{"label": label, "slot": slot, "offset": 0, "type": word} for slot, label in enumerate(labels)]
+    return {"MetaVifi": {"storage": rows, "namespaces": {}}}
+
+
 def git(cwd, *args):
     cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args]
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
@@ -133,6 +156,10 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
         "OracleZk": [CORE, pm, where],
         # The core, its PoolManager, then the kind and the permission bits, which are numbers.
         "HookBeacon": [CORE, pm, 3, 0x2A88],
+        # The PoolManager, the core and the logic's own address, and the VARQ hook's USDC.
+        "ssAMMHook": [pm, CORE, where],
+        "VARQHook": [pm, CORE, usdc, where],
+        "vpAMMHook": [pm, CORE, where],
         "VifiKeeper": [pm, CORE, NAMES["ViFiFactory"], permit2, usdc, governance],
         # The asset twice (the ERC-4626 base and the vault's own), the core, the governance, the PoolManager, the
         # logic's own address, then a decimals count and a hash, which are not addresses.
@@ -190,12 +217,24 @@ def onchain_code(name, where, **pins):
     return "0x" + code.hex()
 
 
+# The name of the build behind each upgradeable contract, where the fixtures keep its address.
+CODE_NAME = {name: name for name in vd.UPGRADE_KINDS}
+
+
 class FakeCast:
     def __init__(self):
         self.codes = {where: onchain_code(name, where) for name, where in NAMES.items()}
         self.codes.update({where: onchain_code("ERC1967Proxy", where) for where in PROXIES})
         self.codes.update({where: onchain_code("HookBeacon", where) for where in BEACONS})
-        self.door_logic, self.door_listed = NAMES["vpAMMHook"], True
+        self.beacon_logic = {beacon: NAMES[hook] for beacon, hook in BEACON_HOOKS.items()}
+        self.door_listed = True
+        # Logic address to what its upgradeId() answers.
+        self.upgrade_ids = {NAMES[CODE_NAME.get(name, name)]: [str(kind), CORE, NAMES[CODE_NAME.get(name, name)]]
+                            for name, kind in vd.UPGRADE_KINDS.items() if kind is not None}
+        # Operation id to "waiting", "ready" or "done". An id it lacks is unset.
+        self.operations = {}
+        self.sent = {tx_hash(name): {"to": vd.CREATE2_DEPLOYER, "input": sent}
+                     for name, sent in CREATE2_INPUTS.items()}
         self.members = {(role, HOLDERS[key]) for role, key in zip(ROLE_IDS.values(), HOLDERS)}
         self.pointers = {
             ("core", "factory()(address)"): NAMES["ViFiFactory"],
@@ -267,7 +306,8 @@ class FakeCast:
                            (("keeper", "poolManager()(address)"), pm), (("hook", "poolManager()(address)"), pm),
                            (("keeper", "permit2()(address)"), permit2)):
             self.pointers[key] = value
-        for name in ("MetaVifi", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk"):
+        for name in ("MetaVifi", "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk", "ssAMMHook", "VARQHook",
+                     "vpAMMHook"):
             self.codes[NAMES[name]] = onchain_code(name, NAMES[name], usdc=usdc, pm=pm, permit2=permit2)
         self.codes.update({where: onchain_code("HookBeacon", where, pm=pm) for where in BEACONS})
 
@@ -290,6 +330,21 @@ class FakeCast:
 
     def code(self, to):
         return self.codes.get(to.lower(), "0x")
+
+    def transaction(self, tx_hash, field):
+        if tx_hash not in self.sent:
+            raise ValueError("chain read failed: cast tx")
+        return self.sent[tx_hash][field]
+
+    def keccak(self, data):
+        return fake_keccak(data)
+
+    def calldata(self, signature, *args):
+        return "0x" + f"{signature}{args}".encode().hex()
+
+    def operation(self, *batch):
+        """The id this fake timelock gives a batch."""
+        return fake_keccak("0x" + json.dumps(batch).encode().hex())
 
     def receipt(self, tx_hash, field):
         if tx_hash not in self.receipts:
@@ -341,12 +396,24 @@ class FakeCast:
             if door in vd.GUARDIAN_GATE_DOORS:
                 return [str(self.guardian_door_role)]
             return [str(ROLE_IDS["CURATOR_ROLE"])]
-        if to == VPAMM_BEACON:
+        if signature == "upgradeId()(uint8,address,address)":
+            if to not in self.upgrade_ids:
+                raise ValueError("chain read failed: cast call")
+            return self.upgrade_ids[to]
+        if to in self.beacon_logic:
             if signature == "implementation()(address)":
-                return [self.door_logic]
-            assert (signature, args) == ("isProxy(address)(bool)", (DOOR,))
+                return [self.beacon_logic[to]]
+            assert (to, signature, args) == (VPAMM_BEACON, "isProxy(address)(bool)", (DOOR,))
             return ["true" if self.door_listed else "false"]
         if to == TIMELOCK:
+            if signature.startswith("hashOperationBatch("):
+                return [self.operation(*args)]
+            states = {"isOperationDone(bytes32)(bool)": ("done",), "isOperationReady(bytes32)(bool)": ("ready",),
+                      "isOperationPending(bytes32)(bool)": ("waiting", "ready")}
+            if signature in states:
+                return ["true" if self.operations.get(args[0]) in states[signature] else "false"]
+            if signature == "getTimestamp(bytes32)(uint256)":
+                return ["1700000000 [1.7e9]"]
             if signature == "getMinDelay()(uint256)":
                 return [f"{self.min_delay} [{self.min_delay:e}]"]
             if signature == "hasRole(bytes32,address)(bool)":
@@ -355,9 +422,13 @@ class FakeCast:
         if signature == "epochTiming()(uint64,uint64)":
             assert to == VAULT
             return [f"{value} [{value:e}]" for value in self.epoch_timing]
+        if to == NAMES["ViFiFactory"] and signature in ("ssammBeacon()(address)", "varqBeacon()(address)"):
+            return [SSAMM_BEACON if signature.startswith("ssamm") else VARQ_BEACON]
         holder = {CORE: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
                   GATE: "gate", VAULT: "vault", ZK: "zk",
-                  NAMES["vpAMMHook"]: "hook"}[to]
+                  NAMES["vpAMMHook"]: "hook"}.get(to)
+        if holder is None:
+            raise ValueError("chain read failed: cast call")
         return [self.pointers[(holder, signature)]]
 
 
@@ -419,9 +490,19 @@ def make_record(commit):
                 "contractAddress": VPAMM_BEACON, "arguments": ["x"], "transaction": chain,
                 "additionalContracts": [{"transactionType": "CREATE2", "contractName": "BeaconProxy",
                                          "address": DOOR}]})
+    for name in vd.HOOK_BUILDS:
+        txs.append({"hash": tx_hash(name), "transactionType": "CREATE2", "contractName": name,
+                    "contractAddress": NAMES[name], "arguments": ["x"], "transaction": chain})
     libraries = [f"src/lib/{name}.sol:{name}:{NAMES[name]}" for name in vd.LIBRARIES]
     return {"commit": commit, "transactions": txs, "receipts": [{"status": "0x1"} for _ in txs], "pending": [],
             "libraries": libraries}
+
+
+def receipts(record):
+    """A CREATE2 transaction's receipt names no contract."""
+    return {tx["hash"]: {"contractAddress": "" if tx["transactionType"] == "CREATE2" else tx["contractAddress"],
+                         "status": "true", "blockNumber": "7"}
+            for tx in record["transactions"]}
 
 
 class DeploymentVerifierTest(unittest.TestCase):
@@ -436,6 +517,8 @@ class DeploymentVerifierTest(unittest.TestCase):
         write_governance_source(self.root)
         (self.root / "script" / "helpers").mkdir(parents=True)
         (self.root / "script" / "helpers" / "Addresses.sol").write_text(ADDRESSES_SOL, encoding="utf-8")
+        (self.root / "tooling").mkdir()
+        (self.root / vd.layout.BASELINE).write_text(json.dumps(layout_of("a")), encoding="utf-8")
         git(self.root, "add", ".")
         git(self.root, "commit", "-q", "-m", "tagged source")
         self.commit = git(self.root, "rev-parse", "--short", "HEAD")
@@ -447,8 +530,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.chain = CHAIN
         self.notes = []
         self.cast = FakeCast()
-        self.cast.receipts = {tx["hash"]: {"contractAddress": tx["contractAddress"], "status": "true", "blockNumber": "7"}
-                              for tx in self.record["transactions"]}
+        self.cast.receipts = receipts(self.record)
 
     def use_mainnet(self):
         """Move the whole fixture to Base: record, config, chain and the pinned addresses its contracts hold."""
@@ -513,7 +595,7 @@ class DeploymentVerifierTest(unittest.TestCase):
 
     def test_a_proxy_over_another_logic_contract_is_refused(self):
         self.cast.implementation = addr(0xBAD)
-        self.assertRefused(self.run_verify()[0], "the proxy's implementation")
+        self.assertRefused(self.run_verify()[0], f"MetaVifi {addr(0xBAD)} has no code")
 
     def test_a_proxy_with_other_code_is_refused(self):
         self.cast.codes[CORE] += "00"
@@ -542,7 +624,7 @@ class DeploymentVerifierTest(unittest.TestCase):
         vd.check_upgrade(self.cast, config, vd.MAINNET_CHAIN_ID,
                          {"MetaVifi": CORE, "OracleGate": GATE, "OracleZk": ZK, "VifiUSDC": VAULT,
                           "TimelockController": TIMELOCK,
-                          **{f"{name}Implementation": NAMES[name] for name in PROXIES.values()}}, errors, [])
+                          **{f"{name}Implementation": NAMES[name] for name in PROXIES.values()}}, set(), errors, [])
         self.assertRefused(errors, "mainnet minimum")
 
     def test_a_missing_timelock_role_is_refused(self):
@@ -751,8 +833,8 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.assertRefused(self.run_verify()[0], "does not list")
 
     def test_a_vpamm_beacon_that_runs_another_logic_is_refused(self):
-        self.cast.door_logic = addr(0xBAD)
-        self.assertRefused(self.run_verify()[0], "the vpAMM beacon's logic")
+        self.cast.beacon_logic[VPAMM_BEACON] = addr(0xBAD)
+        self.assertRefused(self.run_verify()[0], f"vpAMMHook {addr(0xBAD)} has no code")
 
     def test_a_vpamm_beacon_that_obeys_another_core_is_refused(self):
         code = bytearray.fromhex(self.cast.codes[VPAMM_BEACON][2:])
@@ -1091,8 +1173,8 @@ class DeploymentVerifierTest(unittest.TestCase):
             with self.subTest(label):
                 logic = self.cast.oracle_logic[where]
                 self.cast.oracle_logic[where] = addr(0xBAD)
-                self.assertEqual(self.run_verify()[0], [
-                    f"the {label} proxy's implementation is {addr(0xBAD)}, the record says {logic}"])
+                self.assertRefused(self.run_verify()[0], f"{label} {addr(0xBAD)} has no code")
+                self.assertNoted(f"{label} runs {addr(0xBAD)}, which genesis did not create")
                 self.cast.oracle_logic[where] = logic
 
     def test_an_oracle_proxy_that_was_never_initialized_is_refused(self):
