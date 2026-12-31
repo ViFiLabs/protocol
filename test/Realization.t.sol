@@ -1573,7 +1573,9 @@ contract RealizationTest is ForkFixture {
     }
 
     function test_realizeForLoss_succeedsWhenTheLossPassesEveryCapacityInTheWindow() public {
-        bytes32 id = _funded();
+        // The currency0 order, where rho reads high.
+        bytes32 id = _fundedWithOrder(true);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta)); // so the venue holds what the loss takes
         address user = makeAddr("user");
         fundUSDC(address(router), WINDOW_EXPANSION_USDC);
         router.expansion(id, WINDOW_EXPANSION_USDC, user);

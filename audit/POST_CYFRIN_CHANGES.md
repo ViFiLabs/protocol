@@ -312,7 +312,7 @@ A pull request is listed when `git diff --name-only <merge>^1 <merge> -- src/` n
 
 "Agent audit" means a review by an AI agent run by ViFi, written up as a working note outside this repository. It is not an external audit. "Comments only after" means the merged `src/` patch differs from the audited one only in comment lines. "Human review" means a GitHub review by a person. The only one on any listed pull request is the approval of PR #434, which PR #437 lands. The ten pull requests marked "independent agent audit in progress (2026-12-21)" are under a fresh agent audit now. Its result is not in this log yet.
 
-Three whole-tree scans cover part of this list, by the commit each one read: an Olympix re-run at `629eecb` (merges up to PR #479), and two internal agent scans at `77853251` (merges up to PR #496). PRs #499, #511, #514, #516, #523, #532, #535, #536, #537, #541, #548, #562, #575 and #578 are after every whole-tree scan.
+Three whole-tree scans cover part of this list, by the commit each one read: an Olympix re-run at `629eecb` (merges up to PR #479), and two internal agent scans at `77853251` (merges up to PR #496). PRs #499, #511, #514, #516, #523, #532, #535, #536, #537, #541, #548, #562, #575, #577, #578, #581, #590, #591 and #595 are after every whole-tree scan.
 
 | PR | Merge | Date | What changes in `src/` | Review |
 |---|---|---|---|---|
@@ -367,3 +367,8 @@ Three whole-tree scans cover part of this list, by the commit each one read: an 
 | #562 | `be0b599d` | 2026-12-22 | Removes `terminateAt`, `VifiKeeper.terminateAt`, `ViFiLens.terminationBand`, the band maths in `TerminationLib`, four errors and the `TerminationRateDeclared` event; every close locks and pays at the spot rate (breaking). `ViFiLens.realizationShare` keeps leaving the reserved float out of the claim | Agent audit, ship; merged `src/` equals the audited code |
 | #575 | `056b384c` | 2026-12-29 | Comment only | None needed |
 | #578 | `0dfb7b95` | 2026-12-29 | A rebind keeps a dropped pending print's signed time as the order floor (`s_droppedPublishedAt`, appended to `OracleGateStorage`; formal verification finding fv-9); comments in `OracleZk` and `IOracleGate` | Agent audit, ship; merged `src/` equals the audited code |
+| #577 | `f78d1142` | 2026-12-29 | `MetaVifi` runs behind an `ERC1967Proxy` with UUPS upgrades through an upgrade timelock (breaking) | Agent audit. Not externally audited |
+| #581 | `be758717` | 2026-12-29 | Closes the upgrade-safety gaps of the proxied core, and removes the permanent upgrade lock | Agent audit. Not externally audited |
+| #590 | `84d1e876` | 2026-12-31 | The three hooks run as proxies of upgradeable beacons, one beacon for each kind (breaking) | Agent audit. Not externally audited |
+| #591 | `4d7e652b` | 2026-12-31 | `OracleGate` and `OracleZk` run behind upgradeable proxies (breaking) | Agent audit. Not externally audited |
+| #595 | `7b02c4ae` | 2026-12-31 | `VifiUSDC` runs behind an upgradeable proxy (breaking) | Agent audit; merged `src/` equals the audited code. Not externally audited |
