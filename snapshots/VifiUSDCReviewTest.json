@@ -1,15 +1,15 @@
 {
-  "VifiUSDC bytecode size": "18046",
-  "VifiUSDC.clearDust": "63586",
-  "VifiUSDC.deposit": "241327",
-  "VifiUSDC.fulfillEpoch": "239295",
-  "VifiUSDC.fund": "35549",
-  "VifiUSDC.mint": "151024",
-  "VifiUSDC.redeem": "111053",
-  "VifiUSDC.requestRedeem": "176914",
-  "VifiUSDC.rollOpenEpoch": "32074",
-  "VifiUSDC.setEpochTiming": "46093",
-  "VifiUSDC.setFees": "62700",
-  "VifiUSDC.setOperator": "52220",
-  "VifiUSDC.withdraw": "167170"
+  "VifiUSDC bytecode size": "20447",
+  "VifiUSDC.clearDust": "68489",
+  "VifiUSDC.deposit": "246368",
+  "VifiUSDC.fulfillEpoch": "244327",
+  "VifiUSDC.fund": "40496",
+  "VifiUSDC.mint": "155040",
+  "VifiUSDC.redeem": "115038",
+  "VifiUSDC.requestRedeem": "181835",
+  "VifiUSDC.rollOpenEpoch": "36932",
+  "VifiUSDC.setEpochTiming": "51004",
+  "VifiUSDC.setFees": "67616",
+  "VifiUSDC.setOperator": "57129",
+  "VifiUSDC.withdraw": "172151"
 }

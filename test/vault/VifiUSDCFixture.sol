@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -39,7 +40,7 @@ abstract contract VifiUSDCFixture is Test {
             VifiGovernance.Delays({curator: 0, grant: 0}),
             1 days
         );
-        vault = new VifiUSDC(address(metaVifi), address(usdc), address(governance), COOLDOWN, EPOCH_LENGTH);
+        vault = newVault(address(metaVifi), address(usdc), address(governance), COOLDOWN, EPOCH_LENGTH);
         governance.bindVault(address(vault));
 
         _fund(alice, 1_000_000 * ONE_USDC);

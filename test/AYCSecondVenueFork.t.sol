@@ -12,6 +12,7 @@ import {IAYCRegistry} from "src/interfaces/core/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -71,7 +72,7 @@ contract AYCSecondVenueForkTest is ForkFixture {
             address(prime), Deploy.resolveAdmissionParams(toml, block.chainid, Addresses.MORPHO_PRIME_USDC)
         );
 
-        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        vault = newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         shares = _deposit(FLOAT);
 

@@ -202,10 +202,12 @@ contract DeployVifi is Script {
     /// a bracket is priced by `gamma` on both VARQ legs and the entry and exit fees instead. The
     /// address printed here is the one an LP deposits into.
     function _logVault(VifiUSDC vifiUsdc) internal view {
-        console.log("vifiUSDC:         %s", address(vifiUsdc));
+        (,, address logic) = vifiUsdc.upgradeId();
+        console.log("vifiUSDC (proxy): %s", address(vifiUsdc));
         console.log("  (the ERC-7540 share vault an LP deposits into)");
-        console.log("  code size:      %s bytes", address(vifiUsdc).code.length);
-        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(vifiUsdc).code.length);
+        console.log("  implementation: %s", logic);
+        console.log("  code size:      %s bytes", logic.code.length);
+        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - logic.code.length);
         console.log("  bound to core:  setVault called in this broadcast");
     }
 

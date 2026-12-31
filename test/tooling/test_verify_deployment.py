@@ -28,10 +28,10 @@ USDC = addr(0xC0)
 HOLDERS = {"admin": addr(0xA1), "owner": addr(0xA2), "curator": addr(0xA3), "allocator": addr(0xA4), "guardian": addr(0xA5)}
 ROLE_IDS = {"ADMIN_ROLE": 0, "OWNER_ROLE": 4, "CURATOR_ROLE": 1, "ALLOCATOR_ROLE": 2, "GUARDIAN_ROLE": 3}
 NAMES = {name: addr(0x1000 + i) for i, name in enumerate(vd.LIBRARIES + vd.CONTRACTS)}
-# The core, the gate and OracleZk are proxies. NAMES holds the logic contract behind each.
-CORE, GATE, ZK = addr(0x3001), addr(0x3002), addr(0x3003)
+# The core, the gate, OracleZk and the vault are proxies. NAMES holds the logic contract behind each.
+CORE, GATE, ZK, VAULT = addr(0x3001), addr(0x3002), addr(0x3003), addr(0x3004)
 LOGIC, TIMELOCK = NAMES["MetaVifi"], NAMES["TimelockController"]
-PROXIES = {CORE: "MetaVifi", GATE: "OracleGate", ZK: "OracleZk"}
+PROXIES = {CORE: "MetaVifi", GATE: "OracleGate", ZK: "OracleZk", VAULT: "VifiUSDC"}
 TIMELOCK_IDS = {"PROPOSER_ROLE": "0x" + "01" * 32, "EXECUTOR_ROLE": "0x" + "02" * 32,
                 "CANCELLER_ROLE": "0x" + "03" * 32}
 VAULT_SLOT, VAULT_OFFSET = 7, 4
@@ -62,7 +62,7 @@ LIMITS = {"i_rrMax": 1_500_000_000_000_000_000, "i_pauseMax": 604_800, "i_defend
           "i_thetaMinCeiling": 500_000_000_000_000_000, "i_graceWindow": 604_800, "i_pendingLossWindow": 604_800}
 CONSTRUCTOR_ONLY = ("i_graceWindowFloor", "i_graceWindowCeiling")
 # Immutable slots per build. Every other build has one slot, which holds its own address.
-IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 4, "OracleZk": 3, "VifiKeeper": 6, "VifiUSDC": 7,
+IMMUTABLE_SLOTS = {"MetaVifi": 5 + len(LIMITS), "OracleGate": 4, "OracleZk": 3, "VifiKeeper": 6, "VifiUSDC": 8,
                    "HookBeacon": 4}
 CURRENCY = "0x" + "c1" * 32
 CONFIG = (
@@ -70,6 +70,7 @@ CONFIG = (
     + "".join(f'{key} = "{value}"\n' for key, value in HOLDERS.items())
     + f'[upgrade.{CHAIN}]\ndelay = "3600"\n'
     + '[ayc.ramp]\ninitial_bps = 500\nstep_bps    = 500\nceiling_bps = 4_000\nwindow      = 604_800\n'
+    + '[vault_epochs]\ncooldown_seconds = 604800\nepoch_length_seconds = 1209600\n'
     + '[core]\nrr_max = "1500000000000000000"\n'
     + '[governance.windows]\npause_max           = 604800\ndefend_window = 86400\npending_loss_window = 604800\n'
     + '[governance.caps]\ndefend_cap_bps = 2_500\n'
@@ -88,7 +89,7 @@ ROLE_TABLE = {
 # Selector -> (build, function, role constant) for each row of that table.
 SELECTORS = {0x2000 + i: row for i, row in enumerate(
     (vd.BINDERS[binder], function, role) for binder, table in ROLE_TABLE.items() for function, role in table.items())}
-TARGETS = {"MetaVifi": CORE, "VifiKeeper": NAMES["VifiKeeper"], "VifiUSDC": NAMES["VifiUSDC"]}
+TARGETS = {"MetaVifi": CORE, "VifiKeeper": NAMES["VifiKeeper"], "VifiUSDC": VAULT}
 
 
 def write_governance_source(root):
@@ -133,9 +134,9 @@ def immutable_words(name, where, usdc=USDC, pm=PM, permit2=PERMIT2):
         # The core, its PoolManager, then the kind and the permission bits, which are numbers.
         "HookBeacon": [CORE, pm, 3, 0x2A88],
         "VifiKeeper": [pm, CORE, NAMES["ViFiFactory"], permit2, usdc, governance],
-        # The asset twice (the ERC-4626 base and the vault's own), the core, the governance, the cached EIP-712
-        # address, then a decimals count and a hash, which are not addresses.
-        "VifiUSDC": [usdc, usdc, CORE, governance, where, 6, (1 << 200) | 5],
+        # The asset twice (the ERC-4626 base and the vault's own), the core, the governance, the PoolManager, the
+        # logic's own address, then a decimals count and a hash, which are not addresses.
+        "VifiUSDC": [usdc, usdc, CORE, governance, pm, where, 6, (1 << 200) | 5],
     }.get(name, [where])
     return [int(value, 16) if isinstance(value, str) else value for value in values]
 
@@ -215,13 +216,16 @@ class FakeCast:
             ("hook", "metaVifi()(address)"): CORE,
             ("hook", "poolManager()(address)"): PM,
             ("vault", "asset()(address)"): USDC,
+            ("vault", "name()(string)"): '"ViFi USDC"',
+            ("vault", "symbol()(string)"): '"vifiUSDC"',
             ("core", "upgrader()(address)"): TIMELOCK,
         }
         self.implementation = LOGIC
         self.initialized = 1
-        # The same two reads of the oracle proxies.
-        self.oracle_logic = {GATE: NAMES["OracleGate"], ZK: NAMES["OracleZk"]}
-        self.oracle_initialized = {GATE: 1, ZK: 1}
+        # The same two reads of the oracle and vault proxies.
+        self.oracle_logic = {GATE: NAMES["OracleGate"], ZK: NAMES["OracleZk"], VAULT: NAMES["VifiUSDC"]}
+        self.oracle_initialized = {GATE: 1, ZK: 1, VAULT: 1}
+        self.epoch_timing = [604_800, 1_209_600]
         self.ramp = [500, 500, 4_000, 604_800]
         self.min_delay = 3600
         anyone_but = [("PROPOSER_ROLE", "owner"), ("EXECUTOR_ROLE", "guardian"), ("CANCELLER_ROLE", "owner"),
@@ -232,7 +236,7 @@ class FakeCast:
         self.timelock_events = [timelock_grant(role, account) for role, account in sorted(self.timelock_members)]
         self.timelock_events += [timelock_grant(vd.DEFAULT_ADMIN_ROLE, DEPLOYER),
                                  timelock_revoke(vd.DEFAULT_ADMIN_ROLE, DEPLOYER)]
-        self.vault_word = int(NAMES["VifiUSDC"], 16) << (8 * VAULT_OFFSET)
+        self.vault_word = int(VAULT, 16) << (8 * VAULT_OFFSET)
         self.chain = CHAIN
         # None maps every gate door to the role it should hold; a number maps every door to that role.
         self.selector_role = None
@@ -348,8 +352,11 @@ class FakeCast:
             if signature == "hasRole(bytes32,address)(bool)":
                 return ["true" if (args[0], args[1].lower()) in self.timelock_members else "false"]
             return [TIMELOCK_IDS[signature.split("(")[0]]]
+        if signature == "epochTiming()(uint64,uint64)":
+            assert to == VAULT
+            return [f"{value} [{value:e}]" for value in self.epoch_timing]
         holder = {CORE: "core", NAMES["VifiKeeper"]: "keeper", NAMES["ViFiFactory"]: "factory",
-                  GATE: "gate", NAMES["VifiUSDC"]: "vault", ZK: "zk",
+                  GATE: "gate", VAULT: "vault", ZK: "zk",
                   NAMES["vpAMMHook"]: "hook"}[to]
         return [self.pointers[(holder, signature)]]
 
@@ -394,9 +401,10 @@ def make_record(commit):
                     "contractAddress": CORE if core_proxy else NAMES[name],
                     "arguments": [LOGIC, "0x"] if core_proxy else ["x"], "transaction": chain})
     txs.append({"hash": tx_hash("VifiUSDC"), "transactionType": "CREATE", "contractName": "VifiUSDC",
-                "contractAddress": NAMES["VifiUSDC"],
-                "arguments": [CORE, USDC, NAMES["VifiGovernance"], "86400", "172800"],
+                "contractAddress": NAMES["VifiUSDC"], "arguments": [CORE, USDC, NAMES["VifiGovernance"]],
                 "transaction": chain})
+    txs.append({"hash": tx_hash("VaultProxy"), "transactionType": "CREATE", "contractName": "ERC1967Proxy",
+                "contractAddress": VAULT, "arguments": [NAMES["VifiUSDC"], "0x"], "transaction": chain})
     txs.append({"hash": tx_hash("OracleGate"), "transactionType": "CREATE", "contractName": "OracleGate",
                 "contractAddress": NAMES["OracleGate"], "arguments": ["x"], "transaction": chain})
     # The gate proxy's initialize creates the OracleZk proxy.
@@ -532,8 +540,9 @@ class DeploymentVerifierTest(unittest.TestCase):
         (self.root / "config.toml").write_text(config, encoding="utf-8")
         errors = []
         vd.check_upgrade(self.cast, config, vd.MAINNET_CHAIN_ID,
-                         {"MetaVifi": CORE, "OracleGate": GATE, "OracleZk": ZK, "TimelockController": TIMELOCK,
-                      **{f"{name}Implementation": NAMES[name] for name in PROXIES.values()}}, errors, [])
+                         {"MetaVifi": CORE, "OracleGate": GATE, "OracleZk": ZK, "VifiUSDC": VAULT,
+                          "TimelockController": TIMELOCK,
+                          **{f"{name}Implementation": NAMES[name] for name in PROXIES.values()}}, errors, [])
         self.assertRefused(errors, "mainnet minimum")
 
     def test_a_missing_timelock_role_is_refused(self):
@@ -563,7 +572,7 @@ class DeploymentVerifierTest(unittest.TestCase):
 
     def test_operator_inputs_that_match_the_record_pass(self):
         supplied = {"core": CORE.upper().replace("0X", "0x"), "keeper": NAMES["VifiKeeper"],
-                    "oracle_gate": GATE, "lp_vault": NAMES["VifiUSDC"], "governance": NAMES["VifiGovernance"]}
+                    "oracle_gate": GATE, "lp_vault": VAULT, "governance": NAMES["VifiGovernance"]}
         self.assertEqual(self.run_verify(supplied=supplied)[0], [])
 
     def test_a_look_alike_input_is_refused_even_with_good_code(self):
@@ -571,6 +580,26 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast.codes[look_alike] = onchain_code("VifiKeeper", look_alike)
         errors, _ = self.run_verify(supplied={"keeper": look_alike})
         self.assertRefused(errors, "is not the VifiKeeper in the record")
+
+    def test_the_vault_logic_is_not_the_lp_vault(self):
+        errors, _ = self.run_verify(supplied={"lp_vault": NAMES["VifiUSDC"]})
+        self.assertRefused(errors, "LP_VAULT")
+
+    def test_a_vault_initialized_with_another_epoch_timing_is_refused(self):
+        self.cast.epoch_timing = [604_800, 2_419_200]
+        self.assertEqual(self.run_verify()[0], ["the vault's epoch_length_seconds is 2419200, config.toml gives 1209600"])
+
+    def test_the_input_checks_do_not_compare_an_epoch_timing_the_curator_can_retune(self):
+        self.cast.epoch_timing = [604_800, 2_419_200]
+        self.assertEqual(self.run_verify(replay_events=False)[0], [])
+
+    def test_a_vault_without_a_share_name_or_symbol_is_refused(self):
+        self.cast.pointers[("vault", "name()(string)")] = '""'
+        self.cast.pointers[("vault", "symbol()(string)")] = '""'
+        self.assertEqual(self.run_verify()[0], ["the vault's name() is empty", "the vault's symbol() is empty"])
+
+    def test_a_vault_logic_built_over_another_pool_manager_is_refused(self):
+        self.assertForeign("VifiUSDC", 4, PM)
 
     def test_wrong_lp_vault_is_refused(self):
         errors, _ = self.run_verify(supplied={"lp_vault": addr(0xBAD)})
@@ -1043,7 +1072,7 @@ class DeploymentVerifierTest(unittest.TestCase):
             self.run_verify()
 
     def test_a_record_with_no_proxy_over_a_logic_contract_is_refused(self):
-        for name in ("MetaVifi", "OracleGate"):
+        for name in ("MetaVifi", "OracleGate", "VifiUSDC"):
             with self.subTest(name):
                 record = copy.deepcopy(self.record)
                 proxy = next(tx for tx in self.record["transactions"] if tx.get("arguments", [None])[0] == NAMES[name])
@@ -1058,7 +1087,7 @@ class DeploymentVerifierTest(unittest.TestCase):
             self.run_verify()
 
     def test_an_oracle_proxy_over_another_logic_contract_is_refused(self):
-        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk")):
+        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk"), (VAULT, "VifiUSDC")):
             with self.subTest(label):
                 logic = self.cast.oracle_logic[where]
                 self.cast.oracle_logic[where] = addr(0xBAD)
@@ -1067,7 +1096,7 @@ class DeploymentVerifierTest(unittest.TestCase):
                 self.cast.oracle_logic[where] = logic
 
     def test_an_oracle_proxy_that_was_never_initialized_is_refused(self):
-        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk")):
+        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk"), (VAULT, "VifiUSDC")):
             with self.subTest(label):
                 self.cast.oracle_initialized[where] = 0
                 self.assertEqual(self.run_verify()[0],
@@ -1075,7 +1104,7 @@ class DeploymentVerifierTest(unittest.TestCase):
                 self.cast.oracle_initialized[where] = 1
 
     def test_an_oracle_proxy_with_other_code_is_refused(self):
-        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk")):
+        for where, label in ((GATE, "OracleGate"), (ZK, "OracleZk"), (VAULT, "VifiUSDC")):
             with self.subTest(label):
                 code = self.cast.codes[where]
                 self.cast.codes[where] = code + "00"

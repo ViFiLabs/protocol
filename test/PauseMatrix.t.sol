@@ -16,6 +16,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -516,7 +517,7 @@ abstract contract PauseMatrixBase is ForkFixture {
         meta = _deployGovernedCore(RR_MAX);
         TestSwapper router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         SsammOnlySwapper swapper = new SsammOnlySwapper(Addresses.POOL_MANAGER, address(meta));
-        vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
+        vault = newVault(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
         meta.setVault(address(vault));
         governance.bindVault(address(vault));
         ViFiFactory factory = _deployFactory(meta);

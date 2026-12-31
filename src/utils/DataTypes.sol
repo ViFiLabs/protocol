@@ -292,6 +292,7 @@ library DataTypes {
         VARQHook,
         vpAMMHook,
         OracleGate,
-        OracleZk
+        OracleZk,
+        Vault
     }
 }

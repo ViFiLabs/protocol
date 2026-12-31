@@ -32,11 +32,11 @@ These contracts hold the core's address and call it with fixed selectors. An upg
 | `VARQHook` | `factory`, `expansion`, `contraction`. The core also calls its `varqCallback` | Its code, through the VARQ beacon ([Upgrade a hook](#upgrade-a-hook)). Not its address |
 | `ssAMMHook` | `factory`, `keeper`, `rentIndex`, `pausedUntil`, `pausedUntilOf`, `syncTheta` | Its code, through the ssAMM beacon. Not its address |
 | `vpAMMHook` | `factory`. It accepts swaps and liquidity from the core alone | Its code, through the vpAMM beacon. Not its address |
-| `HookBeacon` (three) | `upgrader`, at each upgrade of a hook | No. New core logic that drops `upgrader()` freezes all three |
-| `OracleGate`, `OracleZk` | `upgrader`, at each upgrade of the oracle. The gate reads `governance` once, when its logic is built | Their code, through their proxies ([Upgrade the oracle](#upgrade-the-oracle)). Not their addresses. New core logic that drops `upgrader()` freezes both |
+| `HookBeacon` (three) | `upgrader`, at each upgrade of a hook | No. New core logic that drops `upgrader()` stops upgrades of all three |
+| `OracleGate`, `OracleZk` | `upgrader`, at each upgrade of the oracle. The gate reads `governance` once, when its logic is built | Their code, through their proxies ([Upgrade the oracle](#upgrade-the-oracle)). Not their addresses. New core logic that drops `upgrader()` stops upgrades of both |
 | `ViFiFactory` | `keeper`, `registerCurrency`, `currency`, `usdc`, `poolManager` | Only with migration code: `setFactory` runs once |
 | `VifiKeeper` | `currency`, `usdc`, the Guarantor, depth, loss and termination doors, `navL`, the pause reads | Only with migration code: `setKeeper` runs once |
-| `VifiUSDC` | the float doors and the reads that price a share | Only with migration code: `setVault` runs once. It holds the depositors' shares |
+| `VifiUSDC` | the float doors and the reads that price a share, and `upgrader` at each upgrade of the vault | Its code, through its proxy ([Upgrade the vault](#upgrade-the-vault)). Not its address: `setVault` runs once, and the proxy holds the depositors' shares. New core logic that drops `upgrader()` stops upgrades of it |
 | AYC adapters | `gainCeilingBps`. Only the core moves their position | Yes. Delist the venue and list a new adapter |
 | `ViFiLens` | raw slots through `extsload`, and a copy of the core's maths | Yes. Deploy a new one |
 
@@ -150,7 +150,7 @@ The deployment checks compare the core with the genesis record. After an upgrade
 
 1. Run the [check](#check-before-you-queue) again. It must pass, so the Admin Safe has sent every mapping.
 2. Read the [running clocks](#running-clocks) again.
-3. List the scheduled Curator operations on the core, and on `OracleGate` for an oracle upgrade (`OperationScheduled` on `VifiGovernance`). `AccessManager` hashes the caller, the target and the data, not a code version. So an operation that was reviewed against the old code runs on the new code, until `[governance.windows].admission_execution` after its delay. Cancel it, or check it again. For the oracle, this covers a scheduled `registerCurrency`, `bindProofRequest` or `resetAnchor`. A standing `resetApproval` also stays.
+3. List the scheduled Curator operations on the core, on `OracleGate` for an oracle upgrade, and on `VifiUSDC` for a vault upgrade (`OperationScheduled` on `VifiGovernance`). `AccessManager` hashes the caller, the target and the data, not a code version. So an operation that was reviewed against the old code runs on the new code, until `[governance.windows].admission_execution` after its delay. Cancel it, or check it again. For the oracle, this covers a scheduled `registerCurrency`, `bindProofRequest` or `resetAnchor`. A standing `resetApproval` also stays.
 4. Say if the upgrade moves `nav()`, theta or a fee. The executor is the Guardian Safe. Any account that holds a fully signed Safe transaction can send it, and so picks the block and can trade around the upgrade in the same transaction. If the upgrade moves a price or a share value, pause first and send the transaction privately.
 5. Renew the pause. One pause does not cover the wait: the longest pause and the mainnet delay are both 7 days, and a pause is over at its deadline.
 
@@ -173,7 +173,7 @@ Use this when the new code would show a live bug. This repo is public, so a comm
 
 ## Move the upgrader
 
-The running logic holds the compare of the two upgraders, so a move to a new timelock takes two upgrade calls. One `scheduleBatch` can hold both, so holders then get one delay of notice. The hook beacons and the oracle proxies read `upgrader()` from the core, so the move carries them. Put any upgrade of theirs before the move in the batch.
+The running logic holds the compare of the two upgraders, so a move to a new timelock takes two upgrade calls. One `scheduleBatch` can hold both, so holders then get one delay of notice. The hook beacons, the oracle proxies and the vault proxy read `upgrader()` from the core, so the move carries them. Put any upgrade of theirs before the move in the batch.
 
 1. Deploy the new timelock the way `Deploy.upgradeTimelock` does. From its events, confirm the proposer and the executor, that both can cancel, that the timelock is its only admin and that nothing is queued on it.
 2. Cancel every pending operation on the current timelock. A queued upgrade never expires.
@@ -264,6 +264,38 @@ After the execute:
 
 - Confirm the logic address in the proxy: `cast storage <proxy> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`.
 - Read `rate` and `isStale` on `OracleGate` for each currency. Then watch one publication land.
+- `tooling/verify_deployment.py` refuses the deployment, as after a core upgrade, until the tool reads the upgrade's record.
+
+## Upgrade the vault
+
+`VifiUSDC` runs behind an `ERC1967Proxy`. The proxy holds the depositors' shares, the redemption queue and the users' USDC approvals. The upgrade timelock upgrades it with `upgradeToAndCall(<logic>, <data>)` on the proxy. The roles and the delay are the same as for the core. **There is no upgrade script and no check script for the vault yet. Add the vault to `tooling/check_upgrade_logic.py` before the first vault upgrade.**
+
+In the genesis record, the `VifiUSDC` entry is the first logic contract. `<VifiUSDC>` is the proxy: the `ERC1967Proxy` entry whose first constructor argument is that logic contract. Use the proxy, never the logic contract.
+
+An upgrade reaches all that the vault holds. New logic controls share balances, the redemption queue and every standing USDC approval to the vault. The delay is notice, not a guaranteed exit. At the launch timing, a redemption requested after the queue cannot be priced before the upgrade can run: the cooldown and the mainnet delay are both 7 days. A global pause also stops claims.
+
+Before you queue:
+
+1. Build from a release tag. Test the new logic on a fork with the live queue, part funded and part claimed epochs included.
+   For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead, with the vault proxy as the target and `upgradeToAndCall(<logic>, <data>)` as the call.
+2. Add new variables only after the last one. Keep every variable, and keep the member order of `Epoch`: a new member goes at its end. Check the layout with `tooling/check_storage_layout.py`, as in [Before you queue](#before-you-queue).
+3. Keep the meaning of what is stored. `pE` and `highWaterMark` are WAD USDC per share. `obligation` and `paid` are USDC with 6 decimals. Shares have 18 decimals. Never recompute a price that is already fixed. Epochs must still settle in order, and `claimHead` only moves forward. The shares of an open request stay held by the vault.
+4. Keep the reserved cash in step with the core. The core holds it as `aResU`, and the vault's epoch records say who it is for.
+5. Keep the permit domain (name `ViFi USDC`, version `1`), the operator approvals, the allowances and the permit nonces.
+6. Keep the pause check on every door, claims included.
+7. Keep `fees()` with its four values and `eligibleUnstruckEpoch()`, which the core calls before each depth move. Keep the selectors of `setFees` and `setEpochTiming`, which carry the roles. `test/PeripheryAbi.t.sol` holds the four selectors. If a function that both the core and the vault use changes, upgrade both in one `scheduleBatch`.
+8. If the fee maths changes, the Owner settles the fees first with `setFees`, before any pause: it reverts during a global pause. It also reverts while a venue loss is not marked, so call `markYield` first in that case. For the time after that call, the new logic's migration must accrue with the old maths, or the Owner accepts the new maths.
+9. Compare `bindVault` in `src/VifiGovernance.sol` with the live release. For each new or changed gated function, the Admin Safe sends `setTargetFunctionRole(<VifiUSDC>, [<selector>], <role>)` before the execute ([Gated functions](#gated-functions)).
+10. Deploy the logic contract against the same core, USDC and governance: `VifiUSDC(<Core>, <USDC>, <VifiGovernance>)`. The proxy checks only the logic's kind and core. Read `upgradeId()` and `asset()` on the logic. The governance address has no getter: take it from the deployment transaction, and compare the code with the tag.
+11. `<data>` is `0x`, or a `reinitializer(2)` or later function of the new logic. Gate it on the upgrader. It must not be `nonReentrant`, because `upgradeToAndCall` holds the vault's reentrancy guard.
+12. Rehearse the exact Safe batch on a fork of the live chain at the latest block.
+
+Queue and execute as in [Queue, watch, execute](#queue-watch-execute), with the proxy as the target. If the upgrade can change the share price or a claim, pause first and send the execute privately. Sign the Safe transaction with `safeTxGas = 0` and `gasPrice = 0`. The proxy refuses an upgrade inside a v4 lock and while a guarded vault function runs. It accepts one during a global pause.
+
+After the execute:
+
+- Confirm the logic address in the proxy: `cast storage <VifiUSDC> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`.
+- Read `name()`, `totalSupply()`, `totalAssets()`, `outstandingObligationTotal()`, `fundingShortfall()` and `settlementEpochIndex()`. Compare them with the values from before.
 - `tooling/verify_deployment.py` refuses the deployment, as after a core upgrade, until the tool reads the upgrade's record.
 
 ## Change a Safe on the timelock

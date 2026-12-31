@@ -18,6 +18,10 @@ contract MockMetaVifi {
 
     IERC20 public immutable usdc;
 
+    /// @dev The two reads the vault's upgrade guard makes of its core. Nothing upgrades a vault over this mock
+    address public constant upgrader = address(0);
+    address public constant poolManager = address(0);
+
     /// @notice Canon's `A_U`, the float ledger. USDC-6.
     uint256 public aU;
 

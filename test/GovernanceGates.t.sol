@@ -11,6 +11,7 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -76,7 +77,7 @@ contract GovernanceGatesTest is ForkFixture {
             )
         );
         factory = _deployFactory(metaVifi);
-        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 7 days, 14 days);
+        vault = newVault(address(metaVifi), Addresses.USDC, address(governance), 7 days, 14 days);
 
         // The binders are the ADMIN's: structure, not appointment.
         keeper = new VifiKeeper(

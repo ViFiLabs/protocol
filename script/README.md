@@ -66,7 +66,7 @@ for one release. `prepare-currency` has no alias: run `deploy-currency-hooks`, t
 | `check-release` | every broadcast | HEAD that is not a `vX.Y.Z` tag on `origin/main` (later commits may change only `broadcast/`, `deployments/`, `output/`), a dirty tree or remapped submodule, another forge than `buildspecs` pins, a CRLF `.sol` file, a `FOUNDRY_*`/`DAPP_*` variable, a `.env` line that is not `NAME=value`, and a `libraries` or `create2_deployer` key in either `foundry.toml`. Base mainnet also needs `RELEASE_COMMIT` from the release PR. On Base Sepolia the tag, tree, forge and CRLF rules are warnings. Anvil skips it. |
 | `check-build` | `check-release`, `verify-genesis` | a build whose digest differs from the merge gate's `build digest:` line for the same commit (`BUILD_DIGEST`, required on Base mainnet). The digest masks solc's metadata hash, which carries the checkout's absolute path. |
 | `check-core`, `check-keeper`, `check-oracle-gate`, `check-governance`, `check-lp-vault`, `check-adapter` | each recipe that takes that address | an address that is not in this chain's genesis record, or whose code is not the build's. Each recorded creation must be a successful transaction that created that address. An adapter is proved by its code, with `metaVifi()` and `usdc()` read back. Each of these runs also compares the core's USDC (Base only), the core's PoolManager and the keeper's Permit2 with the constants pinned in `script/helpers/Addresses.sol`. |
-| `verify-genesis` | `fund-float` (run it by hand right after genesis) | the checks above for every recorded contract and library, the pointers, the five roles, and a deploy key that kept a role. It also refuses a USDC (Base only), PoolManager or Permit2 that is not the constant pinned in `script/helpers/Addresses.sol`, a keeper, hook or factory wired to another core, gate, PoolManager or USDC, and a gate, oracle, keeper or vault whose immutable governance or peer is another address (read out of the deployed code, because no getter exposes it). It replays every governance event: each must come from genesis or from a configured Safe's execution, and no account may hold a role the config does not give it. It replays the oracle's proof-request events too, and every bound request must name the pinned Reclaim verifier (genesis binds none, so on a fresh genesis it prints `0 proof request(s) bound`). |
+| `verify-genesis` | nothing: run it by hand right after genesis, before `fund-float` | the checks above for every recorded contract and library, the pointers, the five roles, and a deploy key that kept a role. It also refuses a USDC (Base only), PoolManager or Permit2 that is not the constant pinned in `script/helpers/Addresses.sol`, a keeper, hook or factory wired to another core, gate, PoolManager or USDC, and a gate, oracle, keeper or vault whose immutable governance or peer is another address (read out of the deployed code, because no getter exposes it). It replays every governance event: each must come from genesis or from a configured Safe's execution, and no account may hold a role the config does not give it. It replays the oracle's proof-request events too, and every bound request must name the pinned Reclaim verifier (genesis binds none, so on a fresh genesis it prints `0 proof request(s) bound`). It also refuses a vault whose epoch timing is not `[vault_epochs]`, or with an empty name or symbol. After the Curator retunes the timing, `config.toml` must carry the new values. |
 
 [Deploy and admission refusals](../docs/runbooks/operators/deploy-refusals.md) lists every refusal of the steps below, with its message, cause and fix.
 
@@ -231,8 +231,10 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
    beacon's core, kind and permission bits, and that the door is a proxy of the vpAMM beacon;
 8. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
 9. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
-10. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
-    (a bound vault takes deposits from anyone, so the fees go in first);
+10. the `VifiUSDC` logic contract and the `ERC1967Proxy` over it (vifiUSDC, the ERC-7540 share vault),
+    initialized in the same transaction with the `[vault_epochs]` timing. **The proxy is the vault**: an LP
+    deposits into it, and every `LP_VAULT=` argument means it. Then its `[vault_fees]` and the one-shot
+    `setVault` (a bound vault takes deposits from anyone, so the fees go in first);
 11. `sweepRoles`: each role granted to its Safe at delay 0, the deploy key revoked, Admin last.
 
 No AYC venue is listed here. Listing is the Curator's own door (`listAdapter`), several venues at
@@ -244,11 +246,11 @@ table (above), the escrow asset and AYC venue resolve and hold code, the PoolMan
 the libraries are linked. Also reads `[vault_fees]` and `[vault_epochs]`, the Curator's two vifiUSDC
 parameter rows, which `bindVaultGovernance` writes before the sweep.
 
-Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`. It has two `ERC1967Proxy`
+Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`. It has three `ERC1967Proxy`
 entries, and the first constructor argument of each is its logic contract. The core is the proxy over
-`MetaVifi`. The oracle gate is the proxy over `OracleGate`, and `zk()` on it gives the `OracleZk` proxy.
-The `MetaVifi`, `OracleGate` and `OracleZk` entries are logic contracts: never pass one as `CORE` or
-`ORACLE_GATE`.
+`MetaVifi`. The vault is the proxy over `VifiUSDC`. The oracle gate is the proxy over `OracleGate`, and
+`zk()` on it gives the `OracleZk` proxy. The `MetaVifi`, `VifiUSDC`, `OracleGate` and `OracleZk` entries
+are logic contracts: never pass one as `CORE`, `LP_VAULT` or `ORACLE_GATE`.
 
 ### Check the result
 
@@ -278,7 +280,7 @@ the receipts so far and what is pending, and `make verify-genesis` reports it as
 | `ViFiFactory` | Factory deployed, not bound | Same |
 | `bindMetaVifi`, `setFactory` | Factory bound | Same |
 | `VifiKeeper`, `bindKeeper`, `setKeeper` | Keeper bound | Same |
-| `VifiUSDC`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |
+| `VifiUSDC`, its `ERC1967Proxy`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |
 | the `grantRole` and `revokeRole` calls | Roles moving to the Safes | The deploy key and a Safe can both hold a role until the last revoke |
 
 Resume. Do not start again:
@@ -968,7 +970,7 @@ After a currency's book is seeded, send one small trade each way through the cha
 
 The committed record is `broadcast/<Script>.s.sol/<chainId>/run-latest.json`: what was deployed,
 with what calldata, in what order. Read upstream addresses (`CORE=`, `KEEPER=`, `ORACLE_GATE=`, `LP_VAULT=`) from there or
-from the chain. `CORE` and `ORACLE_GATE` are proxies, not the logic entries of the same name. Reports under `output/` are disposable logs of the last run and are never a
+from the chain. `CORE`, `LP_VAULT` and `ORACLE_GATE` are proxies, not the logic entries. Reports under `output/` are disposable logs of the last run and are never a
 source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
 `vpammKey`, the key of the vpAMM pool, whose reserves the hook's ledger holds (D109).
 

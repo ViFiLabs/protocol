@@ -10,6 +10,7 @@ import {Addresses} from "script/helpers/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -104,7 +105,7 @@ contract Otc420SingleDoorTest is ForkFixture {
     function _boot() internal {
         meta = _deployGovernedCore(RR_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
-        vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
+        vault = newVault(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
         meta.setVault(address(vault));
         governance.bindVault(address(vault));
         ERC4626Adapter adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);

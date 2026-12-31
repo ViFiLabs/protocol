@@ -11,6 +11,8 @@ import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -30,6 +32,9 @@ contract KeeperDeployWrapper {
 }
 
 contract DeployGenesisTest is Test {
+    /// @dev The core's `vault` in its storage layout
+    bytes32 internal constant CORE_VAULT_SLOT = bytes32(uint256(3));
+
     address internal deployer = makeAddr("any deploy key");
     address internal curator = makeAddr("curator");
     address internal allocator = makeAddr("allocator");
@@ -91,6 +96,18 @@ contract DeployGenesisTest is Test {
         _assertMember(gov, gov.CURATOR_ROLE(), curator);
         _assertMember(gov, gov.ALLOCATOR_ROLE(), allocator);
         _assertMember(gov, gov.GUARDIAN_ROLE(), guardian);
+    }
+
+    function test_genesis_putsTheVaultBehindAProxyWithAClosedLogic() public {
+        (DataTypes.UpgradeKind kind, address core, address logic) = g.vault.upgradeId();
+        assertEq(uint256(kind), uint256(DataTypes.UpgradeKind.Vault));
+        assertEq(core, address(g.metaVifi));
+        assertEq(CoreProxy.implementationOf(address(g.vault)), logic, "the vault is a proxy");
+        address bound = address(uint160(uint256(vm.load(address(g.metaVifi), CORE_VAULT_SLOT))));
+        assertEq(bound, address(g.vault), "the core holds the proxy");
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        VifiUSDC(logic).initialize(1 days, 2 days);
     }
 
     function test_genesis_bindsEveryPointerOnce() public view {

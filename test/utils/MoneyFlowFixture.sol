@@ -9,6 +9,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -78,7 +79,7 @@ abstract contract MoneyFlowFixture is ForkFixture {
     function setUp() public virtual override {
         super.setUp();
         meta = _deployGovernedCore(RR_MAX);
-        vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
+        vault = newVault(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
         meta.setVault(address(vault));
         governance.bindVault(address(vault));
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
