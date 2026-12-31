@@ -34,6 +34,7 @@ import {VpammReads} from "test/utils/VpammReads.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {newOracleGate} from "test/utils/OracleCoreStub.sol";
 
 /// @dev A rate source for funding math tests that need to move the accepted rate and freshness.
 contract ControlledRateSource is IRateSource {
@@ -417,7 +418,7 @@ contract FactoryTest is ForkFixture {
         vm.prank(address(keeper));
         factory.createCurrency(p);
 
-        OracleGate foreign = new OracleGate(address(new AccessManager(address(this))));
+        OracleGate foreign = newOracleGate(address(new AccessManager(address(this))));
         bytes32 id = keccak256("REQ");
         foreign.registerCurrency(
             id, NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)

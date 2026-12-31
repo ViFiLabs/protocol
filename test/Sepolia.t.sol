@@ -174,7 +174,7 @@ contract SepoliaDeploymentTest is Test {
         (address door, uint256 doorSalt) = Deploy.minevpAMMHook(vpammBeacon, hookSalt);
         hookSalt = doorSalt + 1;
         assertEq(address(Deploy.vpammHook(vpammBeacon, bytes32(doorSalt))), door, "the door at the mined salt");
-        rateSource = Deploy.oracleGate(address(governance));
+        rateSource = Deploy.oracleGate(address(meta));
         Deploy.bindOracleGate(governance, address(rateSource));
         (, uint256 logicSalt) = Deploy.minessAMMLogic(address(this), address(meta), 0);
         ssammBeacon =

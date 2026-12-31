@@ -37,6 +37,7 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Permit2Digest} from "script/helpers/Permit2Digest.sol";
 import {DateText} from "test/utils/DateText.sol";
+import {newOracleGate} from "test/utils/OracleCoreStub.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Pinned Base mainnet fork plus funded actors. Every POC test that needs a fork
@@ -155,7 +156,7 @@ abstract contract ForkFixture is Test {
     }
 
     function _fixtureGate() internal returns (OracleGate) {
-        if (address(oracleGate) == address(0)) oracleGate = new OracleGate(address(new AccessManager(address(this))));
+        if (address(oracleGate) == address(0)) oracleGate = newOracleGate(address(new AccessManager(address(this))));
         return oracleGate;
     }
 

@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
-import {OracleZk} from "src/oracle/OracleZk.sol";
+import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {ORACLE_TAU_STALE_MAX} from "src/oracle/OracleZkStorage.sol";
 
 /// @dev The gate's activation delay, declared once here so deploy scripts can read it as well.
@@ -59,20 +59,19 @@ abstract contract OracleGateStorage is IOracleGate {
     /*                       Storage Variables                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
     address internal immutable i_governance;
-    address internal immutable i_zk;
     mapping(bytes32 currencyId => DataTypes.OracleGateState state) internal s_states;
     mapping(bytes32 currencyId => DataTypes.OracleResetApproval approval) internal s_resetApprovals;
     /// @dev The signed time of the newest pending print a rebind has dropped; zero until one is dropped.
     mapping(bytes32 currencyId => uint64 publishedAt) internal s_droppedPublishedAt;
+    /// @dev The OracleZk proxy, created by initialize.
+    address internal s_zk;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Constructor                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    /// @dev Deploys the chain's OracleZk, so each contract holds the other as an immutable.
-    constructor(address _governance) {
-        require(_governance.code.length != 0, Errors.Oracle__InvalidDependency(_governance));
-        i_governance = _governance;
-        i_zk = address(new OracleZk());
+    /// @dev The gate checks roles on the core's AccessManager.
+    constructor(address _core) {
+        i_governance = IBindings(_core).governance();
     }
 
     /// @dev Checks the guard ranges, timing, and whether the budget covers the band.

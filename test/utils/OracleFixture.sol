@@ -7,6 +7,7 @@ import {OracleZk} from "src/oracle/OracleZk.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {DateText} from "test/utils/DateText.sol";
+import {newOracleGate} from "test/utils/OracleCoreStub.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {Claims} from "@reclaim/Claims.sol";
 import {StringUtils} from "@reclaim/StringUtils.sol";
@@ -82,7 +83,7 @@ abstract contract OracleFixture is Test {
         Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
         witnesses[0] = Reclaim.Witness(vm.addr(WITNESS_KEY), "test-only");
         verifier.addNewEpoch(witnesses, 1);
-        gate = new OracleGate(address(governance));
+        gate = newOracleGate(address(governance));
         oracle = OracleZk(gate.zk());
         gate.registerCurrency(CCY, genesisRate, guard);
         gate.bindProofRequest(CCY, source(address(verifier)));

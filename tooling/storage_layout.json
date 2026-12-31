@@ -1867,5 +1867,439 @@
    }
   ],
   "namespaces": {}
+ },
+ "OracleGate": {
+  "storage": [
+   {
+    "label": "s_states",
+    "slot": 0,
+    "offset": 0,
+    "type": {
+     "type": "mapping(bytes32 => struct DataTypes.OracleGateState)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "bytes32",
+      "encoding": "inplace",
+      "bytes": 32
+     },
+     "value": {
+      "type": "struct DataTypes.OracleGateState",
+      "encoding": "inplace",
+      "bytes": 160,
+      "members": [
+       {
+        "label": "guard",
+        "slot": 0,
+        "offset": 0,
+        "type": {
+         "type": "struct DataTypes.OracleGuardParams",
+         "encoding": "inplace",
+         "bytes": 64,
+         "members": [
+          {
+           "label": "bandBps",
+           "slot": 0,
+           "offset": 0,
+           "type": {
+            "type": "uint64",
+            "encoding": "inplace",
+            "bytes": 8
+           }
+          },
+          {
+           "label": "moveBudgetBps",
+           "slot": 0,
+           "offset": 8,
+           "type": {
+            "type": "uint64",
+            "encoding": "inplace",
+            "bytes": 8
+           }
+          },
+          {
+           "label": "tauO",
+           "slot": 0,
+           "offset": 16,
+           "type": {
+            "type": "uint64",
+            "encoding": "inplace",
+            "bytes": 8
+           }
+          },
+          {
+           "label": "tauM",
+           "slot": 0,
+           "offset": 24,
+           "type": {
+            "type": "uint64",
+            "encoding": "inplace",
+            "bytes": 8
+           }
+          },
+          {
+           "label": "tauStale",
+           "slot": 1,
+           "offset": 0,
+           "type": {
+            "type": "uint64",
+            "encoding": "inplace",
+            "bytes": 8
+           }
+          }
+         ]
+        }
+       },
+       {
+        "label": "acceptedRate",
+        "slot": 2,
+        "offset": 0,
+        "type": {
+         "type": "uint128",
+         "encoding": "inplace",
+         "bytes": 16
+        }
+       },
+       {
+        "label": "acceptedAt",
+        "slot": 2,
+        "offset": 16,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "acceptedPublishedAt",
+        "slot": 2,
+        "offset": 24,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "windowEnd",
+        "slot": 3,
+        "offset": 0,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "moveAccumBps",
+        "slot": 3,
+        "offset": 8,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "pendingRate",
+        "slot": 3,
+        "offset": 16,
+        "type": {
+         "type": "uint128",
+         "encoding": "inplace",
+         "bytes": 16
+        }
+       },
+       {
+        "label": "pendingDeadline",
+        "slot": 4,
+        "offset": 0,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "pendingPublishedAt",
+        "slot": 4,
+        "offset": 8,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "pendingChargeWindowEnd",
+        "slot": 4,
+        "offset": 16,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "pendingChargeBps",
+        "slot": 4,
+        "offset": 24,
+        "type": {
+         "type": "uint32",
+         "encoding": "inplace",
+         "bytes": 4
+        }
+       },
+       {
+        "label": "pendingReset",
+        "slot": 4,
+        "offset": 28,
+        "type": {
+         "type": "bool",
+         "encoding": "inplace",
+         "bytes": 1
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "label": "s_resetApprovals",
+    "slot": 1,
+    "offset": 0,
+    "type": {
+     "type": "mapping(bytes32 => struct DataTypes.OracleResetApproval)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "bytes32",
+      "encoding": "inplace",
+      "bytes": 32
+     },
+     "value": {
+      "type": "struct DataTypes.OracleResetApproval",
+      "encoding": "inplace",
+      "bytes": 96,
+      "members": [
+       {
+        "label": "minPrint",
+        "slot": 0,
+        "offset": 0,
+        "type": {
+         "type": "uint256",
+         "encoding": "inplace",
+         "bytes": 32
+        }
+       },
+       {
+        "label": "maxPrint",
+        "slot": 1,
+        "offset": 0,
+        "type": {
+         "type": "uint256",
+         "encoding": "inplace",
+         "bytes": 32
+        }
+       },
+       {
+        "label": "approvedAt",
+        "slot": 2,
+        "offset": 0,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "label": "s_droppedPublishedAt",
+    "slot": 2,
+    "offset": 0,
+    "type": {
+     "type": "mapping(bytes32 => uint64)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "bytes32",
+      "encoding": "inplace",
+      "bytes": 32
+     },
+     "value": {
+      "type": "uint64",
+      "encoding": "inplace",
+      "bytes": 8
+     }
+    }
+   },
+   {
+    "label": "s_zk",
+    "slot": 3,
+    "offset": 0,
+    "type": {
+     "type": "address",
+     "encoding": "inplace",
+     "bytes": 20
+    }
+   }
+  ],
+  "namespaces": {}
+ },
+ "OracleZk": {
+  "storage": [
+   {
+    "label": "s_proofRequests",
+    "slot": 0,
+    "offset": 0,
+    "type": {
+     "type": "mapping(bytes32 => struct DataTypes.RateProofRequestParams)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "bytes32",
+      "encoding": "inplace",
+      "bytes": 32
+     },
+     "value": {
+      "type": "struct DataTypes.RateProofRequestParams",
+      "encoding": "inplace",
+      "bytes": 96,
+      "members": [
+       {
+        "label": "verifier",
+        "slot": 0,
+        "offset": 0,
+        "type": {
+         "type": "address",
+         "encoding": "inplace",
+         "bytes": 20
+        }
+       },
+       {
+        "label": "dateFormat",
+        "slot": 0,
+        "offset": 20,
+        "type": {
+         "type": "enum DataTypes.SourceDateFormat",
+         "encoding": "inplace",
+         "bytes": 1,
+         "values": [
+          "MonthNameDayYear",
+          "IsoDate"
+         ]
+        }
+       },
+       {
+        "label": "maxSourceAge",
+        "slot": 0,
+        "offset": 21,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "trustedUrlPrefix",
+        "slot": 1,
+        "offset": 0,
+        "type": {
+         "type": "string",
+         "encoding": "bytes",
+         "bytes": 32
+        }
+       },
+       {
+        "label": "parametersHash",
+        "slot": 2,
+        "offset": 0,
+        "type": {
+         "type": "bytes32",
+         "encoding": "inplace",
+         "bytes": 32
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "label": "s_prints",
+    "slot": 1,
+    "offset": 0,
+    "type": {
+     "type": "mapping(bytes32 => struct DataTypes.OraclePrint)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "bytes32",
+      "encoding": "inplace",
+      "bytes": 32
+     },
+     "value": {
+      "type": "struct DataTypes.OraclePrint",
+      "encoding": "inplace",
+      "bytes": 32,
+      "members": [
+       {
+        "label": "rate",
+        "slot": 0,
+        "offset": 0,
+        "type": {
+         "type": "uint128",
+         "encoding": "inplace",
+         "bytes": 16
+        }
+       },
+       {
+        "label": "publishedAt",
+        "slot": 0,
+        "offset": 16,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "epoch",
+        "slot": 0,
+        "offset": 24,
+        "type": {
+         "type": "uint32",
+         "encoding": "inplace",
+         "bytes": 4
+        }
+       },
+       {
+        "label": "observedDay",
+        "slot": 0,
+        "offset": 28,
+        "type": {
+         "type": "uint32",
+         "encoding": "inplace",
+         "bytes": 4
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "label": "s_gate",
+    "slot": 2,
+    "offset": 0,
+    "type": {
+     "type": "address",
+     "encoding": "inplace",
+     "bytes": 20
+    }
+   }
+  ],
+  "namespaces": {}
  }
 }

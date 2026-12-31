@@ -105,8 +105,9 @@ VARQ_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
-# OracleGate (it deploys the chain's OracleZk). Only the rebind and retune recipes take it:
-# the admission and the permit read the gate from the keeper's factory.
+# OracleGate proxy, the ERC1967Proxy over the OracleGate logic (the OracleGate entry is that
+# logic). Only the rebind and retune recipes take it: the admission and the permit read the
+# gate from the keeper's factory.
 ORACLE_GATE ?= 0x0000000000000000000000000000000000000000
 # The unix time the Issuer's seed permit expires (sign-issuer-permit). No default: it must
 # outlast the Curator's delay, which only the operator knows the schedule of.
@@ -450,11 +451,11 @@ verify-genesis: check-inputs check-build check-rpc
 	@$(VERIFY) --replay-events
 
 check-core: check-inputs
-	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<core proxy address, the ERC1967Proxy entry> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<core proxy address, the ERC1967Proxy over MetaVifi> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@$(VERIFY) --core "$(CORE)"
 
 check-oracle-gate: check-inputs
-	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - pass ORACLE_GATE=<OracleGate address> (deployed by deploy-vifi; this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - pass ORACLE_GATE=<OracleGate proxy address> (deployed by deploy-vifi; this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@$(VERIFY) --oracle-gate "$(ORACLE_GATE)"
 
 check-governance: check-inputs

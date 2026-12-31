@@ -10,7 +10,7 @@ For proposers, the Owner Safe and the Guardian Safe. No deployment of this core 
 | Cancel a queued upgrade | Owner Safe or Guardian Safe | `cancel(id)` on the timelock |
 | Execute it after the delay | Guardian Safe | `execute` on the timelock |
 
-The delay is `[upgrade.<chainId>].delay` in `config.toml`: 7 days on Base mainnet. The timelock is the `TimelockController` entry in the deployment record. `<Core>` is the proxy, the `ERC1967Proxy` entry.
+The delay is `[upgrade.<chainId>].delay` in `config.toml`: 7 days on Base mainnet. The timelock is the `TimelockController` entry in the deployment record. `<Core>` is the core's proxy: the `ERC1967Proxy` entry whose first constructor argument is the `MetaVifi` logic contract.
 
 ## What an upgrade can change
 
@@ -33,6 +33,7 @@ These contracts hold the core's address and call it with fixed selectors. An upg
 | `ssAMMHook` | `factory`, `keeper`, `rentIndex`, `pausedUntil`, `pausedUntilOf`, `syncTheta` | Its code, through the ssAMM beacon. Not its address |
 | `vpAMMHook` | `factory`. It accepts swaps and liquidity from the core alone | Its code, through the vpAMM beacon. Not its address |
 | `HookBeacon` (three) | `upgrader`, at each upgrade of a hook | No. New core logic that drops `upgrader()` freezes all three |
+| `OracleGate`, `OracleZk` | `upgrader`, at each upgrade of the oracle. The gate reads `governance` once, when its logic is built | Their code, through their proxies ([Upgrade the oracle](#upgrade-the-oracle)). Not their addresses. New core logic that drops `upgrader()` freezes both |
 | `ViFiFactory` | `keeper`, `registerCurrency`, `currency`, `usdc`, `poolManager` | Only with migration code: `setFactory` runs once |
 | `VifiKeeper` | `currency`, `usdc`, the Guarantor, depth, loss and termination doors, `navL`, the pause reads | Only with migration code: `setKeeper` runs once |
 | `VifiUSDC` | the float doors and the reads that price a share | Only with migration code: `setVault` runs once. It holds the depositors' shares |
@@ -149,7 +150,7 @@ The deployment checks compare the core with the genesis record. After an upgrade
 
 1. Run the [check](#check-before-you-queue) again. It must pass, so the Admin Safe has sent every mapping.
 2. Read the [running clocks](#running-clocks) again.
-3. List the scheduled Curator operations on the core (`OperationScheduled` on `VifiGovernance`). `AccessManager` hashes the caller, the target and the data, not a code version. So an operation that was reviewed against the old code runs on the new code, until `[governance.windows].admission_execution` after its delay. Cancel it, or check it again.
+3. List the scheduled Curator operations on the core, and on `OracleGate` for an oracle upgrade (`OperationScheduled` on `VifiGovernance`). `AccessManager` hashes the caller, the target and the data, not a code version. So an operation that was reviewed against the old code runs on the new code, until `[governance.windows].admission_execution` after its delay. Cancel it, or check it again. For the oracle, this covers a scheduled `registerCurrency`, `bindProofRequest` or `resetAnchor`. A standing `resetApproval` also stays.
 4. Say if the upgrade moves `nav()`, theta or a fee. The executor is the Guardian Safe. Any account that holds a fully signed Safe transaction can send it, and so picks the block and can trade around the upgrade in the same transaction. If the upgrade moves a price or a share value, pause first and send the transaction privately.
 5. Renew the pause. One pause does not cover the wait: the longest pause and the mainnet delay are both 7 days, and a pause is over at its deadline.
 
@@ -172,7 +173,7 @@ Use this when the new code would show a live bug. This repo is public, so a comm
 
 ## Move the upgrader
 
-The running logic holds the compare of the two upgraders, so a move to a new timelock takes two upgrade calls. One `scheduleBatch` can hold both, so holders then get one delay of notice.
+The running logic holds the compare of the two upgraders, so a move to a new timelock takes two upgrade calls. One `scheduleBatch` can hold both, so holders then get one delay of notice. The hook beacons and the oracle proxies read `upgrader()` from the core, so the move carries them. Put any upgrade of theirs before the move in the batch.
 
 1. Deploy the new timelock the way `Deploy.upgradeTimelock` does. From its events, confirm the proposer and the executor, that both can cancel, that the timelock is its only admin and that nothing is queued on it.
 2. Cancel every pending operation on the current timelock. A queued upgrade never expires.
@@ -220,6 +221,50 @@ If the new logic changes the ssAMM curve:
 2. Compare `genesisDOf` with the seed on the fork before an admission, and on the live chain right after it. The core writes it once, so a wrong value stays after the hook is repaired.
 3. If `invariantD` reverts after the upgrade, the Guardian pauses the currency at once. Renew the pause before it ends. A pause holds the breach clock still, but it also refuses the Guarantor deposit that would cure. After the repair, read how much of the grace window is left. If it is too short for a cure, the Curator lowers the floor with `setThetaMin` before the Guardian releases the pause.
 4. One hook that reverts on `invariantD` also stops `deposit`, `mint` and `fulfillEpoch` on the vault for every currency, so no new redemption epoch is priced. It stops trades and Guarantor deposits and withdrawals on its own currency. Redemption requests, claims on an epoch already priced and funded, and the co-signed close still work. A pause of that currency does not reopen the vault.
+
+## Upgrade the oracle
+
+`OracleGate` and `OracleZk` each run behind an `ERC1967Proxy`. The upgrade timelock upgrades each one with `upgradeToAndCall(<logic>, <data>)` on its proxy. The roles and the delay are the same as for the core. **There is no upgrade script and no check script for the oracle yet.**
+
+Find the proxies:
+
+- `OracleGate`: `cast call <factory> "oracleGate()(address)"`
+- `OracleZk`: `cast call <OracleGate> "zk()(address)"`
+
+In the genesis record, the `OracleGate` and `OracleZk` entries are the first logic contracts, not the proxies.
+
+Before you queue:
+
+1. Build from a release tag. One upgrade changes the oracle for every currency at once, so test the new logic on a fork against every live currency.
+   For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead, with the `OracleGate` or `OracleZk` proxy as the target and `upgradeToAndCall(<logic>, <data>)` as the call.
+2. Add new variables only after the last one. Do not add a field to `OracleGuardParams`, and do not move, rename or remove a member of `SourceDateFormat`. Check the layout with `tooling/check_storage_layout.py`, as in [Before you queue](#before-you-queue).
+3. Keep every function that the core, the factory, the keeper, the lens and the other oracle contract call. `test/PeripheryAbi.t.sol` holds those selectors of `OracleGate` and `OracleZk`. Each currency holds the gate's address as its rate source. `rate`, `isStale` and `isPending` must never revert. A revert in `rate` stops `expansion`. A revert in `isStale` or `isPending` stops `expansion` only for a currency with a posted forward OTC price. Any of the three can stop exits of a currency with a posted reverse OTC price. To end those OTC reads, the Allocator sets both OTC prices to zero.
+4. Compare `Deploy.bindOracleGate` with the live release. For each new or changed gated function of the gate, the Admin Safe sends `setTargetFunctionRole(<OracleGate>, [<selector>], <role>)` before the execute ([Gated functions](#gated-functions)). If `RateProofRequestParams` changes, upgrade both proxies in one `scheduleBatch`.
+5. Deploy the logic contract against the same core: `OracleGate(<Core>)` or `OracleZk(<Core>)`. Then read `upgradeId()` on it: the kind, the core and the address must be right.
+6. `<data>` is `0x`, or the call that fills [new state](#new-state).
+7. Rehearse the exact Safe batch on a fork of the live chain at the latest block.
+
+Queue and execute as in [Queue, watch, execute](#queue-watch-execute), with the proxy as the target. If the upgrade can change a rate, pause first and send the execute privately. Sign the Safe transaction with `safeTxGas = 0` and `gasPrice = 0`. A proxy refuses an upgrade inside a v4 lock, and `OracleZk` also refuses one while `publishRate` runs.
+
+An upgrade keeps the live rate, a pending print and the stored print that the old logic took. A pending print goes live at most one hour after the gate accepted it, also during a pause. If the upgrade fixes how a proof is judged:
+
+1. The Guardian pauses first. The Curator schedules `bindProofRequest` for each currency, early enough to run right after the execute.
+2. Run each `bindProofRequest` right after the execute. A rebind drops the stored print, and a pending print that still waits.
+3. Release the pause only when `rate`, `isPending` and `latestPrint` are right. A wrong rate that is already live needs a new print or a re-anchor.
+
+If the new `OracleZk` logic changes the proof format:
+
+- The feeder must send the new format from the execute on. Logic that also reads the old format avoids a gap.
+- If the request itself changes, the Curator rebinds each currency after the execute ([Rebinding a proof request](../../../script/README.md#rebinding-a-proof-request)). A rebind drops a pending print that still waits.
+- If the old format already stopped working, pause first. The oracle holds its last rate until the new logic runs. After a long gap, the first print can fall outside the band of that rate: see [Re-anchoring the oracle after a large step](../../../script/README.md#re-anchoring-the-oracle-after-a-large-step).
+
+Do not deploy a new `OracleGate` for a live deployment. The factory keeps the old one, and a new gate has no record of past prints.
+
+After the execute:
+
+- Confirm the logic address in the proxy: `cast storage <proxy> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`.
+- Read `rate` and `isStale` on `OracleGate` for each currency. Then watch one publication land.
+- `tooling/verify_deployment.py` refuses the deployment, as after a core upgrade, until the tool reads the upgrade's record.
 
 ## Change a Safe on the timelock
 

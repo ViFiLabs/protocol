@@ -58,6 +58,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
 import {ORACLE_ACTIVATION_DELAY, ORACLE_RATE_CEILING, ORACLE_RATE_FLOOR} from "src/oracle/OracleGateStorage.sol";
 import {ORACLE_MIN_SOURCE_AGE, ORACLE_TAU_STALE_MAX} from "src/oracle/OracleZkStorage.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
@@ -1077,7 +1078,7 @@ library Deploy {
         g.vpammBeacon = _genesisVpammBeacon(address(g.metaVifi));
         (, uint256 doorSalt) = minevpAMMHook(g.vpammBeacon, 0);
         g.door = address(vpammHook(g.vpammBeacon, bytes32(doorSalt)));
-        g.oracleGate = oracleGate(address(g.governance));
+        g.oracleGate = oracleGate(address(g.metaVifi));
         bindOracleGate(g.governance, address(g.oracleGate));
         g.factory = factory(
             g.metaVifi,
@@ -1882,11 +1883,13 @@ library Deploy {
         return keccak256(bytes(currencyName));
     }
 
-    /// @notice The chain's one OracleGate. Its constructor deploys the chain's one OracleZk.
-    /// @dev `governance_` is the `VifiGovernance` the gate asks on every Curator call. The
-    /// constructor refuses a codeless one by name (`Oracle__InvalidDependency`), so this does not.
-    function oracleGate(address governance_) internal returns (OracleGate) {
-        return new OracleGate(governance_);
+    /// @notice The chain's one OracleGate behind its ERC-1967 proxy. Its initialize creates the chain's one
+    /// OracleZk proxy.
+    /// @dev The gate asks `core_`'s governance on every Curator call, and `core_`'s upgrader upgrades both.
+    function oracleGate(address core_) internal returns (OracleGate) {
+        address zkLogic = address(new OracleZk(core_));
+        address gateLogic = address(new OracleGate(core_));
+        return OracleGate(address(new ERC1967Proxy(gateLogic, abi.encodeCall(IOracleGate.initialize, (zkLogic)))));
     }
 
     /// @notice The Curator's `registerCurrency` call admitting one currency at its genesis rate.
