@@ -4,7 +4,7 @@ The OracleZk and OracleGate_LinkedOracleZk scenes compile this copy instead of t
 source in one changed line and five added lines, each marked // FV:: the provider check of publishRate calls a
 helper, _isHttp, that compares the provider's bytes with "http" instead of comparing keccak256 hashes, because the
 prover's hash of the provider bytes never equals the constant the compiler folds for keccak256("http"). Lines 1 to
-187 keep their text and their numbers except line 74; the helper sits before the closing brace.
+198 keep their text and their numbers except line 80; the helper sits before the closing brace.
 
 The script reads both files, rebuilds the copy from the source in memory and compares. It writes nothing.
 Exit 0: the source is the reviewed one and the copy equals its rebuild.
@@ -24,24 +24,26 @@ COPY = Path(__file__).resolve().parent / 'oracle' / 'OracleZk.sol'  # beside thi
 # unchanged from the audit-fixes file c79c3891; the replaced line moved from 63 to 74 and the helper's anchor from
 # 140 to 187 under the source age check of registerProofRequest and publishRate; the copy equalled the client's own
 # re-pointed copy, certora/munged/oracle/OracleZk.sol at af13865d; re-pointed since for comments of
-# registerProofRequest and publishRate, with no code, patch or line number change)
-SRC_SHA256 = '12144e1087d8b2d29c02f68980962e10e28a591cf49418a649d8123e22051b06'
+# registerProofRequest and publishRate, with no code, patch or line number change; re-pointed for the proxied store
+# (ViFiLabs/protocol PR #591, 2e76f5af): the replaced line moved from 74 to 80 and the helper's anchor from 187 to 198,
+# with the same patch text)
+SRC_SHA256 = '9f6cf35d1cc351363907ba715ae8fbe419942678d23a39ee33665ca5ed2b0572'
 # sha256 of the copy the reviewed patch yields
-COPY_SHA256 = 'aac254c40295af5ea47c4725d17983951c9099dd70e04b5573663c8e439cd2a1'
+COPY_SHA256 = 'aea400c5cf25b294c3131dd3054a39c4e6e358e6b78faa14e55fe964d4fa1c55'
 
-SRC_LINE_COUNT = 188
+SRC_LINE_COUNT = 199
 LAST = SRC_LINE_COUNT - 1   # the last function's closing brace; the helper goes after it
 
 # (line number, exact text) of the source lines the patch replaces or anchors on
 ANCHORS = [
-    (73, '        require('),
-    (74, '            keccak256(bytes(proof.claimInfo.provider)) == keccak256("http")'),
-    (75, '                && keccak256(bytes(proof.claimInfo.parameters)) == request.parametersHash,'),
+    (79, '        require('),
+    (80, '            keccak256(bytes(proof.claimInfo.provider)) == keccak256("http")'),
+    (81, '                && keccak256(bytes(proof.claimInfo.parameters)) == request.parametersHash,'),
     (LAST, '    }'),
     (SRC_LINE_COUNT, '}'),
 ]
 
-NEW_74 = ('            _isHttp(proof.claimInfo.provider) '
+NEW_80 = ('            _isHttp(proof.claimInfo.provider) '
           '// FV: the provider check calls a helper that compares bytes, not hashes')
 HELPER = [
     ('    // FV: helper added for the specification; '
@@ -86,7 +88,7 @@ def main():
     if src_sha != SRC_SHA256:
         fails.append('the source sha256 is %s, reviewed %s' % (src_sha, SRC_SHA256))
 
-    rebuilt = ('\n'.join(lines[:73] + [NEW_74] + lines[74:LAST] + HELPER + lines[LAST:]) + '\n').encode('utf-8')
+    rebuilt = ('\n'.join(lines[:79] + [NEW_80] + lines[80:LAST] + HELPER + lines[LAST:]) + '\n').encode('utf-8')
     rebuilt_sha = hashlib.sha256(rebuilt).hexdigest()
     if not fails and rebuilt_sha != COPY_SHA256:
         fails.append('the rebuild of the reviewed source has sha256 %s, reviewed %s' % (rebuilt_sha, COPY_SHA256))
