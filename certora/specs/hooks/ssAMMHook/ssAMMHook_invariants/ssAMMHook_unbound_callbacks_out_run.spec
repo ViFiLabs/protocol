@@ -25,5 +25,6 @@ use rule vtSsFirstScaleIsWrittenOnlyWhileThePoolIsUnset;
 use rule vtSsSecondScaleIsWrittenOnlyWhileThePoolIsUnset;
 use rule vtSsCoreIsWrittenOnlyWhileUnbound;
 use rule vtSsCurrencyIdIsWrittenOnlyWhileUnbound;
+use rule vtSsAmplificationAndCommitmentLockNeverMove;
 use rule acSsOnlyThePoolsOpenerBindsTheCore;
 use rule acSsOnlyThePoolManagerOpensThePool;
