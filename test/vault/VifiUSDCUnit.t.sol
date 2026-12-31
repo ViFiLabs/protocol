@@ -168,6 +168,14 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
 }
 
 contract VifiUSDCEpochTest is VifiUSDCFixture {
+    function test_initialize_opensTheFirstEpochWithBothDeadlines() public view {
+        (uint64 cutoff, uint64 eligible,,,,) = _epochView(1);
+        assertEq(cutoff, block.timestamp + EPOCH_LENGTH, "the first cutoff is one epoch length out");
+        assertEq(eligible, cutoff + COOLDOWN, "the first strike waits out the cooldown");
+        assertEq(vault.openEpochIndex(), 1);
+        assertEq(vault.settlementEpochIndex(), 1);
+    }
+
     function test_rollOpenEpoch_isFixedCadenceAndContiguous() public {
         (uint64 firstCutoff,,,,,) = _epochView(1);
         vm.warp(firstCutoff + 1);
