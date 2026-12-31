@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
@@ -320,10 +321,36 @@ contract UpgradeScriptTest is Test {
         (Deploy.Upgrade[] memory u, Deploy.UpgradeOperation memory op) = _operation(_entry(name, logic));
         assertEq(u[0].target, target, "the proxy or beacon that genesis deployed");
         this.check(name, logic, 0);
+        _assertSameCode(u[0].kind, logic, u[0].previous);
 
         _queueAndRun(op);
 
         assertEq(Deploy.liveLogic(u[0].kind, target), logic, "the new logic runs");
+    }
+
+    /// @dev One build and one set of constructor arguments give one code, apart from the address that each logic
+    /// holds of itself. So a wrong argument shows here, also where it has no getter.
+    function _assertSameCode(DataTypes.UpgradeKind kind, address logic, address genesisLogic) internal view {
+        bytes memory code = logic.code;
+        _replace(code, logic, genesisLogic);
+        // The vault's code also holds its permit domain, a hash of its own address.
+        if (kind == DataTypes.UpgradeKind.Vault) {
+            _replaceWord(code, IERC20Permit(logic).DOMAIN_SEPARATOR(), IERC20Permit(genesisLogic).DOMAIN_SEPARATOR());
+        }
+        assertEq(keccak256(code), keccak256(genesisLogic.code), "the constructor arguments of genesis");
+    }
+
+    function _replaceWord(bytes memory code, bytes32 from, bytes32 to) internal pure {
+        for (uint256 i = 0; i + 32 <= code.length; i++) {
+            bytes32 word;
+            assembly ("memory-safe") {
+                word := mload(add(add(code, 0x20), i))
+            }
+            if (word != from) continue;
+            assembly ("memory-safe") {
+                mstore(add(add(code, 0x20), i), to)
+            }
+        }
     }
 
     function _assertRefused(string memory upgrade, string memory reason) internal {
