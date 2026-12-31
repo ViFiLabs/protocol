@@ -168,16 +168,6 @@ contract VARQHook is BaseHook, VARQHookStorage, LogicId, IVARQCallback, IHookLog
         p.beforeSwapReturnDelta = true;
     }
 
-    /// @notice Returns the core this hook runs its swaps against
-    function metaVifi() external view returns (MetaVifi) {
-        return i_metaVifi;
-    }
-
-    /// @notice Returns the USDC this hook expects on its key, the core's
-    function usdc() external view returns (IERC20) {
-        return i_usdc;
-    }
-
     /// @notice Returns the key this hook is bound to; zero until the pool is initialized
     function poolKey() external view returns (PoolKey memory) {
         return boundKey;
