@@ -11,7 +11,7 @@ Files:
   both can complete.
 - `ssAMMHook_unbound.spec`: opening the pool and binding the hook: who may, which openings fail, what stays frozen
   after.
-- `ssAMMHook_unbound_callbacks_out_run.spec`: runs nine rules on opening the pool, without the pool's eight callbacks
+- `ssAMMHook_unbound_callbacks_out_run.spec`: runs ten rules on opening the pool, without the pool's eight callbacks
   that always refuse.
 - `ssAMMHook_unbound_opener.spec`: whether the pool admits one opener only, one of two distinct senders from one state
   being refused.

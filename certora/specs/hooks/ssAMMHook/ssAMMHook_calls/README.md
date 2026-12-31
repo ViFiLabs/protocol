@@ -19,7 +19,7 @@ Files:
 - `ssAMMHook_reachability.spec`: the PoolManager and the core can swap through, open, fund, pay out of and sweep the
   stable pool.
 - `ssAMMHook_reverts.spec`: when the stable pool and its hook refuse a call, entry by entry, and the rent settlement and
-  ripe payout that go through.
+  ripe payout that go through, as does the theta read.
 - `ssAMMHook_stableswap_slice.spec`: the StableSwap maths at tiny reserves: monotone, bounded, solvable, exact at equal
   reserves.
 - `ssAMMHook_stableswap_slice_equal_reserves_run.spec`: the equal-reserves rule alone, mulDiv bracketed with two exact

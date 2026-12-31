@@ -70,7 +70,7 @@ function thetaHookAmplificationCVL() returns uint256 {
 // MV-RV-173: a live currency's theta read never reverts.
 // NOTE: The theta read takes the hook's reserves, scales and amplification and the currency's genesis D alone; no
 // token balance or supply enters it.
-// UNSAFE: the solve of the stable pool's D is a model here, and it never reverts
+// UNSAFE: the stable pool's invariantD and its D solve are models here and never revert; SS-RV-41 checks the view
 rule rvMvTheThetaReadAnswersAtALiveCurrency(bytes32 id) {
     setupERC20();
     bool registered = _AirlockDepth.fiatTokenOf(id) != 0;
