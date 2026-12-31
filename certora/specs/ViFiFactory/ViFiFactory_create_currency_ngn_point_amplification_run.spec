@@ -2,17 +2,21 @@
 
 import "ViFiFactory_create_currency_ngn_point.spec";
 
-// Under via-IR the check's own read of the hook carries no resolved signature, so the scene's list would answer it
+// Under via-IR the check's own reads of the hook carry no resolved signature, so the scene's list would answer them
 // freely. The check is therefore modelled whole; the replay of createCurrency's checks proves its real body.
 
 methods {
-    // SAFE: the check word for word, its read of the hook answered by the scene's one ghost per hook
-    function ViFiFactory._checkHookAmplification(address ssammHook, uint256 signed) internal
-        => vfCheckHookAmplificationCVL(ssammHook, signed);
+    // SAFE: the check word for word, its two reads of the hook answered by the scene's ghosts
+    function ViFiFactory._checkssAMMParams(address ssammHook, uint256 signed) internal
+        => vfCheckssAMMParamsCVL(ssammHook, signed);
 }
 
-// ViFiFactory._checkHookAmplification: reverts unless the hook's amplification is the signed one.
-function vfCheckHookAmplificationCVL(address ssammHook, uint256 signed) {
+// ViFiFactory._checkssAMMParams: reverts unless the hook's lock is within 1 to 90 days and its amplification is the
+// signed one.
+function vfCheckssAMMParamsCVL(address ssammHook, uint256 signed) {
+    if (ghostVfNgnCommitmentLock < 86400 || ghostVfNgnCommitmentLock > 7776000) {
+        revert("Factory__CommitmentLockOutOfBounds");
+    }
     if (ghostVfNgnAmplification[ssammHook] != signed) {
         revert("Factory__AmplificationMismatch");
     }

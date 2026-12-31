@@ -51,6 +51,9 @@ methods {
     // SAFE: dispatched onto the compiled hook the setup pins as ssammKey.hooks, the one contract with this view
     function _.amplification() external => DISPATCHER(true) UNRESOLVED;
 
+    // SAFE: dispatched onto the compiled hook the setup pins as ssammKey.hooks, the one contract with this view
+    function _.invariantD() external => DISPATCHER(true) UNRESOLVED;
+
     // UNSAFE: markYield, writeDown, realizeForLoss, declareTermination and enforceTermination leave this joint scene
     function _MetaVifi.markYield() external returns (uint256) => NONDET DELETE;
     function _MetaVifi.writeDown(address, uint256, bytes32) external => NONDET DELETE;

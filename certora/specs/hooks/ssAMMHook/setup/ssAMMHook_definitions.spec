@@ -12,7 +12,6 @@ function requiressAMMHookInvariants(env e) {
     requireInvariant pendingSharesCarryALock(e);
     requireInvariant currencyZeroScaleMatchesItsDecimals(e);
     requireInvariant currencyOneScaleMatchesItsDecimals(e);
-    requireInvariant boundCoreHasARecordedInitializer(e);
     requireSsPoolKeyInCurrencyOrder();
     requireInvariant hookAmplificationIsPositive();
     requireInvariant currencyZeroEscrowSumsToTheTotal(e);

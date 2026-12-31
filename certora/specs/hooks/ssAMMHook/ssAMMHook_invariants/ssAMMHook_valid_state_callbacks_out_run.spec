@@ -29,6 +29,5 @@ use invariant currencyOneReserveIsBackedByTheHooksClaims;
 use invariant pendingSharesCarryALock;
 use invariant currencyZeroScaleMatchesItsDecimals;
 use invariant currencyOneScaleMatchesItsDecimals;
-use invariant boundCoreHasARecordedInitializer;
 use invariant poolWithSharesHoldsSomeCurrencyZero;
 use invariant poolWithSharesHoldsSomeCurrencyOne;

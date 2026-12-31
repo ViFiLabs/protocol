@@ -3,6 +3,9 @@ import "../../../shared/env.spec";
 using vpAMMHookHarness as _vpAMMHook;
 
 methods {
+    // SAFE: a hook proxy runs initialize inside its own constructor, the initializer modifier refuses every later
+    // call, and the factory admits only proxies of its beacon. For this hook initialize writes nothing but that latch.
+    function vpAMMHookHarness.initialize(bytes) external => NONDET DELETE;
 }
 
 definition EXCLUDED_FUNCTION_VP(method f) returns bool =

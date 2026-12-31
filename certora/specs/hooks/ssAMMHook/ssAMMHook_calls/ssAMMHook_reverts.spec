@@ -469,10 +469,10 @@ rule rvSsClaimableRentRefusesEther(env e, address holder) {
 
 // SS-RV-24a: the stable pool's hook refuses a binding that carries ether.
 // NOTE: No setup: bindCurrency is not payable, so the refusal holds in every state, bound or not.
-rule rvSsBindCurrencyRefusesEther(env e, address core, bytes32 id) {
+rule rvSsBindCurrencyRefusesEther(env e, bytes32 id) {
     bool noEther = ssNoEtherSent(e);
 
-    _ssAMMHook.bindCurrency@withrevert(e, core, id);
+    _ssAMMHook.bindCurrency@withrevert(e, id);
     bool reverted = lastReverted;
 
     assert(!noEther => reverted, "bindCurrency is not payable");

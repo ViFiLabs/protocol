@@ -20,11 +20,9 @@ override function setupssAMMHookBindMode() {
 // TRUSTED: conf cuts afterAddLiquidity, beforeDonate from each property
 use invariant currencyZeroScaleMatchesItsDecimals;
 use invariant currencyOneScaleMatchesItsDecimals;
-use invariant boundCoreHasARecordedInitializer;
 use invariant unboundHookHoldsNoSharesNoPendingSharesNoRentDebtAndNoPendingRent;
 use rule vtSsFirstScaleIsWrittenOnlyWhileThePoolIsUnset;
 use rule vtSsSecondScaleIsWrittenOnlyWhileThePoolIsUnset;
-use rule vtSsInitializerIsWrittenOnlyWhileThePoolIsUnset;
 use rule vtSsCoreIsWrittenOnlyWhileUnbound;
 use rule vtSsCurrencyIdIsWrittenOnlyWhileUnbound;
 use rule acSsOnlyThePoolsOpenerBindsTheCore;

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
@@ -19,7 +17,7 @@ import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 contract VARQHookHarness is VARQHook {
     using SafeCast for uint256;
 
-    constructor(IPoolManager _poolManager, MetaVifi _metaVifi, IERC20 _usdc) VARQHook(_poolManager, _metaVifi, _usdc) {}
+    constructor(MetaVifi _metaVifi) VARQHook(address(_metaVifi)) {}
 
     // The exact-in contraction door: VARQHook._beforeSwap as BaseHook.beforeSwap runs it (external,
     // onlyPoolManager), its FT-in call running the core's exact-in contraction door; the USDC-in call is kept verbatim.

@@ -129,6 +129,7 @@ Files:
 - `WaterfallLibNavHarness.sol`: the protocol's nav over one free registry.
 - `WaterfallLibPendingCopy.sol`: the credit of a pending gain, copied from WaterfallLib.
 - `WaterfallLibResidualHarness.sol`: the backing comparison over one free registry.
-- `ssAMMHookHarness.sol`: the ssAMM hook with views of its rent and owner records.
+- `ssAMMHookHarness.sol`: the ssAMM hook in the state of a beacon proxy, its constructor writing what `initialize`
+  writes, with views of its rent and owner records.
 - `ssAMMMathHarness.sol`: the StableSwap solve on its own.
 - `vpAMMHookHarness.sol`: the vpAMM hook as deployed, imported by the path the core uses.
