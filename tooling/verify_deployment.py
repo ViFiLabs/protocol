@@ -473,7 +473,7 @@ def core_arguments(config_text, usdc, pool_manager, governance, upgrader):
 
 def logic_arguments(record, config_text, names):
     """The constructor arguments of each upgradeable logic contract: the addresses of the genesis record and the
-    numbers of config.toml. Never a value that the live core answers."""
+    numbers of config.toml."""
     core, governance = names["MetaVifi"], names["VifiGovernance"]
     usdc = address(constructor_arguments(record, "VifiUSDC")[1])
     pool_manager = address(constructor_arguments(record, "MetaVifi")[1])

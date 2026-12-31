@@ -135,7 +135,7 @@ The check puts each planned logic contract in place of the live one. Then it run
 - a planned logic contract, or the live one behind another proxy or beacon, is not what the constructor of this checkout's build returns. The arguments are the addresses of the genesis record and the numbers of `config.toml`, and every immutable must match;
 - another contract of the deployment is not the build of this checkout;
 - the `<data>` of a call is another upgrade call;
-- the RPC does not give the events of the timelock or the governance since genesis;
+- the RPC gives no role grant of the timelock or of the governance, or no `CallScheduled` of the planned operation while it waits. The check does not prove that the rest of the answer is complete;
 - a planned logic contract already runs;
 - another operation waits on the timelock with a call to a contract of this upgrade, or to the timelock. Cancel it first;
 - a storage layout does not only append to that of the genesis release and of each later release tag in this history;
