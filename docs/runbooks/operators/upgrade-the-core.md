@@ -238,7 +238,7 @@ Before you queue:
 1. Build from a release tag. One upgrade changes the oracle for every currency at once, so test the new logic on a fork against every live currency.
    For a fix whose code would show a live bug, follow [Security fix](#security-fix-keep-the-code-private-until-it-runs) instead, with the `OracleGate` or `OracleZk` proxy as the target and `upgradeToAndCall(<logic>, <data>)` as the call.
 2. Add new variables only after the last one. Do not add a field to `OracleGuardParams`, and do not move, rename or remove a member of `SourceDateFormat`. Check the layout with `tooling/check_storage_layout.py`, as in [Before you queue](#before-you-queue).
-3. Keep every function that the core, the factory, the keeper, the lens and the other oracle contract call. `test/PeripheryAbi.t.sol` holds those selectors of `OracleGate` and `OracleZk`. Each currency holds the gate's address as its rate source. `rate`, `isStale` and `isPending` must never revert. If they do, `expansion` stops, and so do exits of a currency with a posted reverse OTC price. The Allocator then sets both OTC prices to zero.
+3. Keep every function that the core, the factory, the keeper, the lens and the other oracle contract call. `test/PeripheryAbi.t.sol` holds those selectors of `OracleGate` and `OracleZk`. Each currency holds the gate's address as its rate source. `rate`, `isStale` and `isPending` must never revert. A revert in `rate` stops `expansion`. A revert in `isStale` or `isPending` stops `expansion` only for a currency with a posted forward OTC price. Any of the three can stop exits of a currency with a posted reverse OTC price. To end those OTC reads, the Allocator sets both OTC prices to zero.
 4. Compare `Deploy.bindOracleGate` with the live release. For each new or changed gated function of the gate, the Admin Safe sends `setTargetFunctionRole(<OracleGate>, [<selector>], <role>)` before the execute ([Gated functions](#gated-functions)). If `RateProofRequestParams` changes, upgrade both proxies in one `scheduleBatch`.
 5. Deploy the logic contract against the same core: `OracleGate(<Core>)` or `OracleZk(<Core>)`. Then read `upgradeId()` on it: the kind, the core and the address must be right.
 6. `<data>` is `0x`, or the call that fills [new state](#new-state).
@@ -246,7 +246,7 @@ Before you queue:
 
 Queue and execute as in [Queue, watch, execute](#queue-watch-execute), with the proxy as the target. If the upgrade can change a rate, pause first and send the execute privately. Sign the Safe transaction with `safeTxGas = 0` and `gasPrice = 0`. A proxy refuses an upgrade inside a v4 lock, and `OracleZk` also refuses one while `publishRate` runs.
 
-An upgrade keeps the live rate, a pending print and the stored print that the old logic took. A pending print goes live one hour after the gate accepted it, also during a pause. If the upgrade fixes how a proof is judged:
+An upgrade keeps the live rate, a pending print and the stored print that the old logic took. A pending print goes live at most one hour after the gate accepted it, also during a pause. If the upgrade fixes how a proof is judged:
 
 1. The Guardian pauses first. The Curator schedules `bindProofRequest` for each currency, early enough to run right after the execute.
 2. Run each `bindProofRequest` right after the execute. A rebind drops the stored print, and a pending print that still waits.
