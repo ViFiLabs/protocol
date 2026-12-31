@@ -854,6 +854,9 @@ def check_proof_requests(cast, root, record, chain, names, errors, notes):
     created = next(tx["hash"] for tx in record["transactions"]
                    if tx.get("contractName") == "OracleGate" and tx.get("transactionType") == "CREATE")
     logs = cast.logs(zk, int(cast.receipt(created, "blockNumber").split()[0], 0))
+    # Genesis creates the OracleZk proxy, and its creation emits.
+    if not any(log["address"] == zk for log in logs):
+        raise ValueError("the RPC gave no event of OracleZk since genesis: its answer is not complete")
     currencies = list(dict.fromkeys(log["topics"][1] for log in logs
                                     if log["address"] == zk and log["topics"][0] == PROOF_REQUEST_BOUND))
     for currency in currencies:

@@ -296,8 +296,10 @@ class FakeCast:
         self.events += [grant(role, HOLDERS[key]) for role, key in zip(ROLE_IDS.values(), HOLDERS)]
         self.events += [revoke(role, DEPLOYER) for role in ROLE_IDS.values()]
         self.receipt_events = {}
-        # ProofRequestBound events, and the verifier each currency's live request names.
-        self.zk_events = []
+        # The OracleZk events, ProofRequestBound among them, and the verifier each currency's live request names.
+        # Genesis: the creation of the proxy emits.
+        self.zk_events = [{"address": ZK, "topics": ["0x" + "22" * 32], "data": "0x",
+                           "transactionHash": tx_hash("OracleGate")}]
         self.verifiers = {}
 
     def set_pins(self, usdc=USDC, pm=PM, permit2=PERMIT2):
@@ -1353,6 +1355,10 @@ class DeploymentVerifierTest(unittest.TestCase):
     def test_a_genesis_with_no_proof_request_passes_and_says_none_is_bound(self):
         self.assertEqual(self.run_verify()[0], [])
         self.assertNoted("0 proof request(s) bound")
+
+    def test_an_empty_answer_for_the_oracle_events_is_refused(self):
+        self.cast.zk_events = []
+        self.assertRefused(self.run_verify()[0], "proof requests: the RPC gave no event of OracleZk since genesis")
 
     def test_a_proof_request_on_the_pinned_verifier_passes(self):
         self.bind()
