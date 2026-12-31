@@ -833,7 +833,7 @@ governance allows the caller
 ([`OracleGate_properties.spec`](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1080-L1095)).
 
 ```solidity
-// OG-AC-01: a proof request reaches OracleZk only through a call the governance allows.
+// OG-AC-01: outside an upgrade, a proof request reaches OracleZk only through a call the governance allows.
 rule acOgOnlyTheGovernanceBindsAProofRequest(env e, method f, calldataarg args, bytes32 anyId)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;

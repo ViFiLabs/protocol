@@ -1077,7 +1077,7 @@ rule rvOgIsStaleOfTheCurrencyAlwaysAnswers(env e) {
 
 // --- access_control ---
 
-// OG-AC-01: a proof request reaches OracleZk only through a call the governance allows.
+// OG-AC-01: outside an upgrade, a proof request reaches OracleZk only through a call the governance allows.
 rule acOgOnlyTheGovernanceBindsAProofRequest(env e, method f, calldataarg args, bytes32 anyId)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -1094,7 +1094,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     assert(bindsAfter != bindsBefore => allowed, "only a caller the governance allows binds a proof request");
 }
 
-// OG-AC-02: no call the governance refuses can change a currency's guard.
+// OG-AC-02: outside an upgrade, no call the governance refuses can change a currency's guard.
 rule acOgOnlyTheGovernanceRetunesTheGuard(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -1120,7 +1120,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     assert(retuned => allowed, "only a caller the governance allows retunes the guard");
 }
 
-// OG-AC-03: a currency can be registered only through a call the governance permits.
+// OG-AC-03: outside an upgrade, a currency can be registered only through a call the governance permits.
 rule acOgOnlyTheGovernanceRegistersACurrency(env e, method f, calldataarg args, bytes32 anyId)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;

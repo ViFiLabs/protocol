@@ -965,16 +965,16 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
   the rate (known issue #351).
 - **Enforcement:** `OracleZk.sol:91-97`; `OracleGate.sol:110-116`.
 
-#### INV-ORACLE-4: A stale rate is detected and stops subsidy and OTC
+#### INV-ORACLE-4: A stale rate is detected and stops OTC and new currencies
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_activation.spec#L317-L328) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_valid_state.spec#L58-L61) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/MetaVifi/MetaVifi_otc/MetaVifi_otc_slice.spec#L92-L113) (proved for the stale read, the desk filling nothing on a stale rate, and a staleness age always above the maximum proof age; the subsidy and a new currency's admission not stated)
-- **Statement:** An accepted rate older than `tauStale` reads as stale. While stale, `lambda` is 1 (no subsidy), the OTC desk is off,
-  and no new currency can be admitted (`ViFiFactory.createCurrency` needs a non-zero, fresh, bound rate,
-  `ViFiFactory.sol:181-184`). `tauStale` is always larger than the maximum proof age `tauO`.
+- **Statement:** An accepted rate older than `tauStale` reads as stale. While stale, the OTC desk is off and no new currency
+  can be admitted (`ViFiFactory.createCurrency` needs a non-zero, fresh, bound rate, `ViFiFactory.sol:167-168`). `lambda`
+  does not read staleness. `tauStale` is always larger than the maximum proof age `tauO`.
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** known issue #351 (a stalled source keeps producing fresh proofs). A Curator retune of
   `tauStale`/`tauO` can re-validate an older rate (trusted governance). The mint leg still runs on the stale rate
   (INV-VFE-8).
-- **Enforcement:** `OracleGate.isStale` (`OracleGate.sol:277-281`); `CoreLib.sol:68`; `OracleGateStorage.sol:90`.
+- **Enforcement:** `OracleGate.isStale` (`OracleGate.sol:277-281`); `OtcLib.sol:501`, `:873`; `OracleGateStorage.sol:90`.
 
 #### INV-ORACLE-5: Only a bound, proven source sets the rate
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_decoded_properties.spec#L26-L37) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_decoded_properties.spec#L39-L50) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_properties.spec#L356-L368) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_properties.spec#L384-L396) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/ViFiFactory/ViFiFactory_create_currency_ngn_point_gate_refused.spec#L9-L18) (in part: for a proof's provider, parameters, URL prefix and verifier checks, each refusing the publication, and the policy gate as the source at NGN's creation with the client's configuration; that the rate parses exactly not stated) (fixed: [issue #14](../certora/VIFI-FV.md#issue-14))
@@ -996,7 +996,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   wired by the out-of-scope deploy script. The Curator delay can be 0 in practice: the Owner can grant a Curator an
   execution delay of 0, the grant delay reads 0 for its first 5 days, and the delay is 0 on testnet and not yet set for
   mainnet (issue #307; tome oracle-governance §3.1, L-G2; see INV-GOV-3).
-- **Enforcement:** none in scope (`script/helpers/Deploy.sol:1384-1395`, out of scope).
+- **Enforcement:** none in scope (`script/helpers/Deploy.sol:1911-1926`, out of scope).
 
 #### INV-ORACLE-8: The accepted rate has one seed and one write path
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L484-L496) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L762-L775) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L777-L789) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L14-L25) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L195-L212) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_activation.spec#L15-L32) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_activation.spec#L183-L216) (proved for the seed, the single registration, a rate never zero, and the live rate moving only to an accepted print that has waited; a rejected print can still let such a print go live)

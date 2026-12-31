@@ -436,7 +436,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
 
 // --- high_level, continued ---
 
-// OZ-HL-18: a publication that returns has set and cleared the store's reentrancy guard.
+// OZ-HL-18: a publication that returns has written the store's reentrancy guard twice.
 // NOTE: the witness for OZ-VS-04. It fails if the TransientSlot summaries of the guard model are not applied, the case
 // in which that invariant would hold with nothing checked.
 rule hlOzAPublicationSetsAndClearsItsGuard(env e, bytes32 currencyId, bytes proof) {
