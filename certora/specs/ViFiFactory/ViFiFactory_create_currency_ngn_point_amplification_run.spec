@@ -3,7 +3,7 @@
 import "ViFiFactory_create_currency_ngn_point.spec";
 
 // Under via-IR the check's own reads of the hook carry no resolved signature, so the scene's list would answer them
-// freely. The check is therefore modelled whole; the replay of createCurrency's checks proves its real body.
+// freely. The check is modelled whole; the replay proves its real upper lock bound and amplification check only.
 
 methods {
     // SAFE: the check word for word, its two reads of the hook answered by the scene's ghosts

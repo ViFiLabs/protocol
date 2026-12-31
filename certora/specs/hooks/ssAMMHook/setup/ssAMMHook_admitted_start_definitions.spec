@@ -77,7 +77,7 @@ function requireSsPoolManagerTransientsEmpty() {
         "SAFE: the PoolManager's deltas and sync are transient storage, empty at a transaction's start");
 }
 
-// The PoolManager is the core's, read by the constructor, and a bound key's legs are the factory's tokens, both taken as given; a
+// The PoolManager is the core's, read by the constructor; a bound key's legs are factory tokens. Both are given; a
 // precompile or a contract the run file lists in SS_START_SCENE_CONTRACT is neither.
 function requireSsWiredAsDeployed() {
     address pm = _ssAMMHook.poolManager();

@@ -52,7 +52,7 @@ function setupMetaVifiCurrencyNeighbours(bytes32 id, address ft, address rt, add
     require(ftIsCurrency0 == (vp0 == ft),
         "TRUSTED: registerCurrency's _checkKeys ties ftIsCurrency0 to the vpAMM key order (AirlockLib._checkKeys)");
     require(ssHook != pm && vpHook != pm,
-        "TRUSTED: ViFiFactory's constructor and createCurrency call hook getters the PoolManager lacks");
+        "TRUSTED: ViFiFactory admits only its beacons' proxies as these hooks (isProxy), and the PoolManager is none");
     setupOracleGateCvl(rateSource, id);
     setupssAMMHookCVL(ssHook, _MetaVifi, ss0, ss1, ssFee, ssTickSpacing);
     setupPoolManagerPoolInitialized(pm, vp0, vp1, require_uint24(vpFee), require_int24(vpTickSpacing), vpHook);
