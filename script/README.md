@@ -218,20 +218,19 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
    `MetaVifi` logic contract, which takes the governance and the timelock as immutables, and the
    `ERC1967Proxy` over it, initialized in the same transaction. **The proxy is the core**: every later address,
    binding and `CORE=` argument means the proxy;
-4. the ssAMM logic, `ssAMMHook`, and the VARQ logic, `VARQHook`, both mined against the core's address,
-   and a `HookBeacon` for each. Every currency's ssAMM and VARQ hooks are `BeaconProxy` contracts of these
-   two beacons;
-5. the vpAMM door, `vpAMMHook`, mined against the core's address (D108): one hook for every
-   currency's vpAMM, admitting only the core and trading on its own reserve ledger;
-6. `ViFiFactory(core, max_gamma, door, gate, ssammBeacon, varqBeacon)`, which checks the door's bits and
-   core and each beacon's core, kind and bits;
-7. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
-8. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
-9. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
-   (a bound vault takes deposits from anyone, so the fees go in first);
-10. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
-    registration, proof-request, guard and re-anchor doors to the Curator and its re-anchor approval
-    door to the Guardian;
+4. the three hook logics, `ssAMMHook`, `VARQHook` and `vpAMMHook`, each built against the core's address and
+   mined to its permission bits, and a `HookBeacon` for each. Every hook is a `BeaconProxy` of its beacon;
+5. the vpAMM door, the proxy that the vpAMM beacon deploys (D108): one hook for every currency's vpAMM,
+   admitting only the core and trading on its own reserve ledger;
+6. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
+   registration, proof-request, guard and re-anchor doors to the Curator and its re-anchor approval
+   door to the Guardian;
+7. `ViFiFactory(core, max_gamma, door, gate, ssammBeacon, varqBeacon, vpammBeacon)`, which checks each
+   beacon's core, kind and permission bits, and that the door is a proxy of the vpAMM beacon;
+8. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
+9. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
+10. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault), its `[vault_fees]`, then the one-shot `setVault`
+    (a bound vault takes deposits from anyone, so the fees go in first);
 11. `sweepRoles`: each role granted to its Safe at delay 0, the deploy key revoked, Admin last.
 
 No AYC venue is listed here. Listing is the Curator's own door (`listAdapter`), several venues at
@@ -268,12 +267,13 @@ the receipts so far and what is pending, and `make verify-genesis` reports it as
 | Last confirmed transaction | What exists | Who can act |
 |---|---|---|
 | none, or only libraries | Libraries (inert, the next run reuses them) | Nobody |
-| `VifiGovernance`, the timelock, `MetaVifi`, `ERC1967Proxy`, `vpAMMHook`, `ViFiFactory` | Governance and core, nothing bound | The deploy key holds all five roles |
+| `VifiGovernance`, the timelock, `MetaVifi`, `ERC1967Proxy`, the hook logics, the `HookBeacon`s, the vpAMM `BeaconProxy` | Governance, core and hooks, nothing bound | The deploy key holds all five roles |
+| `OracleGate`, the first `setTargetFunctionRole` | Gate doors mapped to the Curator; `approveAnchorReset` still at its default role, the Admin's | Same |
+| the second `setTargetFunctionRole` | `approveAnchorReset` mapped to the Guardian | Same |
+| `ViFiFactory` | Factory deployed, not bound | Same |
 | `bindMetaVifi`, `setFactory` | Factory bound | Same |
 | `VifiKeeper`, `bindKeeper`, `setKeeper` | Keeper bound | Same |
 | `VifiUSDC`, `setFees`, `setVault`, `bindVault` | Vault bound, fees set | Same |
-| `OracleGate`, the first `setTargetFunctionRole` | Gate doors mapped to the Curator; `approveAnchorReset` still at its default role, the Admin's | Same |
-| the second `setTargetFunctionRole` | `approveAnchorReset` mapped to the Guardian | Same |
 | the `grantRole` and `revokeRole` calls | Roles moving to the Safes | The deploy key and a Safe can both hold a role until the last revoke |
 
 Resume. Do not start again:

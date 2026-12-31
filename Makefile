@@ -354,9 +354,10 @@ prepare-sepolia-mocks: check-release check-password check-sender check-rpc
 		--broadcast
 
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the eight
-# delegatecalled libraries, VifiGovernance, MetaVifi, the mined vpAMM door, the ViFiFactory, VifiKeeper
-# (setKeeper), the VifiUSDC share vault (setVault) and the chain's OracleGate (Curator doors
-# mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)]. No AYC venue is listed here
+# delegatecalled libraries, VifiGovernance, MetaVifi, the three hook logics and their HookBeacons, the
+# vpAMM proxy, the chain's OracleGate (Curator doors mapped), the ViFiFactory, VifiKeeper
+# (setKeeper) and the VifiUSDC share vault (setVault).
+# Its last calls sweep every role to [governance.$(CHAIN_ID)]. No AYC venue is listed here
 # -- that is the Curator's own delayed call, afterward: deploy-ayc-adapter then
 # propose-list-adapter. The -simulate twin differs only by omitting --broadcast; run it first.
 # USDC is required where the network maps none (Base Sepolia), refused where it does.

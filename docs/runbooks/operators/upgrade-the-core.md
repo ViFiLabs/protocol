@@ -29,9 +29,10 @@ These contracts hold the core's address and call it with fixed selectors. An upg
 
 | Contract | What it calls on the core | Can it be replaced? |
 |---|---|---|
-| `VARQHook` | `factory`, `expansion`, `contraction`. The core also calls its `varqCallback` | No. Its address is part of each currency's VARQ pool |
-| `ssAMMHook` | `factory`, `keeper`, `rentIndex`, `pausedUntil`, `pausedUntilOf`, `syncTheta` | No. Its address is part of each currency's ssAMM pool |
-| `vpAMMHook` | `factory`. It accepts swaps and liquidity from the core alone | No. Its address is part of each currency's vpAMM pool |
+| `VARQHook` | `factory`, `expansion`, `contraction`. The core also calls its `varqCallback` | Its code, through the VARQ beacon ([Upgrade a hook](#upgrade-a-hook)). Not its address |
+| `ssAMMHook` | `factory`, `keeper`, `rentIndex`, `pausedUntil`, `pausedUntilOf`, `syncTheta` | Its code, through the ssAMM beacon. Not its address |
+| `vpAMMHook` | `factory`. It accepts swaps and liquidity from the core alone | Its code, through the vpAMM beacon. Not its address |
+| `HookBeacon` (three) | `upgrader`, at each upgrade of a hook | No. New core logic that drops `upgrader()` freezes all three |
 | `ViFiFactory` | `keeper`, `registerCurrency`, `currency`, `usdc`, `poolManager` | Only with migration code: `setFactory` runs once |
 | `VifiKeeper` | `currency`, `usdc`, the Guarantor, depth, loss and termination doors, `navL`, the pause reads | Only with migration code: `setKeeper` runs once |
 | `VifiUSDC` | the float doors and the reads that price a share | Only with migration code: `setVault` runs once. It holds the depositors' shares |
@@ -182,6 +183,42 @@ The running logic holds the compare of the two upgraders, so a move to a new tim
 7. Guardian Safe: after the delay, run `executeBatch`. Then confirm that `upgrader()` on the proxy reads the new timelock.
 
 `test/CoreUpgrade.t.sol` runs this shape with a stub as the first logic. Never install a stub: it has no core functions.
+
+## Upgrade a hook
+
+Every hook is a `BeaconProxy`. Each kind of hook has one `HookBeacon`, which names the logic that all its proxies run. The upgrade timelock upgrades a hook with `upgradeTo(<logic>)` on its beacon. The roles and the delay are the same as for the core. **There is no upgrade script and no check script for a hook yet.**
+
+Find a beacon:
+
+- ssAMM: `cast call <factory> "ssammBeacon()(address)"`
+- VARQ: `cast call <factory> "varqBeacon()(address)"`
+- vpAMM: the factory has no getter for it. Read the ERC-1967 beacon slot of the vpAMM hook (`vpammHook()` on the factory). The address is the last 20 bytes of `cast storage <vpammHook> 0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50`. The genesis record also holds it.
+
+In the genesis record, `ssAMMHook`, `VARQHook` and `vpAMMHook` are the first logic contracts. The vpAMM hook that the pools use is `vpammHook()` on the factory.
+
+Before you queue:
+
+1. Build from a release tag. One upgrade changes that hook for every currency at once, so test the new logic on a fork against every live currency.
+2. Add new variables only after the last one. An upgrade calls nothing on a proxy, so the new logic must read zero as a valid value of each new variable. Check the layout with `tooling/check_storage_layout.py`, as in [Before you queue](#before-you-queue).
+3. Keep every function that the core, the keeper, the lens and the factory call, and `initialize(bytes)`. Without `initialize(bytes)` the beacon cannot deploy a new hook.
+4. vpAMM: keep `reserves`, `priceReserves`, `deposit` and `withdraw` as the core calls them. The ERC-6909 claims of the hook must never fall below its reserves.
+5. VARQ: in a swap, the core syncs and pays, and the hook settles. An upgrade that changes this split must change the core and the hook in one timelock batch.
+6. Deploy the logic contract against the same core. Its address must carry the permission bits of the beacon. Then read `upgradeId()` on it: the kind, the core and the address must be right.
+
+Queue and execute as in [Queue, watch, execute](#queue-watch-execute), with the beacon as the target and `upgradeTo(<logic>)` as the data. If the upgrade can move a price or theta, pause first and send the execute privately. Sign the Safe transaction with `safeTxGas = 0` and `gasPrice = 0`. Then an execute that the beacon refuses uses no Safe nonce. The beacon refuses one inside a v4 lock.
+
+After the execute:
+
+- Confirm `implementation()` on the beacon.
+- Run `deploy-currency-hooks`, `sign-issuer-permit` and `propose-currency-admission` only from the tag that built the live logic.
+- vpAMM: `tooling/verify_deployment.py` refuses the deployment, as after a core upgrade, until the tool reads the upgrade's record. It does not read the ssAMM and VARQ beacons.
+
+If the new logic changes the ssAMM curve:
+
+1. In the rehearsal, compare theta before and after for each live currency. A wrong invariant D gives no error. Too high hides a breach, and too low opens a public close.
+2. Compare `genesisDOf` with the seed on the fork before an admission, and on the live chain right after it. The core writes it once, so a wrong value stays after the hook is repaired.
+3. If `invariantD` reverts after the upgrade, the Guardian pauses the currency at once. Renew the pause before it ends. A pause holds the breach clock still, but it also refuses the Guarantor deposit that would cure. After the repair, read how much of the grace window is left. If it is too short for a cure, the Curator lowers the floor with `setThetaMin` before the Guardian releases the pause.
+4. One hook that reverts on `invariantD` also stops `deposit`, `mint` and `fulfillEpoch` on the vault for every currency, so no new redemption epoch is priced. It stops trades and Guarantor deposits and withdrawals on its own currency. Redemption requests, claims on an epoch already priced and funded, and the co-signed close still work. A pause of that currency does not reopen the vault.
 
 ## Change a Safe on the timelock
 

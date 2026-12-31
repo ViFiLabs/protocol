@@ -162,7 +162,7 @@ Source: `script/propose/ProposeCurrencyAdmission.s.sol`, `script/helpers/Deploy.
 |---|---|---|
 | `keeper`, `oracle zk`, `rwa` | The address has no code. | Check `KEEPER` and the currency file. |
 | `ssamm beacon code`, `ssamm logic code`, `ssamm hook proxy`, `ssamm hook address`, `ssamm hook params`, `varq beacon code`, `varq logic code`, `varq hook proxy`, `varq hook address` | The hook check of `sign-issuer-permit`, run again. | See the `sign-issuer-permit` rows. |
-| `ssamm hook bound`, `varq hook bound`, `ssamm pool bound`, `varq pool bound` | The hook already serves a currency or a pool. | Deploy new hooks with a fresh salt. |
+| `ssamm hook bound`, `varq hook bound`, `ssamm pool bound`, `varq pool bound` | The hook already serves a currency or a pool. | Run `deploy-currency-hooks` again. It passes over a proxy that a currency uses, and prints new addresses and salts. |
 | `currency already registered on the gate` | The gate already holds this currency's rate. | The currency is admitted, or an admission half ran. Check `OracleGate` before you go on. |
 | `float short of the vault leg: run fund-float` | `deployableFloat()` is below 90% of the provision. | Fund the float (`fund-float`) with more than the provision, because the entry fee and the buffer come out of the deposit. |
 | `issuer permit: run sign-issuer-permit` | `output/permits/<chainId>/<currency>.json` does not exist. | Run `sign-issuer-permit`. |
