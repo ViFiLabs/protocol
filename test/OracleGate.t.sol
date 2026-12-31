@@ -62,7 +62,7 @@ contract OracleGateTest is OracleFixture {
     /*                        Registration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_constructor_deploysItsOwnOracleZk() public view {
+    function test_initialize_createsItsOwnOracleZk() public view {
         assertEq(oracle.gate(), address(gate));
         assertGt(address(oracle).code.length, 0);
     }
@@ -236,8 +236,10 @@ contract OracleGateTest is OracleFixture {
         vm.snapshotGasLastCall("OracleGate.registerCurrency");
         gate.bindProofRequest(keccak256("NGN"), source(address(verifier)));
         vm.snapshotGasLastCall("OracleGate.bindProofRequest");
-        vm.snapshotValue("OracleGate bytecode size", address(gate).code.length);
-        vm.snapshotValue("OracleZk bytecode size", address(oracle).code.length);
+        (,, address gateLogic) = gate.upgradeId();
+        (,, address zkLogic) = oracle.upgradeId();
+        vm.snapshotValue("OracleGate bytecode size", gateLogic.code.length);
+        vm.snapshotValue("OracleZk bytecode size", zkLogic.code.length);
     }
 
     function test_guardSetters_gas() public {
@@ -1915,11 +1917,6 @@ contract OracleGateTest is OracleFixture {
         vm.prank(address(0xBEEF));
         gate.setBandBps(CCY, 1_500);
         assertEq(_state().guard.bandBps, 1_500);
-    }
-
-    function test_constructor_refusesCodelessGovernance() public {
-        vm.expectRevert(abi.encodeWithSelector(Errors.Oracle__InvalidDependency.selector, address(0)));
-        new OracleGate(address(0));
     }
 
     function _assertBandAboveMoveBudget(bytes memory callData) internal {

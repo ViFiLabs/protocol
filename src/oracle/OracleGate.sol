@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
@@ -9,6 +10,7 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {OracleGateStorage} from "src/oracle/OracleGateStorage.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {UUPSLogic} from "src/utils/UUPSLogic.sol";
 
 /*
   ___                 _       ____       _
@@ -17,7 +19,7 @@ import {Errors} from "src/utils/Errors.sol";
 | |_| | | | (_| | (__| |  __/ |_| | (_| | ||  __/
  \___/|_|  \__,_|\___|_|\___|\____|\__,_|\__\___|
 */
-contract OracleGate is OracleGateStorage {
+contract OracleGate is OracleGateStorage, UUPSLogic {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -36,11 +38,17 @@ contract OracleGate is OracleGateStorage {
     /*                        Constructor                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    constructor(address _governance) OracleGateStorage(_governance) {}
+    constructor(address _core) OracleGateStorage(_core) UUPSLogic(_core, DataTypes.UpgradeKind.OracleGate) {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     External functions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IOracleGate
+    function initialize(address zkLogic) external initializer {
+        _checkLogicId(zkLogic, DataTypes.UpgradeKind.OracleZk);
+        s_zk = address(new ERC1967Proxy(zkLogic, abi.encodeCall(IOracleZk.initialize, ())));
+    }
 
     /// @inheritdoc IOracleGate
     function registerCurrency(bytes32 currencyId, uint256 genesisRate, DataTypes.OracleGuardParams calldata limits)
@@ -88,7 +96,7 @@ contract OracleGate is OracleGateStorage {
         if (state.pendingRate != 0) s_droppedPublishedAt[currencyId] = state.pendingPublishedAt;
         _dropPending(state);
         // This gate's own OracleZk validates the request, replaces any earlier one and drops its stored print.
-        IOracleZk(i_zk).registerProofRequest(currencyId, request);
+        IOracleZk(s_zk).registerProofRequest(currencyId, request);
     }
 
     /// @inheritdoc IOracleGate
@@ -97,7 +105,7 @@ contract OracleGate is OracleGateStorage {
         // A pending print whose delay has passed is already the served rate. It becomes the live rate the
         // next print is judged against.
         _activate(currencyId, state);
-        (uint256 printRate, uint64 publishedAt) = IOracleZk(i_zk).latestPrint(currencyId);
+        (uint256 printRate, uint64 publishedAt) = IOracleZk(s_zk).latestPrint(currencyId);
         if (printRate == 0) return _reject(currencyId, DataTypes.RejectReason.NO_PRINT, 0);
         // One print is judged once; a second poke must not spend the move budget again.
         if (publishedAt <= _lastAcceptedPublishedAt(currencyId, state)) {
@@ -175,7 +183,7 @@ contract OracleGate is OracleGateStorage {
     function resetAnchor(bytes32 currencyId, uint256 minPrint, uint256 maxPrint) external onlyGovernance {
         DataTypes.OracleGateState storage state = _registered(currencyId);
         _requireApproval(currencyId, minPrint, maxPrint);
-        (uint256 printRate, uint64 publishedAt) = IOracleZk(i_zk).latestPrint(currencyId);
+        (uint256 printRate, uint64 publishedAt) = IOracleZk(s_zk).latestPrint(currencyId);
         require(printRate != 0, Errors.OracleGate__ResetNoPrint(currencyId));
         require(_admitted(printRate), Errors.OracleGate__ResetPrintOutsideAdmittedRates(printRate));
         // The print's own signed time becomes the order key, so it must be newer than any accepted print.
@@ -294,12 +302,12 @@ contract OracleGate is OracleGateStorage {
 
     /// @inheritdoc IOracleGate
     function zk() external view returns (address) {
-        return i_zk;
+        return s_zk;
     }
 
     /// @inheritdoc IOracleGate
     function isBound(bytes32 currencyId) external view returns (bool) {
-        (address verifier,,) = IOracleZk(i_zk).proofRequests(currencyId);
+        (address verifier,,) = IOracleZk(s_zk).proofRequests(currencyId);
         return verifier != address(0);
     }
 

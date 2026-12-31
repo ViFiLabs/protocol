@@ -32,8 +32,13 @@ interface IOracleZk {
         uint64 maxSourceAge
     );
 
+    /// @notice Sets up the proxy: the caller becomes its gate
+    /// @dev Runs once, inside the proxy's construction, which the gate performs. The implementation itself can never
+    /// be initialized
+    function initialize() external;
+
     /// @notice Binds or replaces one currency's proof request
-    /// @dev Only the gate that deployed this contract can call, from OracleGate.bindProofRequest, which is
+    /// @dev Only the gate that created this proxy can call, from OracleGate.bindProofRequest, which is
     /// Curator only. Each call deletes the stored print, so a print proven under an earlier request is never
     /// judged, and a new proof must only be newer than the gate's last accepted print. The
     /// request hash must cover the exact HTTP parameters, including the currency, quote direction, URL,
@@ -105,7 +110,7 @@ interface IOracleZk {
         view
         returns (DataTypes.SourceDateFormat dateFormat, uint64 maxSourceAge);
 
-    /// @notice Returns the chain's OracleGate, which deployed this contract and is its only registrar
+    /// @notice Returns the chain's OracleGate, which created this proxy and is its only registrar
     /// @return value The gate address
     function gate() external view returns (address value);
 }

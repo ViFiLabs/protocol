@@ -16,6 +16,7 @@ import {ORACLE_MIN_SOURCE_AGE, ORACLE_TAU_STALE_MAX} from "src/oracle/OracleZkSt
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {OracleCoreStub, newOracleGate} from "test/utils/OracleCoreStub.sol";
 
 contract OracleZkConfigWrapper {
     function resolveZkOracle(string memory toml) external view returns (Deploy.ZkOracleParams memory) {
@@ -36,8 +37,8 @@ contract OracleZkConfigWrapper {
 }
 
 contract OracleZkDeployWrapper {
-    function oracleGate(address governance) external returns (OracleGate) {
-        return Deploy.oracleGate(governance);
+    function oracleGate(address core) external returns (OracleGate) {
+        return Deploy.oracleGate(core);
     }
 
     function currencyRateSource(string memory toml, MetaVifi metaVifi) external view returns (IRateSource) {
@@ -212,7 +213,7 @@ contract OracleZkDeployTest is Test {
         VifiGovernance delayed =
             new VifiGovernance(appointment, VifiGovernance.Delays({curator: 1 days, grant: 0}), 2 days);
         Deploy.ZkOracleParams memory p = _kes();
-        OracleGate gate = Deploy.oracleGate(address(delayed));
+        OracleGate gate = newOracleGate(address(delayed));
         Deploy.bindOracleGate(delayed, address(gate));
         bytes memory registration = abi.encodeCall(IOracleGate.registerCurrency, (p.currencyId, p.genesisRate, p.guard));
 
@@ -436,7 +437,7 @@ contract OracleZkDeployTest is Test {
     }
 
     function _deploy() internal returns (OracleGate gate) {
-        gate = wrapper.oracleGate(address(governance));
+        gate = wrapper.oracleGate(address(new OracleCoreStub(address(governance))));
         Deploy.bindOracleGate(governance, address(gate));
     }
 }

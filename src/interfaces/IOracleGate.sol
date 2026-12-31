@@ -67,6 +67,11 @@ interface IOracleGate is IRateSource {
         bytes32 indexed currencyId, uint256 bandBps, uint256 moveBudgetBps, uint256 tauO, uint256 tauM, uint256 tauStale
     );
 
+    /// @notice Sets up the gate's proxy: creates the OracleZk proxy this gate works with
+    /// @dev Runs once, inside the proxy's construction. The implementation itself can never be initialized
+    /// @param zkLogic The OracleZk logic, built with the same core
+    function initialize(address zkLogic) external;
+
     /// @notice Admits a currency, seeding its live rate and guard. No proof is needed
     /// @dev Curator only, one call per currency. The genesis rate is a governance decision taken as given
     /// within the admitted rates, strictly above RATE_FLOOR and strictly below RATE_CEILING, and it starts the
@@ -232,7 +237,7 @@ interface IOracleGate is IRateSource {
     /// @return approval The approved range and the time of approval; approvedAt is zero if none stands
     function resetApproval(bytes32 currencyId) external view returns (DataTypes.OracleResetApproval memory approval);
 
-    /// @notice Returns the chain's OracleZk, deployed by this gate's constructor
+    /// @notice Returns the chain's OracleZk proxy, created when this gate was set up
     /// @return value The OracleZk address
     function zk() external view returns (address value);
 
