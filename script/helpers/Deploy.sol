@@ -21,6 +21,9 @@ import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK, SSAMM_MAX_COMMITMENT_LOCK} from "s
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {HookBeacon} from "src/hooks/HookBeacon.sol";
+import {IHookBeacon} from "src/interfaces/IHookBeacon.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {IHookLogic} from "src/interfaces/IHookLogic.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
@@ -1166,18 +1169,22 @@ library Deploy {
             pauseMax,
             defendWindow,
             defendCapBps,
-            MetaVifi.TerminationParams({
-                thetaMinFloor: termination.thetaMinFloor,
-                thetaMinCeiling: termination.thetaMinCeiling,
-                graceWindow: termination.graceWindow,
-                graceWindowFloor: termination.graceWindowFloor,
-                graceWindowCeiling: termination.graceWindowCeiling,
-                pendingLossWindow: termination.pendingLossWindow
-            }),
+            _terminationParams(termination),
             upgrader
         );
         // initialize runs inside the proxy's constructor, so no one can call it first.
         return MetaVifi(address(new ERC1967Proxy(address(implementation), abi.encodeCall(MetaVifi.initialize, (ramp)))));
+    }
+
+    function _terminationParams(TerminationBounds memory t) private pure returns (MetaVifi.TerminationParams memory) {
+        return MetaVifi.TerminationParams({
+            thetaMinFloor: t.thetaMinFloor,
+            thetaMinCeiling: t.thetaMinCeiling,
+            graceWindow: t.graceWindow,
+            graceWindowFloor: t.graceWindowFloor,
+            graceWindowCeiling: t.graceWindowCeiling,
+            pendingLossWindow: t.pendingLossWindow
+        });
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -2250,5 +2257,250 @@ library Deploy {
         require(IERC20(asset).balanceOf(lp) >= assets, "float balance");
         require(strategy.maxDeposit(lp) >= assets, "float maxDeposit");
         shares = strategy.previewDeposit(assets);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          Upgrades                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One contract that an upgrade moves to new logic.
+    struct Upgrade {
+        string name;
+        DataTypes.UpgradeKind kind; // Unset is the core, which has no kind
+        address target; // the proxy, or the beacon of a hook
+        address previous; // the logic the target runs now
+        address logic;
+        bytes data; // the call a proxy runs with its upgrade
+    }
+
+    /// @notice The one timelock operation that runs an upgrade, and the call that queues it and the one that runs it.
+    struct UpgradeOperation {
+        bytes32 id;
+        SafeBatch.Call schedule;
+        SafeBatch.Call execute;
+    }
+
+    /// @dev The three arrays of a timelock batch.
+    struct TimelockBatch {
+        address[] targets;
+        uint256[] values;
+        bytes[] payloads;
+    }
+
+    /// @dev `MetaVifi`'s constructor arguments. No member is dynamic, so the struct encodes as the argument list.
+    struct CoreArgs {
+        address usdc;
+        address poolManager;
+        uint256 rrMax;
+        address governance;
+        uint256 pauseMax;
+        uint256 defendWindow;
+        uint256 defendCapBps;
+        MetaVifi.TerminationParams termination;
+        address upgrader;
+    }
+
+    function upgradeKind(string memory name) internal pure returns (DataTypes.UpgradeKind) {
+        bytes32 id = keccak256(bytes(name));
+        if (id == keccak256("MetaVifi")) return DataTypes.UpgradeKind.Unset;
+        if (id == keccak256("ssAMMHook")) return DataTypes.UpgradeKind.ssAMMHook;
+        if (id == keccak256("VARQHook")) return DataTypes.UpgradeKind.VARQHook;
+        if (id == keccak256("vpAMMHook")) return DataTypes.UpgradeKind.vpAMMHook;
+        if (id == keccak256("OracleGate")) return DataTypes.UpgradeKind.OracleGate;
+        if (id == keccak256("OracleZk")) return DataTypes.UpgradeKind.OracleZk;
+        require(id == keccak256("VifiUSDC"), "upgrade name");
+        return DataTypes.UpgradeKind.Vault;
+    }
+
+    function _isHook(DataTypes.UpgradeKind kind) private pure returns (bool) {
+        return kind == DataTypes.UpgradeKind.ssAMMHook || kind == DataTypes.UpgradeKind.VARQHook
+            || kind == DataTypes.UpgradeKind.vpAMMHook;
+    }
+
+    /// @notice The proxy that holds `kind`'s logic address, or the beacon of a hook, read from the live core.
+    function upgradeTarget(DataTypes.UpgradeKind kind, address core) internal view returns (address) {
+        if (kind == DataTypes.UpgradeKind.Unset) return core;
+        // The core has no getter for its vault, which is slot 3 of its layout.
+        if (kind == DataTypes.UpgradeKind.Vault) {
+            return address(uint160(uint256(MetaVifi(core).extsload(bytes32(uint256(3))))));
+        }
+        ViFiFactory f = ViFiFactory(MetaVifi(core).factory());
+        if (kind == DataTypes.UpgradeKind.ssAMMHook) return f.ssammBeacon();
+        if (kind == DataTypes.UpgradeKind.VARQHook) return f.varqBeacon();
+        if (kind == DataTypes.UpgradeKind.vpAMMHook) {
+            return address(uint160(uint256(StdConstants.VM.load(f.vpammHook(), ERC1967Utils.BEACON_SLOT))));
+        }
+        if (kind == DataTypes.UpgradeKind.OracleGate) return f.oracleGate();
+        return OracleGate(f.oracleGate()).zk();
+    }
+
+    function liveLogic(DataTypes.UpgradeKind kind, address target) internal view returns (address) {
+        if (_isHook(kind)) return HookBeacon(target).implementation();
+        return address(uint160(uint256(StdConstants.VM.load(target, ERC1967Utils.IMPLEMENTATION_SLOT))));
+    }
+
+    /// @notice The creation code of `kind`'s logic from this checkout, with the constructor arguments that the live
+    /// core and `config.toml` give.
+    function upgradeInitcode(DataTypes.UpgradeKind kind, address core, string memory toml)
+        internal
+        view
+        returns (bytes memory)
+    {
+        if (kind == DataTypes.UpgradeKind.Unset) {
+            return abi.encodePacked(type(MetaVifi).creationCode, abi.encode(_coreArgs(core, toml)));
+        }
+        if (kind == DataTypes.UpgradeKind.Vault) {
+            MetaVifi meta = MetaVifi(core);
+            return
+                abi.encodePacked(type(VifiUSDC).creationCode, abi.encode(core, address(meta.usdc()), meta.governance()));
+        }
+        bytes memory code;
+        if (kind == DataTypes.UpgradeKind.ssAMMHook) code = type(ssAMMHook).creationCode;
+        else if (kind == DataTypes.UpgradeKind.VARQHook) code = type(VARQHook).creationCode;
+        else if (kind == DataTypes.UpgradeKind.vpAMMHook) code = type(vpAMMHook).creationCode;
+        else if (kind == DataTypes.UpgradeKind.OracleGate) code = type(OracleGate).creationCode;
+        else code = type(OracleZk).creationCode;
+        return abi.encodePacked(code, abi.encode(core));
+    }
+
+    function _coreArgs(address core, string memory toml) private view returns (CoreArgs memory a) {
+        MetaVifi meta = MetaVifi(core);
+        a.usdc = address(meta.usdc());
+        a.poolManager = address(meta.poolManager());
+        a.governance = meta.governance();
+        a.upgrader = meta.upgrader();
+        a.rrMax = resolveRrMax(toml);
+        a.pauseMax = resolvePauseMax(toml);
+        a.defendWindow = resolveDefendWindow(toml);
+        a.defendCapBps = resolveDefendCapBps(toml);
+        a.termination = _terminationParams(resolveTermination(toml));
+    }
+
+    /// @notice Deploys new logic for `kind` through `Addresses.CREATE2_PROXY`, or returns what already sits there.
+    /// @dev A hook's salt is mined from `startSalt` for its permission bits, past addresses that hold code. Every
+    /// other logic takes `startSalt` itself.
+    function deployUpgradeLogic(DataTypes.UpgradeKind kind, address core, string memory toml, uint256 startSalt)
+        internal
+        returns (address)
+    {
+        uint256 salt = startSalt;
+        if (kind == DataTypes.UpgradeKind.ssAMMHook) {
+            (, salt) = minessAMMLogic(Addresses.CREATE2_PROXY, core, startSalt);
+        } else if (kind == DataTypes.UpgradeKind.VARQHook) {
+            (, salt) = mineVARQLogic(Addresses.CREATE2_PROXY, core, startSalt);
+        } else if (kind == DataTypes.UpgradeKind.vpAMMHook) {
+            (, salt) = minevpAMMLogic(Addresses.CREATE2_PROXY, core, startSalt);
+        }
+        return _deployOrReuse(upgradeInitcode(kind, core, toml), bytes32(salt));
+    }
+
+    /// @notice Refuses logic that is not the CREATE2 deployment of `upgradeInitcode` through
+    /// `Addresses.CREATE2_PROXY` at a salt from `startSalt` on.
+    /// @dev The address proves the code and every constructor argument, those with no getter included.
+    function checkUpgradeLogic(
+        DataTypes.UpgradeKind kind,
+        address logic,
+        address core,
+        string memory toml,
+        uint256 startSalt
+    ) internal view {
+        bytes32 initcodeHash = keccak256(upgradeInitcode(kind, core, toml));
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            if (_create2Address(Addresses.CREATE2_PROXY, startSalt + i, initcodeHash) == logic) return;
+        }
+        revert("logic is not this build's CREATE2 deployment");
+    }
+
+    /// @notice Reads `Name:0xLogic`, or `Name:0xLogic:0xData` for a proxy, comma separated, in the order the calls
+    /// run.
+    function parseUpgrades(address core, string memory upgrade) internal view returns (Upgrade[] memory upgrades) {
+        string[] memory items = StdConstants.VM.split(upgrade, ",");
+        upgrades = new Upgrade[](items.length);
+        for (uint256 i = 0; i < items.length; i++) {
+            upgrades[i] = _parseUpgrade(core, items[i]);
+        }
+    }
+
+    function _parseUpgrade(address core, string memory item) private view returns (Upgrade memory u) {
+        string[] memory parts = StdConstants.VM.split(item, ":");
+        require(parts.length == 2 || parts.length == 3, "upgrade entry");
+        u.name = parts[0];
+        u.kind = upgradeKind(parts[0]);
+        u.target = upgradeTarget(u.kind, core);
+        u.previous = liveLogic(u.kind, u.target);
+        u.logic = StdConstants.VM.parseAddress(parts[1]);
+        require(u.logic.code.length != 0, "logic has no code");
+        require(u.logic != u.previous, "logic already runs");
+        if (parts.length == 3) {
+            require(!_isHook(u.kind), "a hook takes no data");
+            u.data = StdConstants.VM.parseBytes(parts[2]);
+        }
+    }
+
+    /// @notice `upgradeTo` for a hook beacon, `upgradeToAndCall` for a proxy.
+    function upgradeCalls(Upgrade[] memory upgrades) internal pure returns (SafeBatch.Call[] memory calls) {
+        calls = new SafeBatch.Call[](upgrades.length);
+        for (uint256 i = 0; i < upgrades.length; i++) {
+            Upgrade memory u = upgrades[i];
+            bytes memory data = _isHook(u.kind)
+                ? abi.encodeCall(IHookBeacon.upgradeTo, (u.logic))
+                : abi.encodeCall(UUPSUpgradeable.upgradeToAndCall, (u.logic, u.data));
+            calls[i] = SafeBatch.Call({to: u.target, value: 0, data: data});
+        }
+    }
+
+    /// @dev One `scheduleBatch` and `executeBatch`, also for one call. The salt is the first number from 0 whose
+    /// operation has not run, so the same calls keep one id until they run. `make check-upgrade` computes the same
+    /// id.
+    function upgradeOperation(TimelockController timelock, SafeBatch.Call[] memory calls)
+        internal
+        view
+        returns (UpgradeOperation memory op)
+    {
+        TimelockBatch memory batch = _timelockBatch(calls);
+        uint256 salt = 0;
+        op.id = _batchId(timelock, batch, salt);
+        while (timelock.isOperationDone(op.id)) {
+            salt++;
+            op.id = _batchId(timelock, batch, salt);
+        }
+        op.schedule = SafeBatch.Call({to: address(timelock), value: 0, data: _scheduleData(timelock, batch, salt)});
+        op.execute = SafeBatch.Call({to: address(timelock), value: 0, data: _executeData(batch, salt)});
+    }
+
+    function _timelockBatch(SafeBatch.Call[] memory calls) private pure returns (TimelockBatch memory batch) {
+        batch.targets = new address[](calls.length);
+        batch.values = new uint256[](calls.length);
+        batch.payloads = new bytes[](calls.length);
+        for (uint256 i = 0; i < calls.length; i++) {
+            batch.targets[i] = calls[i].to;
+            batch.payloads[i] = calls[i].data;
+        }
+    }
+
+    function _batchId(TimelockController timelock, TimelockBatch memory b, uint256 salt)
+        private
+        pure
+        returns (bytes32)
+    {
+        return timelock.hashOperationBatch(b.targets, b.values, b.payloads, bytes32(0), bytes32(salt));
+    }
+
+    function _scheduleData(TimelockController timelock, TimelockBatch memory b, uint256 salt)
+        private
+        view
+        returns (bytes memory)
+    {
+        return abi.encodeCall(
+            TimelockController.scheduleBatch,
+            (b.targets, b.values, b.payloads, bytes32(0), bytes32(salt), timelock.getMinDelay())
+        );
+    }
+
+    function _executeData(TimelockBatch memory b, uint256 salt) private pure returns (bytes memory) {
+        return
+            abi.encodeCall(
+                TimelockController.executeBatch, (b.targets, b.values, b.payloads, bytes32(0), bytes32(salt))
+            );
     }
 }
