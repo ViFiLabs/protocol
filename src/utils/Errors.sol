@@ -266,10 +266,6 @@ library Errors {
     error Factory__AlphaShareOutOfRange(uint256 alphaBps);
     /// @notice DEPRECATED: the factory admits only a proxy of its vpAMM beacon - see Factory__HookNotProxy
     error Factory__vpAMMHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
-    /// @notice DEPRECATED: the factory admits only a proxy of its VARQ beacon - see Factory__HookNotProxy
-    error Factory__VARQHookMetaVifiMismatch(address hook, address hookMetaVifi, address metaVifi);
-    /// @notice DEPRECATED: the factory admits only a proxy of its VARQ beacon - see Factory__HookNotProxy
-    error Factory__VARQHookUsdcMismatch(address hook, address hookUsdc, address usdc);
     /// @notice A hook beacon was built for a core other than this factory's.
     error Factory__BeaconMetaVifiMismatch(address beacon, address beaconMetaVifi, address metaVifi);
     /// @notice A hook beacon was built for another kind of contract than the hook it is meant to deploy.
@@ -310,8 +306,6 @@ library Errors {
 
     error ssAMM__ProtocolPaused(uint256 until);
     error ssAMM__CurrencyPaused(bytes32 id, uint256 until);
-    /// @notice DEPRECATED: the core is fixed in the hook's logic, so a bind names no core
-    error ssAMM__ZeroMetaVifi();
     error ssAMM__NotKeeper();
     error ssAMM__NothingEscrowed();
     error ssAMM__EscrowRefused();
@@ -324,8 +318,6 @@ library Errors {
     error ssAMM__UnsupportedDecimals(address token, uint8 tokenDecimals);
     /// @notice bindCurrency was called a second time
     error ssAMM__AlreadyBound();
-    /// @notice DEPRECATED: bindCurrency admits the core's bound factory - see ssAMM__NotFactory
-    error ssAMM__NotInitializer();
     /// @notice A function only the core may call was called by someone else. An unbound hook refuses every
     /// caller, the core included
     error ssAMM__NotMetaVifi();
