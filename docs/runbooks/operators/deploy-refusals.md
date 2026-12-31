@@ -101,23 +101,26 @@ Source: `tooling/verify_deployment.py`. It exits non-zero and prints each `error
 | `error: the RPCs disagree on <name> ...` | The two providers answer differently at one block. | Do not go on. Find out which provider is wrong. |
 | `error: chain read failed: cast <command> ...` (a check group can put its name before it, such as `error: roles: chain read failed: ...`) | A `cast` read failed. | Check the RPC, and use a paid provider for the event replay (`LOG_QUERY_SIZE=200` at most on a public endpoint). |
 | `error: <name> <address> has no code` | A recorded contract has no code. | The record or the chain is wrong. Do not fund the set. |
-| `error: <name> <address>: code is <n> bytes, the build is <m>`, `error: <name> <address>: code differs from the build at byte <n>`, `error: <name> <address>: library does not hold its own address` | The deployed code is not this build's code. | Check out the commit the record names and run `make compile`. |
+| `error: <name> <address>: code is <n> bytes, the build is <m>`, `error: <name> <address>: code differs from the build at byte <n>`, `error: <name> <address>: library does not hold its own address` | The deployed code is not this build's code. For a logic contract: not what the build's constructor returns with the addresses of the record and the numbers of `config.toml`. | Check out the commit that built it and run `make compile`. Do not queue or use logic that still differs. |
+| `error: <name> <address>: the constructor of this build returns no code there. It reverts, or the RPC takes no state override` | The tool could not run the constructor of the logic contract. | Use an RPC whose `eth_call` takes a state override. If it does, `config.toml` holds a value that the constructor refuses. |
+| `error: <name> <address>: an immutable holds another value in one of its places` | The code is not what a compiler writes. | Do not use the set, and do not queue that logic. |
 | `error: <name>: the receipt of <hash> created <a>, the record says <b>`, `error: <name>: the transaction <hash> did not succeed` | A recorded creation did not happen as the record says. | The record is wrong. Do not use the set. |
 | `error: <label> is <actual>, the record says <expected>` | A pointer (`core.factory()`, `core.keeper()`, `keeper.metaVifi()` and others) names another contract. | The set is not wired as genesis wires it. Do not fund a new set. |
 | `error: record deploys two proxies over the logic at <address>`, `error: record has no proxy over <name>: deploy the current genesis first`, `error: the <name> proxy's construction must create one contract, the <name> proxy` | The record's proxies are not those of one genesis. | Use the record of one complete genesis from a release tag. |
 | `error: the vault's cooldown_seconds is <n>, config.toml gives <m>` (or `epoch_length_seconds`) | `verify-genesis` found an epoch timing other than `[vault_epochs]`. | Right after genesis, do not fund the set. If the Curator retuned the timing later, `config.toml` must carry the new values. |
 | `error: the vault's name() is empty`, `error: the vault's symbol() is empty` | The vault proxy answers without a share name or symbol. | Do not use the set. |
-| `error: <proxy>'s initialized version is <n>, expected 1` | A proxy was not initialized once, or it runs genesis logic at a later version. | Do not use the set. |
-| `error: <name> logic <address>: upgradeId() gives <answer>, expected <values>` | The logic behind a proxy or beacon is of another kind, names another core or delegates. | Do not use the set, and do not queue that logic. |
+| `error: <proxy>'s initialized version is 0, expected 1` | A proxy was not initialized. | Do not use the set. |
 | `error: factory.vpammHook() is <address>, which the beacon <beacon> does not list` | The vpAMM hook that the factory names is not a proxy of the vpAMM beacon. | Do not use the set. |
-| `error: the CREATE2 transaction <hash> was not sent to <address>` | A recorded `CREATE2` did not go through the deterministic deployer. | The record is wrong. Do not use the set. |
+| `error: receipts: the CREATE2 transaction <hash> was not sent to <address>` | A recorded `CREATE2` did not go through the deterministic deployer. | The record is wrong. Do not use the set. |
 | `error: <label> is <actual>, the pinned <CONSTANT> in script/helpers/Addresses.sol is <expected>` | The core's USDC (Base only), PoolManager or the keeper's Permit2 is not the pinned address. | The set rents a look-alike dependency. Do not fund it. |
-| `error: <name> <address> holds <address> as an immutable, which the wiring does not give it`, `error: <name> <address> does not hold <address> as an immutable` | An immutable differs from the wiring. | Do not use the set. |
+| `error: <name> <address> holds <address> as an immutable, which the wiring does not give it`, `error: <name> <address> does not hold <address> as an immutable` | An immutable of the keeper or of a beacon differs from the wiring. | Do not use the set. |
+| `error: <label>: <address> holds an immutable with bits above an address` | An immutable of the keeper or of a beacon is not an address or a small number. | Do not use the set. |
 | `error: OracleGate.<door> maps to role <n>, not the Curator's <role>` | A gate door maps to another role. The Guardian's door has the same form. | The genesis binding is wrong. Do not use the set. |
 | `error: <holder-key> <address> does not hold <ROLE>` | A configured holder lacks its role. | The sweep did not finish. Resume genesis. |
 | `error: the deploy key <address> still holds <ROLE>` | The sweep did not revoke the deploy key. | Resume genesis. Until then the key can change everything. |
 | `error: governance changed in <hash>, which is not a genesis transaction or a Safe execution` | An account other than genesis or a configured Safe changed governance. | Treat the set as compromised. |
 | `error: <address> holds role <n>, and the config does not give it that role` | The events leave an account with a role the config does not give it. | Treat the set as compromised. |
+| `error: governance events: the RPC gave no role grant of VifiGovernance since genesis: its answer is not complete`, `error: timelock events: the RPC gave no role grant of TimelockController since genesis: its answer is not complete` | The provider returned no event history or a part of it. | Use a provider that serves the logs since the genesis block. |
 | `error: OracleZk proof request of <currency> is <address>, the pinned <CONSTANT> in script/helpers/Addresses.sol is <expected>` | A bound request names a verifier other than the pinned Reclaim verifier. | Rebind the request through the Curator. |
 
 ## `check-upgrade`
@@ -128,10 +131,12 @@ Source: `tooling/verify_deployment.py` with `--upgrade`. It also prints every re
 |---|---|---|
 | `error: CORE unset ...`, `error: UPGRADE unset ...` | An input is missing. | Pass both. |
 | `error: UPGRADE is not the shape it must have (value not shown)`, `error: UPGRADE names <name> twice` | `UPGRADE` has another shape, a name that no upgrade reaches, data for a hook, or one name twice. | Write it as `<Name>:<logic>[:<data>],...`, with the names in [Upgrade the core](upgrade-the-core.md#check-before-you-queue). |
+| `error: the data of <name> calls another upgrade` | `<data>` starts with the selector of `upgradeToAndCall` or `upgradeTo`. | Give the last logic contract in `UPGRADE`, and pass only the migration call as `<data>`. |
+| `error: planned operation: the RPC gave no role grant of TimelockController since genesis: its answer is not complete`, `error: the planned operation <id> waits on the timelock, and the RPC gave no CallScheduled of it: its answer is not complete` | The provider did not return the timelock's events. | Use a provider that serves the logs since the genesis block. Do not rely on this run. |
 | `error: <name> already runs <address>` | The proxy or beacon already holds the planned logic. | Remove that entry. |
 | `error: operation <id> waits on the timelock and calls <address>: cancel it first` | Another queued operation touches a contract of this upgrade, or the timelock. It never expires. | Cancel it with the Owner or Guardian Safe. A batch that was queued with another salt or data is also such an operation. |
 | `error: storage layout against <ref>: <change>` | The new build moves, retypes or removes a stored value of that release. | Do not queue it. Fix the source. |
-| `error: <ref> has no tooling/storage_layout.json, so its layout cannot be compared` | The genesis release or a later tag is older than the layout file. | Compare the layouts by hand with `tooling/check_storage_layout.py --against`. |
+| `error: storage layout: <ref> has no tooling/storage_layout.json, so its layout cannot be compared` | The genesis release or a later tag is older than the layout file. | Compare the layouts by hand with `tooling/check_storage_layout.py --against`. |
 
 ## `approve-issuer`
 
