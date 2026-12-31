@@ -3,7 +3,7 @@
  * @rules:  hlVuAnExitFeeChangeLeavesQueuedSharesAtTheirRequestFeeRoundedUp
  * @conf:   certora/confs/vault/VifiUSDC/VifiUSDC_fees/high_level_exit_fee_queued_ceil.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (setFees, :161) if (epochs[open].sharesRequested == 0) epochs[open].exitFeeBps = _exitFeeBps;
+ * Was:     (setFees, :157) if (epochs[open].sharesRequested == 0) epochs[open].exitFeeBps = _exitFeeBps;
  * Now:     epochs[open].exitFeeBps = _exitFeeBps;
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

@@ -392,7 +392,7 @@ a write-down no longer checks that the venue is listed.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -751,7 +751,7 @@
+@@ -777,7 +777,7 @@
          address venue,
          uint256 w
      ) external view returns (uint256 total) {
@@ -415,7 +415,7 @@ a write-down accepts a value equal to the venue's watermark.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -753,7 +753,7 @@
+@@ -779,7 +779,7 @@
      ) external view returns (uint256 total) {
          require(registry.listed[venue], Errors.AYC__NotListed(venue));
          uint256 watermark = marked[venue];
@@ -438,7 +438,7 @@ a write-down no longer needs a silence that a mark has stamped.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -755,7 +755,7 @@
+@@ -781,7 +781,7 @@
          uint256 watermark = marked[venue];
          require(w < watermark, Errors.AYC__WriteDownNotBelowWatermark(venue, w, watermark));
          uint256 since = registry.silentSince[venue];
@@ -461,7 +461,7 @@ a write-down no longer waits until the freeze window is within a day of its end.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -757,7 +757,7 @@
+@@ -783,7 +783,7 @@
          uint256 since = registry.silentSince[venue];
          require(since != 0, Errors.AYC__SilenceNotMarked(venue));
          uint256 opensAt = since + registry.params[venue].freezeWindow - WRITE_DOWN_LEAD;
@@ -484,7 +484,7 @@ a write-down no longer refuses a venue whose own read is trusted now. The prover
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -767,7 +767,7 @@
+@@ -793,7 +793,7 @@
                  total += live;
                  continue;
              }
@@ -507,7 +507,7 @@ the gain one mark may book counts the whole time since the last mark, no longer 
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -947,7 +947,7 @@
+@@ -994,7 +994,7 @@
      {
          (bool answered, uint256 principal) = readWord(venue, BaseAYCAdapter(venue).principal.selector, readGas);
          uint256 base = answered ? Math.max(watermark, principal) : watermark;
@@ -645,8 +645,8 @@ a closed venue retires with any watermark, no longer at most the rounding reserv
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -324,7 +324,7 @@
-         // of unbooked loss may remain, which the reserve already covers, and the row retires with the basis.
+@@ -350,7 +350,7 @@
+         // whole reserve, which it does not lower, so a mark before the delisting books the loss first.
          bool retiring = principal != 0;
          require(
 -            live == 0 && (retiring ? registry.closed[venue] && watermark <= registry.roundingReserve : watermark == 0),
@@ -668,7 +668,7 @@ after a venue refuses a part, the core asks it for the same part again, not for 
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -526,7 +526,7 @@
+@@ -552,7 +552,7 @@
          // A coarse venue cannot pay a part within the bound. Asking for its whole counted
          // value empties the position and consumes exactly that value, so the pull pays no
          // friction. Value above the gain ceiling stays in the venue until it is delisted and swept.
@@ -691,7 +691,7 @@ a payout funded by two venues returns only the loss of the last one.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -455,7 +455,7 @@
+@@ -481,7 +481,7 @@
                  if (refusedAt == n) refusedAt = i;
                  continue;
              }
@@ -714,7 +714,7 @@ a payout's venue funding always answers that nothing was lost.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -513,7 +513,7 @@
+@@ -539,7 +539,7 @@
          if (ok) {
              _settlePull(registry, marked, venue, consumed, pull);
              uint256 friction;
@@ -783,7 +783,7 @@ a venue whose withdrawal refuses stops the payout instead of being skipped.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -453,7 +453,7 @@
+@@ -479,7 +479,7 @@
              if (!attempt.paid) {
                  lastReason = attempt.reason;
                  if (refusedAt == n) refusedAt = i;
@@ -829,7 +829,7 @@ a payout its two venues leave short ends quietly, instead of being refused.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -475,7 +475,7 @@
+@@ -501,7 +501,7 @@
                  if (idle >= amount) return friction;
              }
          }
@@ -852,7 +852,7 @@ a payout checks a venue's first ask for the gas of one withdrawal, not of two.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -447,7 +447,7 @@
+@@ -473,7 +473,7 @@
          uint256 refusedAt = n;
          bool paidAfterRefusal;
          for (uint256 i = 0; i < n; i++) {
@@ -921,7 +921,7 @@ a venue that reports nothing payable is taken at its word and not asked.
 ```diff
 --- a/src/lib/AycLib.sol
 +++ b/src/lib/AycLib.sol
-@@ -507,7 +507,7 @@
+@@ -533,7 +533,7 @@
          // it can instead of the whole pull reverting. A reported zero or a failed read is
          // "unknown", not "illiquid": some venues misreport zero while a withdrawal succeeds.
          uint256 withdrawable = _withdrawableNow(venue, registry.params[venue].readGas);

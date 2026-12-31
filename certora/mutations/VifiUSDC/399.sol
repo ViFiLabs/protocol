@@ -3,7 +3,7 @@
  * @rules:  hlVuMintingADepositsSharesCostsAtMostTheDepositByItsRoundings
  * @conf:   certora/confs/vault/VifiUSDC/VifiUSDC_pricing/pricing_parity_light.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (_grossForShares, :520) return Math.mulDiv(net, BPS, BPS - entryFeeBps, Math.Rounding.Ceil);
+ * Was:     (_grossForShares, :516) return Math.mulDiv(net, BPS, BPS - entryFeeBps, Math.Rounding.Ceil);
  * Now:     return Math.mulDiv(net, BPS, BPS - entryFeeBps, Math.Rounding.Ceil) + 1;
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

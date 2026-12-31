@@ -15,10 +15,10 @@ definition AYC_MAX_VENUES_CVL() returns mathint = 4;
 // AycLib._withReserve: the gas a path holds to forward x, each call keeping 1/64 back, rounded up.
 definition AYC_WITH_RESERVE_CVL(mathint x) returns mathint = (x * 64 + 62) / 63;
 
-// AycLib._withFrames through the mark's six frames and the relay's three.
+// AycLib._withFrames through the mark's eight frames and the relay's three.
 definition AYC_WITH_MARK_FRAMES_CVL(mathint x) returns mathint =
-    AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(
-        AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(x))))));
+    AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(
+        AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(x))))))));
 definition AYC_WITH_RELAY_FRAMES_CVL(mathint x) returns mathint =
     AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(AYC_WITH_RESERVE_CVL(x)));
 

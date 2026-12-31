@@ -3,7 +3,7 @@
  * @rules:  hlVuADepositChargesAtLeastItsEntryFeeRate
  * @conf:   certora/confs/vault/VifiUSDC/VifiUSDC_fees/high_level_fee_floor_faces.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (_entryFee, :514) return Math.mulDiv(assets, entryFeeBps, BPS, Math.Rounding.Ceil);
+ * Was:     (_entryFee, :510) return Math.mulDiv(assets, entryFeeBps, BPS, Math.Rounding.Ceil);
  * Now:     return Math.mulDiv(assets, entryFeeBps, BPS); // MUTATION: the entry fee rounds down again
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

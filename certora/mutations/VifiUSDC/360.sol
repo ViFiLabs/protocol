@@ -3,7 +3,7 @@
  * @rules:  rvUmMintRefusesTheZeroReceiver
  * @conf:   certora/confs/VifiUSDC_LinkedMetaVifi/VifiUSDC_LinkedMetaVifi_properties/properties_capacity_views.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (_settleDeposit, :670) _mint(receiver, shares);
+ * Was:     (_settleDeposit, :666) _mint(receiver, shares);
  * Now:     _mint(receiver == address(0) ? msg.sender : receiver, shares);
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */
