@@ -12,6 +12,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
@@ -56,7 +57,7 @@ contract VifiUSDCPaidOutGainTest is ForkFixture {
         _deployKeeper(meta, factory);
         holder = new CoreCaller(Addresses.POOL_MANAGER, address(meta));
 
-        vault = new VifiUSDC(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
+        vault = newVault(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
         VifiGovernance(meta.governance()).bindVault(address(vault));
         meta.setVault(address(vault));
 

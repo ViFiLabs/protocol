@@ -13,6 +13,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -92,7 +93,7 @@ abstract contract ReentryFixture is ForkFixture {
         super.setUp();
         hookTau = 1 days;
         metaVifi = _deployGovernedCore(RR_MAX);
-        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        vault = newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));

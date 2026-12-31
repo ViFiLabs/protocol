@@ -103,7 +103,7 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 
 ## Set the vifiUSDC fees
 
-`setFees(entryFeeBps, exitFeeBps, mgmtFeeBps, perfFeeBps)` on `VifiUSDC`. All four are in basis points: 100 bps = 1%.
+`setFees(entryFeeBps, exitFeeBps, mgmtFeeBps, perfFeeBps)` on `VifiUSDC` (the proxy, not the logic contract). All four are in basis points: 100 bps = 1%.
 
 | Fee | Charged on | Largest allowed |
 |---|---|---|
@@ -112,7 +112,7 @@ Removing the Curator and appointing it again with a shorter delay skips that wai
 | Management | the vault's value, per year | 200 (2%) |
 | Performance | share-price gains above the high-water mark | 2000 (20%) |
 
-- All four are set together. A request to change one fee must still show the current value of the other three: read them on the explorer, `VifiUSDC` → **Read Contract** → `fees`. It returns entry, exit, management and performance, in that order.
+- All four are set together. A request to change one fee must still show the current value of the other three: read them on the explorer, `VifiUSDC` (the proxy) → **Read as Proxy** → `fees`. It returns entry, exit, management and performance, in that order.
 - Entry and exit must each be at least 25 bps. A lower entry fee reverts with `Vault__EntryFeeBelowDepthFloor` and a lower exit fee with `Vault__ExitFeeBelowDepthFloor`. Management and performance can be 0.
 - A value above its cap reverts with `Vault__FeeAboveCap`.
 - It reverts with `Vault__ProtocolPaused` while a global pause stands. A pause on one currency does not stop it. Queue it again after the pause ends.

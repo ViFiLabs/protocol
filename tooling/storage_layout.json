@@ -2301,5 +2301,567 @@
    }
   ],
   "namespaces": {}
+ },
+ "VifiUSDC": {
+  "storage": [
+   {
+    "label": "_balances",
+    "slot": 0,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "_allowances",
+    "slot": 1,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => mapping(address => uint256))",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "mapping(address => uint256)",
+      "encoding": "mapping",
+      "bytes": 32,
+      "key": {
+       "type": "address",
+       "encoding": "inplace",
+       "bytes": 20
+      },
+      "value": {
+       "type": "uint256",
+       "encoding": "inplace",
+       "bytes": 32
+      }
+     }
+    }
+   },
+   {
+    "label": "_totalSupply",
+    "slot": 2,
+    "offset": 0,
+    "type": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "_name",
+    "slot": 3,
+    "offset": 0,
+    "type": {
+     "type": "string",
+     "encoding": "bytes",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "_symbol",
+    "slot": 4,
+    "offset": 0,
+    "type": {
+     "type": "string",
+     "encoding": "bytes",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "_nameFallback",
+    "slot": 5,
+    "offset": 0,
+    "type": {
+     "type": "string",
+     "encoding": "bytes",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "_versionFallback",
+    "slot": 6,
+    "offset": 0,
+    "type": {
+     "type": "string",
+     "encoding": "bytes",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "_nonces",
+    "slot": 7,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "operators",
+    "slot": 8,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => mapping(address => bool))",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "mapping(address => bool)",
+      "encoding": "mapping",
+      "bytes": 32,
+      "key": {
+       "type": "address",
+       "encoding": "inplace",
+       "bytes": 20
+      },
+      "value": {
+       "type": "bool",
+       "encoding": "inplace",
+       "bytes": 1
+      }
+     }
+    }
+   },
+   {
+    "label": "epochIndex",
+    "slot": 9,
+    "offset": 0,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "settlementEpoch",
+    "slot": 9,
+    "offset": 8,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "cooldown",
+    "slot": 9,
+    "offset": 16,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "epochLength",
+    "slot": 9,
+    "offset": 24,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "outstandingObligation",
+    "slot": 10,
+    "offset": 0,
+    "type": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "epochs",
+    "slot": 11,
+    "offset": 0,
+    "type": {
+     "type": "mapping(uint64 => struct VifiUSDCStorage.Epoch)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "uint64",
+      "encoding": "inplace",
+      "bytes": 8
+     },
+     "value": {
+      "type": "struct VifiUSDCStorage.Epoch",
+      "encoding": "inplace",
+      "bytes": 160,
+      "members": [
+       {
+        "label": "cutoffTime",
+        "slot": 0,
+        "offset": 0,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "eligibleTime",
+        "slot": 0,
+        "offset": 8,
+        "type": {
+         "type": "uint64",
+         "encoding": "inplace",
+         "bytes": 8
+        }
+       },
+       {
+        "label": "fulfilled",
+        "slot": 0,
+        "offset": 16,
+        "type": {
+         "type": "bool",
+         "encoding": "inplace",
+         "bytes": 1
+        }
+       },
+       {
+        "label": "exitFeeBps",
+        "slot": 0,
+        "offset": 17,
+        "type": {
+         "type": "uint16",
+         "encoding": "inplace",
+         "bytes": 2
+        }
+       },
+       {
+        "label": "sharesRequested",
+        "slot": 1,
+        "offset": 0,
+        "type": {
+         "type": "uint256",
+         "encoding": "inplace",
+         "bytes": 32
+        }
+       },
+       {
+        "label": "pE",
+        "slot": 2,
+        "offset": 0,
+        "type": {
+         "type": "uint256",
+         "encoding": "inplace",
+         "bytes": 32
+        }
+       },
+       {
+        "label": "obligation",
+        "slot": 3,
+        "offset": 0,
+        "type": {
+         "type": "uint256",
+         "encoding": "inplace",
+         "bytes": 32
+        }
+       },
+       {
+        "label": "paid",
+        "slot": 4,
+        "offset": 0,
+        "type": {
+         "type": "uint256",
+         "encoding": "inplace",
+         "bytes": 32
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "label": "requested",
+    "slot": 12,
+    "offset": 0,
+    "type": {
+     "type": "mapping(uint64 => mapping(address => uint256))",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "uint64",
+      "encoding": "inplace",
+      "bytes": 8
+     },
+     "value": {
+      "type": "mapping(address => uint256)",
+      "encoding": "mapping",
+      "bytes": 32,
+      "key": {
+       "type": "address",
+       "encoding": "inplace",
+       "bytes": 20
+      },
+      "value": {
+       "type": "uint256",
+       "encoding": "inplace",
+       "bytes": 32
+      }
+     }
+    }
+   },
+   {
+    "label": "claimed",
+    "slot": 13,
+    "offset": 0,
+    "type": {
+     "type": "mapping(uint64 => mapping(address => uint256))",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "uint64",
+      "encoding": "inplace",
+      "bytes": 8
+     },
+     "value": {
+      "type": "mapping(address => uint256)",
+      "encoding": "mapping",
+      "bytes": 32,
+      "key": {
+       "type": "address",
+       "encoding": "inplace",
+       "bytes": 20
+      },
+      "value": {
+       "type": "uint256",
+       "encoding": "inplace",
+       "bytes": 32
+      }
+     }
+    }
+   },
+   {
+    "label": "controllerEpochs",
+    "slot": 14,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint64[])",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint64[]",
+      "encoding": "dynamic_array",
+      "bytes": 32,
+      "base": {
+       "type": "uint64",
+       "encoding": "inplace",
+       "bytes": 8
+      }
+     }
+    }
+   },
+   {
+    "label": "claimHead",
+    "slot": 15,
+    "offset": 0,
+    "type": {
+     "type": "mapping(address => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "address",
+      "encoding": "inplace",
+      "bytes": 20
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "epochQueued",
+    "slot": 16,
+    "offset": 0,
+    "type": {
+     "type": "mapping(uint64 => mapping(address => bool))",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "uint64",
+      "encoding": "inplace",
+      "bytes": 8
+     },
+     "value": {
+      "type": "mapping(address => bool)",
+      "encoding": "mapping",
+      "bytes": 32,
+      "key": {
+       "type": "address",
+       "encoding": "inplace",
+       "bytes": 20
+      },
+      "value": {
+       "type": "bool",
+       "encoding": "inplace",
+       "bytes": 1
+      }
+     }
+    }
+   },
+   {
+    "label": "entryFeeBps",
+    "slot": 17,
+    "offset": 0,
+    "type": {
+     "type": "uint16",
+     "encoding": "inplace",
+     "bytes": 2
+    }
+   },
+   {
+    "label": "exitFeeBps",
+    "slot": 17,
+    "offset": 2,
+    "type": {
+     "type": "uint16",
+     "encoding": "inplace",
+     "bytes": 2
+    }
+   },
+   {
+    "label": "mgmtFeeBps",
+    "slot": 17,
+    "offset": 4,
+    "type": {
+     "type": "uint16",
+     "encoding": "inplace",
+     "bytes": 2
+    }
+   },
+   {
+    "label": "perfFeeBps",
+    "slot": 17,
+    "offset": 6,
+    "type": {
+     "type": "uint16",
+     "encoding": "inplace",
+     "bytes": 2
+    }
+   },
+   {
+    "label": "highWaterMark",
+    "slot": 18,
+    "offset": 0,
+    "type": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "lastFeeAccrual",
+    "slot": 19,
+    "offset": 0,
+    "type": {
+     "type": "uint64",
+     "encoding": "inplace",
+     "bytes": 8
+    }
+   },
+   {
+    "label": "epochClaimedShares",
+    "slot": 20,
+    "offset": 0,
+    "type": {
+     "type": "mapping(uint64 => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "uint64",
+      "encoding": "inplace",
+      "bytes": 8
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "epochDelivered",
+    "slot": 21,
+    "offset": 0,
+    "type": {
+     "type": "mapping(uint64 => uint256)",
+     "encoding": "mapping",
+     "bytes": 32,
+     "key": {
+      "type": "uint64",
+      "encoding": "inplace",
+      "bytes": 8
+     },
+     "value": {
+      "type": "uint256",
+      "encoding": "inplace",
+      "bytes": 32
+     }
+    }
+   },
+   {
+    "label": "pendingFees",
+    "slot": 22,
+    "offset": 0,
+    "type": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   },
+   {
+    "label": "feeDustWad",
+    "slot": 23,
+    "offset": 0,
+    "type": {
+     "type": "uint256",
+     "encoding": "inplace",
+     "bytes": 32
+    }
+   }
+  ],
+  "namespaces": {}
  }
 }

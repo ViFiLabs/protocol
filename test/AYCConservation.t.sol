@@ -13,6 +13,7 @@ import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {FractionalQuoteAYCAdapter} from "test/AYCMarkOrder.t.sol";
@@ -287,7 +288,7 @@ contract AYCConservationTest is Test {
         );
         governance.bindKeeper(address(keeper));
         metaVifi.setKeeper(address(keeper));
-        vault = new VifiUSDC(address(metaVifi), address(usdc), address(governance), 1 days, 2 days);
+        vault = newVault(address(metaVifi), address(usdc), address(governance), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         governance.bindVault(address(vault));
 

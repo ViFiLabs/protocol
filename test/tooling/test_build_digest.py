@@ -57,7 +57,9 @@ class BuildDigestTest(unittest.TestCase):
 
     def test_every_contract_the_deploy_helper_creates_is_in_the_digest(self):
         deploy = (ROOT / "script" / "helpers" / "Deploy.sol").read_text(encoding="utf-8")
-        created = set(re.findall(r"return new (\w+)[({]", deploy))
+        # A logic contract is created into a variable or inside its proxy's arguments, so every creation counts. The
+        # proxy is OpenZeppelin's, and verify_deployment compares each one with the build.
+        created = set(re.findall(r"\bnew (\w+)[({]", deploy)) - {"ERC1967Proxy"}
         self.assertGreaterEqual(len(created), 10, created)
         self.assertEqual(sorted(created - set(bd.DEPLOYED)), [])
 

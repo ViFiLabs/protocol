@@ -528,7 +528,8 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
     }
 
     function test_vault_bytecodeSize() public {
-        uint256 size = address(vault).code.length;
+        (,, address logic) = vault.upgradeId();
+        uint256 size = logic.code.length;
         assertLe(size, 24_576);
         vm.snapshotValue("VifiUSDC bytecode size", size);
     }

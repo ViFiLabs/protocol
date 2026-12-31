@@ -16,6 +16,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ForkFixture} from "test/ForkFixture.sol";
 import {GasRelay} from "test/AYCGasRelayFrames.t.sol";
 import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
@@ -92,7 +93,7 @@ abstract contract AYCMarkPathBase is ForkFixture {
         _runAt(Addresses.CNGN, abi.encodePacked(type(MockFiat).creationCode, abi.encode("cNGN", "cNGN", uint8(6))));
 
         meta = _deployGovernedCore(RR_MAX);
-        vault = new VifiUSDC(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
+        vault = newVault(address(meta), Addresses.USDC, meta.governance(), 1 days, 2 days);
         meta.setVault(address(vault));
         governance.bindVault(address(vault));
         ViFiFactory factory = _deployFactory(meta);

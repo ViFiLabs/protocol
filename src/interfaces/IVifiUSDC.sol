@@ -70,6 +70,12 @@ interface IVifiUSDC {
 
     /*································· the bespoke surface ·······························*/
 
+    /// @notice Sets up the proxy: opens the first epoch and starts the fee clock
+    /// @dev Runs once, inside the proxy's construction. The logic contract itself can never be initialized
+    /// @param cooldown Seconds from an epoch's cutoff to its earliest fulfilment, within 1 to 30 days
+    /// @param epochLength Seconds between cutoffs, within 1 to 30 days and at least cooldown
+    function initialize(uint64 cooldown, uint64 epochLength) external;
+
     /// @notice Opens the next epoch if the open one's request window has closed
     /// @dev Permissionless; deposits, requests, fulfilment and timing changes call it first. Opens at most one
     /// epoch per call, at the next cutoff on a fixed grid, however long the vault sat idle. Reverts while the

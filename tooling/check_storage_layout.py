@@ -41,6 +41,7 @@ CONTRACTS = {
     "vpAMMHook": ("src/hooks/vpAMMHook.sol:vpAMMHook", None),
     "OracleGate": ("src/oracle/OracleGate.sol:OracleGate", None),
     "OracleZk": ("src/oracle/OracleZk.sol:OracleZk", None),
+    "VifiUSDC": ("src/vault/VifiUSDC.sol:VifiUSDC", None),
 }
 ENUM = re.compile(r"\benum\s+(\w+)\s*\{([^}]*)\}")
 ANNOTATION = re.compile(r"@custom:storage-location\s+erc7201:(\S+)\s+struct\s+(\w+)")

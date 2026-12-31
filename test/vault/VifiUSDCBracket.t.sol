@@ -8,6 +8,7 @@ import {TestSwapper} from "test/TestSwapper.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -41,7 +42,7 @@ contract VifiUSDCBracketTest is ContractionFixture {
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         string memory toml = vm.readFile("config.toml");
         (uint64 cooldown, uint64 epochLength) = Deploy.vaultEpochs(toml);
-        vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), cooldown, epochLength);
+        vault = newVault(address(meta), Addresses.USDC, address(governance), cooldown, epochLength);
         meta.setVault(address(vault));
         governance.bindVault(address(vault));
         (uint16 entry, uint16 exit_, uint16 mgmt, uint16 perf) = Deploy.vaultFees(toml);

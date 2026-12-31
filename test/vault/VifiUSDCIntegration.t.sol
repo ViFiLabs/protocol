@@ -11,6 +11,7 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IBindings} from "src/interfaces/core/IBindings.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {FaultyAYCAdapter} from "test/utils/FaultyAYCAdapter.sol";
@@ -173,7 +174,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     }
 
     function test_fulfillEpoch_realCoreRequiresLossMark() public {
-        VifiUSDC vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        VifiUSDC vault = newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);
@@ -195,7 +196,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     }
 
     function test_claim_realCoreSuspendsImpairedReservations() public {
-        VifiUSDC vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        VifiUSDC vault = newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);
@@ -229,7 +230,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
                 1_000_000e6, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
             )
         );
-        VifiUSDC vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        VifiUSDC vault = newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         fundUSDC(lp, 5_000e6);
         vm.startPrank(lp);
@@ -258,7 +259,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
 
     /// @dev The vault bound to the core, ready for a deposit.
     function _openVault() internal returns (VifiUSDC vault) {
-        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        vault = newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
         metaVifi.setVault(address(vault));
     }
 
@@ -399,7 +400,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertEq(entry, 25, "fixture: the committed entry fee");
         assertEq(exit_, 25, "fixture: the committed exit fee");
 
-        VifiUSDC vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        VifiUSDC vault = newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         VifiGovernance(metaVifi.governance()).bindVault(address(vault));
         vault.setFees(entry, exit_, mgmt, perf);
@@ -473,7 +474,7 @@ contract VifiUSDCPreviewIntegrationTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         metaVifi = _deployGovernedCore(RR_MAX);
-        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
+        vault = newVault(address(metaVifi), Addresses.USDC, metaVifi.governance(), 1 days, 2 days);
         metaVifi.setVault(address(vault));
         governance.bindVault(address(vault));
         ViFiFactory factory = _deployFactory(metaVifi);

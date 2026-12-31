@@ -12,6 +12,7 @@ import {TEST_GAIN_RATE_BPS} from "test/utils/AycCaps.sol";
 import {deployableIdleOf} from "test/utils/AycViews.sol";
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
+import {newVault} from "test/utils/VaultProxy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -103,7 +104,7 @@ abstract contract ForcedTerminationGasBase is ForcedTerminationFixture {
     function setUp() public virtual override {
         ForkFixture.setUp();
         meta = _deployGovernedCore(RR_MAX);
-        vault = new VifiUSDC(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
+        vault = newVault(address(meta), Addresses.USDC, address(governance), 1 days, 2 days);
         meta.setVault(address(vault));
         governance.bindVault(address(vault));
         _listFirst();
