@@ -1333,6 +1333,11 @@ class DeploymentVerifierTest(unittest.TestCase):
         self.cast.created_code = lambda where, initcode: built(where, initcode) + (tail("22") if where == LOGIC else "")
         self.assertEqual(self.run_verify()[0], [])
 
+    def test_a_record_with_another_pool_manager_than_the_core_is_refused(self):
+        core = next(tx for tx in self.record["transactions"] if tx.get("contractName") == "MetaVifi")
+        core["arguments"][1] = addr(0xBAD)
+        self.assertRefused(self.run_verify()[0], f"core.poolManager() is {PM}, the record says {addr(0xBAD)}")
+
     def test_a_config_without_a_limit_key_is_an_error_not_a_pass(self):
         (self.root / "config.toml").write_text(CONFIG.replace("rr_max", "rr_maximum"), encoding="utf-8")
         self.assertRefused(self.run_verify()[0], "constructor arguments: config.toml has no [core] rr_max")

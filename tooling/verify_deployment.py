@@ -628,6 +628,7 @@ def check_wiring(cast, root, record, names, errors):
     pool_manager = cast.call(core, "poolManager()(address)")[0]
     check_pointer(errors, "keeper.poolManager()", cast.call(keeper, "poolManager()(address)")[0], pool_manager,
                   "the core's is")
+    check_pointer(errors, "core.poolManager()", pool_manager, constructor_arguments(record, "MetaVifi")[1])
     usdc = constructor_arguments(record, "VifiUSDC")[1]
     check_pointer(errors, "core.usdc()", cast.call(core, "usdc()(address)")[0], usdc)
     check_pointer(errors, "keeper.usdc()", cast.call(keeper, "usdc()(address)")[0], usdc)
