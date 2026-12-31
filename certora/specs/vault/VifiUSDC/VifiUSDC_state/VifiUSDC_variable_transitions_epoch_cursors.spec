@@ -13,7 +13,7 @@ override function onMarkVifiKeeperCVL(env e) {
     mvMarkYieldEffectCVL();
 }
 
-// VU-VT-19: the shares the vault holds in escrow leave it only when an epoch is priced.
+// VU-VT-19: outside an upgrade, the shares the vault holds in escrow leave it only when an epoch is priced.
 rule vtVuTheVaultsOwnSharesFallOnlyAtPricing(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -29,7 +29,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "escrowed shares leave the vault only by the burn that prices an epoch");
 }
 
-// VU-VT-20: the share supply moves only by a deposit, a mint or an epoch pricing.
+// VU-VT-20: outside an upgrade, the share supply moves only by a deposit, a mint or an epoch pricing.
 rule vtVuShareSupplyMovesOnlyByADepositAMintOrAPricing(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;

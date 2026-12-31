@@ -27,7 +27,7 @@ override function mulDivRoundingCVL(mathint numerator, mathint multiplier, mathi
 
 // --- high_level ---
 
-// VU-HL-107: every call keeps an epoch's rounding under one unit per payout.
+// VU-HL-107: outside an upgrade, every call keeps an epoch's rounding under one unit per payout.
 // NOTE: The invariant on an epoch's claimed shares and delivered USDC, one call at a time and from the same bound. The
 // constructor's case, where every figure is zero, is the invariant's own run.
 rule hlVuEveryCallKeepsTheEpochRoundingUnderOneUnitPerPayout(env e, method f, calldataarg args, uint64 ep)

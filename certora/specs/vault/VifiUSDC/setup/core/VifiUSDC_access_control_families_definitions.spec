@@ -9,6 +9,7 @@ definition VU_PAUSE_EXEMPT_DOOR(method f) returns bool =
     || f.selector == sig:permit(address, address, uint256, uint256, uint8, bytes32, bytes32).selector;
 
 // The functions the governance does not gate: every function of the vault but the fee change and the retiming.
+// An upgrade answers to the core's upgrader and is out of the scene.
 definition VU_UNGATED_DOOR(method f) returns bool =
     f.selector == sig:deposit(uint256, address).selector
     || f.selector == sig:mint(uint256, address).selector

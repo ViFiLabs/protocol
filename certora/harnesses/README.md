@@ -114,7 +114,7 @@ Files:
 - `VifiKeeperEntry.sol`: the keeper as deployed, the file its scene compiles.
 - `VifiKeeperPayloadEncoder.sol`: builds the bytes the keeper's unlock callback decodes.
 - `VifiKeeperWitnessHarness.sol`: the keeper with the Issuer's seed witness readable.
-- `VifiUSDCHarness.sol`: the vault with its internal claim and queue views readable.
+- `VifiUSDCHarness.sol`: the vault with its internal claim and queue views readable, started as `initialize` leaves it.
 - `WaterfallLibAbsorbHarness.sol`: the loss waterfall's stages over one free registry.
 - `WaterfallLibBranchCopy.sol`: a mark's gain and loss steps, copied from WaterfallLib.
 - `WaterfallLibMarkBranchHarness.sol`: the mark harness with its gain step and its loss step as entries.

@@ -15,7 +15,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- variable_transitions ---
 
-// VU-VT-29: a priced epoch keeps its batch, cutoff time and eligible time, whatever is called.
+// VU-VT-29: outside an upgrade, a priced epoch keeps its batch, cutoff time and eligible time, whatever is called.
 rule vtVuAPricedEpochKeepsItsBatchAndItsTwoTimes(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;

@@ -164,7 +164,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "a queued fee leaves the queue only into the core's fee purse");
 }
 
-// VU-VT-12: the queued manager fees rise only by a deposit, mint, epoch pricing or fee change.
+// VU-VT-12: outside an upgrade, the queued manager fees rise only by a deposit, mint, epoch pricing or fee change.
 rule vtVuQueuedFeesRiseOnlyThroughAChargingCall(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -181,7 +181,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only a call that charges a fee queues one");
 }
 
-// VU-VT-13: the vault's outstanding obligation rises only when an epoch is priced.
+// VU-VT-13: outside an upgrade, the vault's outstanding obligation rises only when an epoch is priced.
 rule vtVuOutstandingObligationRisesOnlyThroughFulfilment(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -195,7 +195,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only pricing an epoch adds to what the vault owes");
 }
 
-// VU-VT-14: no call of the vault changes the USDC it holds.
+// VU-VT-14: outside an upgrade, no call of the vault changes the USDC it holds.
 rule vtVuNoCallChangesTheVaultsUsdcBalance(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -249,7 +249,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "an open epoch's earliest pricing time never moves");
 }
 
-// VU-VT-17: no call adds funding to any epoch but the settlement epoch it started with.
+// VU-VT-17: outside an upgrade, no call adds funding to any epoch but the settlement epoch it started with.
 // NOTE: The epoch after the settlement epoch is unpriced at the call, by the scene's invariant that none past it is.
 rule vtVuOnlyTheSettlementEpochIsFunded(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
@@ -284,7 +284,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(ratesZero => feesAfter <= feesBefore, "no fee is charged while every fee rate is zero");
 }
 
-// VU-ST-16: no call pays USDC out of two epochs.
+// VU-ST-16: outside an upgrade, no call pays USDC out of two epochs.
 // NOTE: Only the payout is read: a claim may still discharge the passed requests that cannot pay.
 rule stVuNoCallPaysOutOfTwoEpochs(env e, method f, calldataarg args, uint64 epA, uint64 epB)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {

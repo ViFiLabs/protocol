@@ -9,7 +9,7 @@ override function setupVifiUSDCModels() {
     setupVifiUSDCNeighbours();
 }
 
-// The admitted start of VU-RC-53's conf word for word: the scene's valid state, then the fee clock as the
+// The admitted start of VU-RC-53's conf word for word: the scene's valid state, then the fee clock as
 // initialize and _accrueTimeFees stamp it.
 override function setupVifiUSDCValidState(env e) {
     setupVifiUSDC(e);

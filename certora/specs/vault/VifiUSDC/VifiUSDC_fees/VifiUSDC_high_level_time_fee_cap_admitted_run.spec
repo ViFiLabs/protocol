@@ -7,7 +7,7 @@ override function setupVifiUSDCModels() {
     setupVifiUSDCNeighbours();
 }
 
-// The scene's valid-state setup word for word, then the fee clock as the initialize and _accrueTimeFees stamp
+// The scene's valid-state setup word for word, then the fee clock as initialize and _accrueTimeFees stamp
 // it, so a run does not start from a stamp the vault never holds.
 override function setupVifiUSDCValidState(env e) {
     setupVifiUSDC(e);

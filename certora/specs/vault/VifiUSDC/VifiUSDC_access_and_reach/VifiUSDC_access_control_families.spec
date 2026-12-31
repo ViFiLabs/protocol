@@ -34,6 +34,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
 
 // VU-AC-12: outside an upgrade, a caller the governance refuses completes no fee change, retiming or other gated call.
 // NOTE: The gated functions are every function the open list leaves out, today the fee change and the retiming.
+// An upgrade answers to the core's upgrader and is out of the scene.
 rule acVuACallerTheGovernanceRefusesCompletesOnlyAnUngatedDoor(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);

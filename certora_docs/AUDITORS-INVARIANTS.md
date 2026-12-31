@@ -596,7 +596,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   are floored (up to 1 raw unit). At zero supply a first deposit during an organic `rho` spike can lose (operational
   note).
 - **Enforcement:** `_markBeforePricing` (`VifiUSDC.sol:638-642`) marks yield first; conversions divide by unrounded
-  `liveNav` (`VifiUSDC.sol:478-489`).
+  `liveNav` (`VifiUSDC.sol:466-489`).
 
 #### INV-VAULT-4: NAV is never cached
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_high_level_calls/VifiUSDC_high_level_calls.spec#L265-L277) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_high_level_calls/VifiUSDC_high_level_calls.spec#L139-L154) (proved for the share conversion and the total assets, priced from the core's NAV as the call reads it; the other operations not stated)
