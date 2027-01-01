@@ -118,8 +118,6 @@ bytecode_hash = "none"
 ffi = true
 
 extra_output = ["storageLayout"]
-# tooling/verify_deployment.py names each immutable of the core from the AST in its artifact.
-ast = true
 
 # Lets revert-shape fuzz tests vm.expectRevert on reverts thrown from internal
 # library calls.

@@ -28,6 +28,7 @@ class UpgradeCast(fixtures.FakeCast):
         self.next_delay = 3600
 
     def set_word(self, slot, word):
+        """Writes one slot of the new logic's code."""
         code = bytearray.fromhex(self.codes[NEW][2:])
         code[17 + 32 * slot:49 + 32 * slot] = word.to_bytes(32, "big")
         self.codes[NEW] = "0x" + code.hex()
@@ -35,7 +36,8 @@ class UpgradeCast(fixtures.FakeCast):
     def build_with(self, getter, value):
         """A logic contract whose constructor got `value`: the getter reports it and the code holds it."""
         self.logic[getter] = value
-        self.set_word(SLOTS[getter], int(value, 16))
+        for slot in fixtures.places("MetaVifi", SLOTS[getter]):
+            self.set_word(slot, int(value, 16))
 
     def call(self, to, signature, *args):
         if to.lower() == NEW:
@@ -84,7 +86,16 @@ class UpgradeLogicTest(unittest.TestCase):
 
     def test_a_logic_contract_with_another_limit_is_refused(self):
         self.cast.set_word(5 + list(fixtures.LIMITS).index("i_pauseMax"), 86_400)
-        self.assertRefused(self.check(), "the core's i_pauseMax is 86400")
+        self.assertRefused(self.check(), f"MetaVifi {NEW}: code differs from the build at byte ")
+
+    def test_one_place_of_the_governance_with_another_address_is_refused(self):
+        self.cast.set_word(fixtures.places("MetaVifi", 0)[1], (1 << 160) | int(fixtures.addr(0xBAD), 16))
+        self.assertRefused(self.check(), f"MetaVifi {NEW}: code differs from the build at byte ")
+
+    def test_an_rpc_that_answers_with_the_deployed_code_does_not_pass_it(self):
+        self.cast.codes[NEW] = "0x6001600201"
+        self.cast.created_code = lambda where, initcode: self.cast.codes[where]
+        self.assertRefused(self.check(), f"MetaVifi {NEW}: code is 5 bytes, the build is ")
 
     def test_a_logic_contract_that_is_not_this_build_is_refused(self):
         self.cast.codes[NEW] += "00"

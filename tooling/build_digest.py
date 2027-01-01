@@ -14,7 +14,7 @@ from pathlib import Path
 from verify_deployment import ADAPTER_BUILDS, CONTRACTS, LIBRARIES, MAINNET_CHAIN_ID, find_artifact, masked
 
 # The adapter builds come from the verifier, so a venue adapter it accepts is always in the digest.
-DEPLOYED = LIBRARIES + CONTRACTS + ADAPTER_BUILDS + ("HookBeacon", "ssAMMHook", "VARQHook", "ViFiLens")
+DEPLOYED = LIBRARIES + CONTRACTS + ADAPTER_BUILDS + ("HookBeacon", "ViFiLens")
 
 
 def digest(root):

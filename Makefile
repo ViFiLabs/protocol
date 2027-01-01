@@ -146,7 +146,7 @@ COVERAGE_MIN ?= 95
 .PHONY: propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps propose-set-role-delays
 .PHONY: check-release check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
 .PHONY: check-inputs check-oracle-gate check-governance check-adapter check-float-amount verify-genesis
-.PHONY: check-build safe-tx-hash
+.PHONY: check-build check-upgrade safe-tx-hash
 .PHONY: check-lp-password check-lp-sender
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
@@ -293,7 +293,7 @@ clean:
 # Refuse an input that is not the shape it claims before a recipe expands it. See tooling/check_inputs.py.
 export CHAIN_ID CURRENCY FLOAT_AMOUNT SSAMM_SALT VARQ_SALT RELEASE_COMMIT SOURCE_COMMIT LP_ACCOUNT
 export RPC_URL
-export CHECK_RPC_URL LOG_QUERY_SIZE BUILD_DIGEST BATCH SAFE_NONCE
+export CHECK_RPC_URL LOG_QUERY_SIZE BUILD_DIGEST BATCH SAFE_NONCE UPGRADE
 export USDC ADAPTER VENUE VAULT SSAMM_HOOK VARQ_HOOK GOVERNANCE STRATEGY LP_VAULT ORACLE_GATE CORE KEEPER
 check-inputs:
 	@python3 tooling/check_inputs.py
@@ -449,6 +449,14 @@ VERIFY = python3 tooling/verify_deployment.py --chain "$(CHAIN_ID)" --cast "$(CA
 
 verify-genesis: check-inputs check-build check-rpc
 	@$(VERIFY) --replay-events
+
+# Run from the new release tag, before an upgrade is queued and again before it runs: the planned logic takes the
+# place of the live one, and the whole check runs. UPGRADE=<Name>:<0xLogic>[:<0xData>],... in the order of the calls.
+UPGRADE ?=
+check-upgrade: check-inputs check-build check-rpc
+	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<core proxy address>"; exit 1; }
+	@test -n "$(UPGRADE)" || { echo "error: UPGRADE unset - pass UPGRADE=<Name>:<0xLogic>[:<0xData>],..."; exit 1; }
+	@$(VERIFY) --replay-events --core "$(CORE)" --upgrade "$(UPGRADE)" --forge "$(FORGE)"
 
 check-core: check-inputs
 	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<core proxy address, the ERC1967Proxy over MetaVifi> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }

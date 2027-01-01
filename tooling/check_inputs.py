@@ -14,6 +14,10 @@ ADDRESS = r"0x[0-9a-fA-F]{40}"
 ADDRESSES = ("USDC", "ADAPTER", "VENUE", "VAULT", "SSAMM_HOOK", "VARQ_HOOK", "GOVERNANCE", "STRATEGY", "LP_VAULT",
              "ORACLE_GATE", "CORE", "KEEPER")
 RULES = {name: rf"({ADDRESS})?" for name in ADDRESSES}
+# Comma separated. Each entry is a contract and its new logic. A proxy entry may add the call that runs with it.
+ONE_UPGRADE = (rf"(?:(?:MetaVifi|OracleGate|OracleZk|VifiUSDC):{ADDRESS}(?::0x(?:[0-9a-fA-F]{{2}})*)?"
+               rf"|(?:ssAMMHook|VARQHook|vpAMMHook):{ADDRESS})")
+RULES["UPGRADE"] = rf"({ONE_UPGRADE}(,{ONE_UPGRADE})*)?"
 RULES.update({
     "CHAIN_ID": r"[0-9]{1,20}",
     "CURRENCY": r"[a-z0-9_-]{1,32}",

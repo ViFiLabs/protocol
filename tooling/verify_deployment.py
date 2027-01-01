@@ -2,19 +2,28 @@
 
 The trust anchor is this checkout. The tagged source builds the artifacts in out/, and the genesis record
 names what was deployed. An address is accepted only when it is in that record and its code is what the
-artifact says it should be. A look-alike contract at another address fails both tests. The third-party
+artifact says it should be. A look-alike contract at another address fails both tests. The logic contract behind
+a proxy or a hook beacon is the exception, because an upgrade replaces it: it is read from the proxy or the beacon,
+and a note says when genesis did not create it. Its code, immutables included, must be what the build's constructor
+returns there with the arguments of this deployment, so the RPC must take an eth_call with a state override. The third-party
 addresses the contracts were built over (USDC, the PoolManager, Permit2, the Reclaim verifier) must also equal
 the constants this checkout pins in script/helpers/Addresses.sol, so a genesis over look-alikes cannot agree
 with its own record and pass.
+
+With --upgrade, the planned logic contracts take the place of the live ones, so the whole check runs against them
+before the upgrade is queued and before it runs. It then also reads the upgrade timelock for operations that wait
+there, and compares the storage layout with the genesis release and each later one.
 """
 
 import argparse
+import itertools
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+import check_storage_layout as layout
 from check_event_surface import strip_comments
 
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}\Z")
@@ -47,11 +56,17 @@ PINNED_DEPENDENCIES = {
     84532: {"usdc": None, "pool_manager": "POOL_MANAGER_BASE_SEPOLIA", "permit2": "PERMIT2",
             "reclaim_verifier": "RECLAIM_VERIFIER_BASE_SEPOLIA"},
 }
-CONTRACTS = ("VifiGovernance", "MetaVifi", "TimelockController", "vpAMMHook", "ViFiFactory", "VifiKeeper", "VifiUSDC",
-             "OracleGate", "OracleZk")
+CONTRACTS = ("VifiGovernance", "MetaVifi", "TimelockController", "vpAMMHook", "ssAMMHook", "VARQHook", "ViFiFactory",
+             "VifiKeeper", "VifiUSDC", "OracleGate", "OracleZk")
 # The contracts behind an ERC-1967 proxy. Past deployed(), such a name means the address callers use, which is the
 # proxy's. The record calls the logic contract by the name, so that address is kept under its own name.
 PROXIED = ("MetaVifi", "OracleGate", "OracleZk", "VifiUSDC")
+# The contracts an upgrade can replace, as UPGRADE names them.
+UPGRADEABLE = ("MetaVifi", "ssAMMHook", "VARQHook", "vpAMMHook", "OracleGate", "OracleZk", "VifiUSDC")
+# Each hook with the factory getter of its HookBeacon. The factory has none for the vpAMM beacon.
+HOOKS = {"ssAMMHook": "ssammBeacon", "VARQHook": "varqBeacon", "vpAMMHook": None}
+# upgradeToAndCall(address,bytes) and upgradeTo(address), which the data of an upgrade may not call.
+UPGRADE_SELECTORS = ("0x4f1ef286", "0x3659cfe6")
 # A proxy that the construction of another proxy creates, and that other one. The record gives it no arguments.
 CREATED_BY = {"OracleZk": "OracleGate"}
 IMPLEMENTATION = "MetaVifiImplementation"
@@ -66,20 +81,18 @@ INITIALIZABLE_SLOT = "0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c
 # The venue cap ramp: the fifth member of the registry at slot 21, one word per bound.
 RAMP_SLOT = 25
 RAMP_KEYS = ("initial_bps", "step_bps", "ceiling_bps", "window")
-# Core immutable -> (table, key) of config.toml, for every number the core's constructor takes. The code comparison
-# masks immutables and the core has no getter for these, so they are read out of the deployed logic code.
-CORE_LIMITS = {
-    "i_rrMax": ("core", "rr_max"),
-    "i_pauseMax": ("governance.windows", "pause_max"),
-    "i_defendWindow": ("governance.windows", "defend_window"),
-    "i_defendCapBps": ("governance.caps", "defend_cap_bps"),
-    "i_thetaMinFloor": ("termination", "theta_min_floor"),
-    "i_thetaMinCeiling": ("termination", "theta_min_ceiling"),
-    "i_graceWindow": ("termination", "grace_window"),
-    "i_graceWindowFloor": ("termination", "grace_window_floor"),
-    "i_graceWindowCeiling": ("termination", "grace_window_ceiling"),
-    "i_pendingLossWindow": ("governance.windows", "pending_loss_window"),
-}
+# The config.toml (table, key) of each number MetaVifi's constructor takes after the governance, in its order.
+CORE_ARGUMENTS = (
+    ("governance.windows", "pause_max"),
+    ("governance.windows", "defend_window"),
+    ("governance.caps", "defend_cap_bps"),
+    ("termination", "theta_min_floor"),
+    ("termination", "theta_min_ceiling"),
+    ("termination", "grace_window"),
+    ("termination", "grace_window_floor"),
+    ("termination", "grace_window_ceiling"),
+    ("governance.windows", "pending_loss_window"),
+)
 # The shortest upgrade delay the deploy accepts on Base mainnet, as in script/helpers/Deploy.sol.
 MIN_MAINNET_UPGRADE_DELAY = 7 * 24 * 3600
 # RoleGranted(bytes32,address,address) and RoleRevoked(bytes32,address,address), which the timelock emits.
@@ -116,6 +129,11 @@ ADDRESS_CEILING = 2 ** 160
 # forge puts the checkout's absolute path into the remappings of nested libraries, so the hash differs between
 # two checkouts that compile the same opcodes. It is masked, also inside embedded creation code.
 METADATA_HASH = re.compile(r"(a264697066735822)[0-9a-f]{68}(64736f6c6343)")
+# CallScheduled(bytes32,uint256,address,uint256,bytes,bytes32,uint256), which the timelock emits for each call it queues.
+CALL_SCHEDULED = "0x4cf4410cc57040e44862ef0f45f3dd5a5e02db8eb8add648d4b0e236f1d07dca"
+# The contract that forge sends each CREATE2 deployment through: the salt, then the initcode.
+CREATE2_DEPLOYER = "0x4e59b44847b379578588920ca78fbf26c0b4956c"
+ZERO_WORD = "0x" + "0" * 64
 # Blocks per eth_getLogs request. A paid provider takes this; the public Base endpoints take 200 at most.
 LOG_QUERY_SIZE = 10_000
 
@@ -151,6 +169,22 @@ class Cast:
         except (subprocess.CalledProcessError, OSError):
             raise ValueError(f"chain read failed: cast {parts[0]} {' '.join(parts[1:3])}") from None
 
+    def _local(self, *parts):
+        """A cast command that reads no chain."""
+        try:
+            return subprocess.run([self._cast, *parts], check=True, capture_output=True, text=True).stdout.strip()
+        except (subprocess.CalledProcessError, OSError):
+            raise ValueError(f"cast {parts[0]} failed") from None
+
+    def keccak(self, data):
+        return self._local("keccak", data)
+
+    def calldata(self, signature, *args):
+        return self._local("calldata", signature, *args)
+
+    def decode(self, signature, data):
+        return self._local("decode-calldata", signature, data).splitlines()
+
     def _at(self):
         return ("--block", str(self.block)) if self.block is not None else ()
 
@@ -169,12 +203,21 @@ class Cast:
     def code(self, to):
         return self._run("code", to, *self._at())
 
+    def created_code(self, where, initcode):
+        """What `initcode` returns when it runs as the code of `where` over empty storage."""
+        block = "latest" if self.block is None else hex(self.block)
+        params = [{"to": where, "data": "0x"}, block, {where: {"code": initcode, "state": {}}}]
+        return json.loads(self._run("rpc", "--raw", "eth_call", json.dumps(params)))
+
     def storage(self, to, slot):
         return self._run("storage", to, str(slot), *self._at())
 
     def receipt(self, tx_hash, field):
         # --async: without it cast waits for a transaction the chain has never seen.
         return self._run("receipt", tx_hash, field, "--async")
+
+    def transaction(self, tx_hash, field):
+        return self._run("tx", tx_hash, field)
 
     def receipt_logs(self, tx_hash):
         return [_log(entry) for entry in json.loads(self._run("receipt", tx_hash, "--json", "--async"))["logs"]]
@@ -208,7 +251,7 @@ class CrossCheckedCast:
         def read(*args):
             answers = [getattr(cast, name)(*args) for cast in self._casts]
             if any(answer != answers[0] for answer in answers[1:]):
-                raise ValueError(f"the RPCs disagree on {name} {' '.join(str(arg) for arg in args[:2])}")
+                raise ValueError(f"the RPCs disagree on {name} {' '.join(str(arg)[:66] for arg in args[:2])}")
             return answers[0]
         return read
 
@@ -265,14 +308,25 @@ def check_complete(record, chain):
             raise ValueError("record belongs to another chain")
 
 
+def create2_address(cast, tx_hash):
+    """The address that a CREATE2 transaction created, from what it sent. Its receipt has no contract address."""
+    if address(cast.transaction(tx_hash, "to")) != CREATE2_DEPLOYER:
+        raise ValueError(f"the CREATE2 transaction {tx_hash} was not sent to {CREATE2_DEPLOYER}")
+    sent = cast.transaction(tx_hash, "input")
+    salt, initcode = sent[2:66], sent[66:]
+    preimage = "0xff" + CREATE2_DEPLOYER[2:] + salt + cast.keccak("0x" + initcode)[2:]
+    return "0x" + cast.keccak(preimage)[-40:]
+
+
 def check_receipts(cast, record, errors):
-    """The record is a file; the chain is the authority. Each CREATE must be a mined, successful transaction
-    that created the address the record names. (A CREATE2 through the proxy has no contract address in its receipt.)"""
+    """The record is a file; the chain is the authority. Each CREATE and CREATE2 must be a mined, successful
+    transaction that created the address the record names."""
     for tx in record["transactions"]:
-        if tx.get("transactionType") != "CREATE":
+        kind = tx.get("transactionType")
+        if kind not in ("CREATE", "CREATE2"):
             continue
         name = tx.get("contractName")
-        created = cast.receipt(tx["hash"], "contractAddress")
+        created = cast.receipt(tx["hash"], "contractAddress") if kind == "CREATE" else create2_address(cast, tx["hash"])
         if address(created) != address(tx["contractAddress"]):
             errors.append(f"{name}: the receipt of {tx['hash']} created {created}, the record says {tx['contractAddress']}")
         if cast.receipt(tx["hash"], "status").split()[0].lower() not in ("true", "1", "0x1"):
@@ -354,17 +408,22 @@ def immutable_spans(artifact):
     return [(span["start"], span["length"]) for spans in refs.values() for span in spans]
 
 
-def expected_code(artifact, libraries):
-    """The artifact's runtime code with library slots linked, and immutable slots and the metadata hash zeroed."""
-    deployed_code = artifact["deployedBytecode"]
-    text = masked(deployed_code["object"])[2:]
-    for names in deployed_code.get("linkReferences", {}).values():
+def linked(text, references, libraries):
+    """The hex of a build's code, without 0x, with each library slot filled."""
+    for names in references.values():
         for name, spans in names.items():
             if name not in libraries:
                 raise ValueError(f"no recorded address for library {name}")
             for span in spans:
                 start = span["start"] * 2
                 text = text[:start] + libraries[name][2:] + text[start + span["length"] * 2:]
+    return text
+
+
+def expected_code(artifact, libraries):
+    """The artifact's runtime code with library slots linked, and immutable slots and the metadata hash zeroed."""
+    deployed_code = artifact["deployedBytecode"]
+    text = linked(masked(deployed_code["object"])[2:], deployed_code.get("linkReferences", {}), libraries)
     code = bytearray.fromhex(text)
     for start, length in immutable_spans(artifact):
         code[start:start + length] = bytes(length)
@@ -384,6 +443,10 @@ def code_difference(onchain_hex, artifact, libraries, self_address=None):
         for start, length in spans:
             if bytes(actual[start:start + length]) != bytes(length - 20) + bytes.fromhex(self_address[2:]):
                 return "library does not hold its own address"
+    # The compiler writes one value into every place of an immutable.
+    for places in artifact["deployedBytecode"].get("immutableReferences", {}).values():
+        if len({bytes(actual[span["start"]:span["start"] + span["length"]]) for span in places}) != 1:
+            return "an immutable holds another value in one of its places"
     for start, length in spans:
         actual[start:start + length] = bytes(length)
     if bytes(actual) != expected:
@@ -400,6 +463,54 @@ def check_code(cast, root, name, where, libraries, errors, self_address=None):
     reason = code_difference(onchain, find_artifact(root, name), libraries, self_address)
     if reason:
         errors.append(f"{name} {where}: {reason}")
+
+
+def core_arguments(config_text, usdc, pool_manager, governance, upgrader):
+    """MetaVifi's constructor arguments, its termination bounds inline."""
+    numbers = [config_number(config_text, table, key) for table, key in CORE_ARGUMENTS]
+    return [usdc, pool_manager, config_number(config_text, "core", "rr_max"), governance, *numbers, upgrader]
+
+
+def logic_arguments(record, config_text, names):
+    """The constructor arguments of each upgradeable logic contract: the addresses of the genesis record and the
+    numbers of config.toml."""
+    core, governance = names["MetaVifi"], names["VifiGovernance"]
+    usdc = address(constructor_arguments(record, "VifiUSDC")[1])
+    pool_manager = address(constructor_arguments(record, "MetaVifi")[1])
+    arguments = dict.fromkeys(UPGRADEABLE, [core])
+    arguments["MetaVifi"] = core_arguments(config_text, usdc, pool_manager, governance, names["TimelockController"])
+    arguments["VifiUSDC"] = [core, usdc, governance]
+    return arguments
+
+
+def check_logic(cast, root, name, where, arguments, libraries, errors):
+    """The code at `where` is what this build's constructor returns there with `arguments`, immutables included.
+
+    The constructor runs in an eth_call as the code of `where`, so it takes `where` for its own address. Every
+    argument is one static ABI word.
+    """
+    onchain = cast.code(where)
+    if onchain in ("", "0x", "0x0"):
+        errors.append(f"{name} {where} has no code")
+        return
+    creation = find_artifact(root, name)["bytecode"]
+    words = "".join(format(int(value, 16) if isinstance(value, str) else value, "064x") for value in arguments)
+    initcode = "0x" + linked(creation["object"][2:], creation.get("linkReferences", {}), libraries) + words
+    try:
+        built = cast.created_code(where, initcode)
+    except ValueError:
+        errors.append(f"{name} {where}: the constructor of this build returns no code there. It reverts, or the RPC "
+                      "takes no state override")
+        return
+    actual, expected = masked(onchain), masked(built)
+    if len(actual) != len(expected):
+        errors.append(f"{name} {where}: code is {len(actual) // 2 - 1} bytes, the build is {len(expected) // 2 - 1}")
+    elif actual != expected:
+        offset = next(i for i in range(2, len(actual), 2) if actual[i:i + 2] != expected[i:i + 2]) // 2 - 1
+        errors.append(f"{name} {where}: code differs from the build at byte {offset}")
+    else:
+        # The call above proves the immutables. The artifact proves the other bytes with no call to the RPC.
+        check_code(cast, root, name, where, libraries, errors)
 
 
 # Wiring and roles -----------------------------------------------------------------------------------------
@@ -444,11 +555,37 @@ def storage_address(cast, root, core, label):
     return "0x" + format((word >> (8 * int(entry["offset"]))) & (2 ** 160 - 1), "040x")
 
 
-def check_door(cast, root, factory, names, errors):
-    """The factory's vpAMM hook is a proxy that a HookBeacon of this build lists. That beacon obeys the core,
-    holds its PoolManager and runs the recorded logic."""
+def slot_address(cast, where, slot):
+    return "0x" + format(int(cast.storage(where, slot), 16) % 2 ** 160, "040x")
+
+
+def hook_beacon(cast, factory, getter):
+    """The HookBeacon that the factory getter names, or for None the beacon slot of the factory's vpAMM hook."""
+    if getter:
+        return address(cast.call(factory, f"{getter}()(address)")[0])
     door = address(cast.call(factory, "vpammHook()(address)")[0])
-    beacon = "0x" + format(int(cast.storage(door, BEACON_SLOT), 16) % 2**160, "040x")
+    return slot_address(cast, door, BEACON_SLOT)
+
+
+def upgrade_holders(cast, names, errors):
+    """Each upgradeable contract to the address that names its live logic: its proxy, or a hook's beacon."""
+    holders = {name: names[name] for name in PROXIED}
+    for hook, getter in HOOKS.items():
+        beacon = section(errors, hook, hook_beacon, cast, names["ViFiFactory"], getter)
+        if beacon:
+            holders[hook] = beacon
+    return holders
+
+
+def live_logic(cast, name, holder):
+    if name in HOOKS:
+        return address(cast.call(holder, "implementation()(address)")[0])
+    return address(slot_address(cast, holder, IMPLEMENTATION_SLOT))
+
+
+def check_beacon(cast, root, hook, beacon, names, errors):
+    """The beacon is a HookBeacon of this build that obeys the core and holds its PoolManager, and the vpAMM one
+    lists the hook that the factory names."""
     reasons = []
     check_code(cast, root, "HookBeacon", beacon, {}, reasons)
     if reasons:
@@ -458,10 +595,22 @@ def check_door(cast, root, factory, names, errors):
     core = names["MetaVifi"]
     held = {core, cast.call(core, "poolManager()(address)")[0]}
     check_immutable_addresses(cast, root, "HookBeacon", beacon, held, errors)
-    check_pointer(errors, "the vpAMM beacon's logic", cast.call(beacon, "implementation()(address)")[0],
-                  names["vpAMMHook"])
-    if cast.call(beacon, "isProxy(address)(bool)", door)[0] != "true":
-        errors.append(f"factory.vpammHook() is {door}, which the beacon {beacon} does not list")
+    if hook == "vpAMMHook":
+        door = address(cast.call(names["ViFiFactory"], "vpammHook()(address)")[0])
+        if cast.call(beacon, "isProxy(address)(bool)", door)[0] != "true":
+            errors.append(f"factory.vpammHook() is {door}, which the beacon {beacon} does not list")
+
+
+def linked_libraries(cast, root, logic):
+    """Name to address of each library as the core's logic contract at `logic` links it."""
+    code = cast.code(logic)
+    found = {}
+    for libraries in find_artifact(root, "MetaVifi")["deployedBytecode"].get("linkReferences", {}).values():
+        for name, spans in libraries.items():
+            # The code comparison fails when another place of the same library holds another address.
+            start = 2 + 2 * spans[0]["start"]
+            found[name] = address("0x" + code[start:start + 40])
+    return found
 
 
 def check_wiring(cast, root, record, names, errors):
@@ -472,22 +621,18 @@ def check_wiring(cast, root, record, names, errors):
     check_pointer(errors, "core vault slot", storage_address(cast, root, core, "vault"), names["VifiUSDC"])
     check_pointer(errors, "keeper.metaVifi()", cast.call(keeper, "metaVifi()(address)")[0], core)
     check_pointer(errors, "keeper.factory()", cast.call(keeper, "factory()(address)")[0], factory)
-    check_door(cast, root, factory, names, errors)
     check_pointer(errors, "gate.zk()", cast.call(names["OracleGate"], "zk()(address)")[0], names["OracleZk"])
     check_pointer(errors, "zk.gate()", cast.call(names["OracleZk"], "gate()(address)")[0], names["OracleGate"])
     check_pointer(errors, "factory.meta()", cast.call(factory, "meta()(address)")[0], core)
     check_pointer(errors, "factory.oracleGate()", cast.call(factory, "oracleGate()(address)")[0], names["OracleGate"])
-    check_pointer(errors, "vpAMMHook.metaVifi()", cast.call(names["vpAMMHook"], "metaVifi()(address)")[0], core)
     pool_manager = cast.call(core, "poolManager()(address)")[0]
     check_pointer(errors, "keeper.poolManager()", cast.call(keeper, "poolManager()(address)")[0], pool_manager,
                   "the core's is")
-    check_pointer(errors, "vpAMMHook.poolManager()", cast.call(names["vpAMMHook"], "poolManager()(address)")[0],
-                  pool_manager, "the core's is")
+    check_pointer(errors, "core.poolManager()", pool_manager, constructor_arguments(record, "MetaVifi")[1])
     usdc = constructor_arguments(record, "VifiUSDC")[1]
     check_pointer(errors, "core.usdc()", cast.call(core, "usdc()(address)")[0], usdc)
     check_pointer(errors, "keeper.usdc()", cast.call(keeper, "usdc()(address)")[0], usdc)
     check_pointer(errors, "vault.asset()", cast.call(names["VifiUSDC"], "asset()(address)")[0], usdc)
-    check_gate_doors(cast, root, names, errors)
 
 
 def pinned_dependencies(root, chain):
@@ -527,8 +672,8 @@ def check_pins(cast, root, chain, names, errors, notes):
 def immutable_addresses(onchain_hex, artifact, where):
     """The address-shaped words in the immutable slots of the code at `where`.
 
-    A slot holds a 32-byte word. A word below 2**64 is a number, one at or above 2**160 is a hash or a short string,
-    and neither can be an address, so a contract that also keeps those still reads cleanly.
+    A slot holds a 32-byte word. A word below 2**64 is a number. The contracts read here hold no hash and no
+    string, so a word at or above 2**160 is an address with bits above it, which a call would drop.
     """
     code = bytes.fromhex(onchain_hex[2:])
     found = set()
@@ -536,7 +681,9 @@ def immutable_addresses(onchain_hex, artifact, where):
         if start + length > len(code):
             raise ValueError(f"{where} is shorter than its immutable slots")
         word = int.from_bytes(code[start:start + length], "big")
-        if ADDRESS_FLOOR <= word < ADDRESS_CEILING:
+        if word >= ADDRESS_CEILING:
+            raise ValueError(f"{where} holds an immutable with bits above an address")
+        if word >= ADDRESS_FLOOR:
             found.add("0x" + format(word, "040x"))
     return found
 
@@ -544,10 +691,8 @@ def immutable_addresses(onchain_hex, artifact, where):
 def check_immutable_addresses(cast, root, name, where, expected, errors):
     """The addresses a contract holds as immutables are exactly `expected`.
 
-    The code comparison masks immutables and some have no getter (the authority of the gate, the keeper and the
-    vault), so the values are read out of the deployed code. `expected` is built from what the other getters
-    report. All but one immutable of each contract is then pinned by a getter, so the set can only match when the
-    one without a getter holds the address it should.
+    The code comparison masks immutables and some have no getter, so the values are read out of the deployed code.
+    `expected` is built from what other contracts report. A set does not prove which slot holds which value.
     """
     found = immutable_addresses(cast.code(where), find_artifact(root, name), where)
     expected = {address(value) for value in expected}
@@ -557,39 +702,12 @@ def check_immutable_addresses(cast, root, name, where, expected, errors):
         errors.append(f"{name} {where} does not hold {missing} as an immutable")
 
 
-def check_immutables(cast, root, names, errors):
-    """The authority and every other address immutable of the gate, the oracle, the keeper and the vault."""
-    core, governance = names["MetaVifi"], names["VifiGovernance"]
-    usdc = cast.call(core, "usdc()(address)")[0]
-    pool_manager = cast.call(core, "poolManager()(address)")[0]
-    permit2 = cast.call(names["VifiKeeper"], "permit2()(address)")[0]
-    keeper = {pool_manager, core, names["ViFiFactory"], permit2, usdc, governance}
-    section(errors, "VifiKeeper", check_immutable_addresses, cast, root, "VifiKeeper", names["VifiKeeper"], keeper,
-            errors)
-    # Each logic contract also holds its own address, which the upgrade guard compares against.
-    for name, values in (("MetaVifi", {governance, usdc, pool_manager, names["TimelockController"]}),
-                         ("OracleGate", {governance, core, pool_manager}), ("OracleZk", {core, pool_manager}),
-                         ("VifiUSDC", {usdc, core, governance, pool_manager})):
-        logic = names[CODE_AT[name]]
-        section(errors, name, check_immutable_addresses, cast, root, name, logic, values | {logic}, errors)
-
-
-def immutable_declarations(artifact):
-    """AST id to (name, type) for each immutable the artifact's own source file declares. solc keys
-    immutableReferences by that id."""
-    tree = artifact.get("ast")
-    if not tree:
-        raise ValueError("the build artifact has no AST: build with ast = true in foundry.toml (make compile)")
-    found, pending = {}, [tree]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, list):
-            pending.extend(node)
-        elif isinstance(node, dict):
-            if node.get("nodeType") == "VariableDeclaration" and node.get("mutability") == "immutable":
-                found[str(node["id"])] = (node["name"], node["typeDescriptions"]["typeString"])
-            pending.extend(node.values())
-    return found
+def check_keeper_immutables(cast, root, names, errors):
+    """The authority and every other address immutable of the keeper."""
+    core = names["MetaVifi"]
+    held = {core, names["ViFiFactory"], names["VifiGovernance"], cast.call(core, "usdc()(address)")[0],
+            cast.call(core, "poolManager()(address)")[0], cast.call(names["VifiKeeper"], "permit2()(address)")[0]}
+    check_immutable_addresses(cast, root, "VifiKeeper", names["VifiKeeper"], held, errors)
 
 
 def config_number(config_text, table, key):
@@ -599,54 +717,14 @@ def config_number(config_text, table, key):
     return int(value.strip('"').replace("_", ""))
 
 
-def check_core_limits(cast, root, config_text, where, errors, notes):
-    """Every number built into the logic contract at `where` is the one config.toml gives."""
-    artifact = find_artifact(root, "MetaVifi")
-    declared = immutable_declarations(artifact)
-    references = artifact["deployedBytecode"].get("immutableReferences", {})
-    code = bytes.fromhex(cast.code(where)[2:])
-
-    def words(identifier):
-        found = set()
-        for span in references[identifier]:
-            end = span["start"] + span["length"]
-            if end > len(code):
-                raise ValueError(f"{where} is shorter than its immutable slots")
-            found.add(int.from_bytes(code[span["start"]:end], "big"))
-        return found
-
-    numbers = {name: identifier for identifier, (name, kind) in declared.items()
-               if kind != "address" and not kind.startswith("contract ")}
-    for name in sorted(set(numbers) - set(CORE_LIMITS)):
-        errors.append(f"the core's {name} has no config.toml key in CORE_LIMITS, so nothing checks it")
-    for name, (table, key) in CORE_LIMITS.items():
-        if name not in numbers:
-            errors.append(f"the build declares no {name}, so [{table}] {key} is not checked")
-        elif numbers[name] not in references:
-            notes.append(f"the core's code holds no copy of {name}: only the constructor reads it")
-        else:
-            wanted, actual = config_number(config_text, table, key), words(numbers[name])
-            if actual != {wanted}:
-                errors.append(f"the core's {name} is {', '.join(str(word) for word in sorted(actual))}, config.toml "
-                              f"gives [{table}] {key} = {wanted}")
-    # The one immutable declared outside MetaVifi.sol is the upgrade guard's copy of the logic contract's address.
-    for identifier in references:
-        if identifier not in declared and words(identifier) != {int(where, 16)}:
-            errors.append(f"the core at {where} holds an immutable that MetaVifi.sol does not declare")
-
-
-def check_initialized(cast, where, label, errors):
-    """initialize ran once. A proxy built without it lets anyone call it."""
+def check_initialized(cast, where, label, errors, notes):
+    """initialize ran. A proxy built without it lets anyone call it. A migration raises the version, and it stays
+    raised when an upgrade returns to earlier logic."""
     version = int(cast.storage(where, INITIALIZABLE_SLOT), 16) % 2**64
-    if version != 1:
-        errors.append(f"{label}'s initialized version is {version}, expected 1")
-
-
-def check_proxy(cast, names, name, label, errors):
-    """The proxy runs the recorded logic contract and is initialized."""
-    word = int(cast.storage(names[name], IMPLEMENTATION_SLOT), 16)
-    check_pointer(errors, f"{label}'s implementation", "0x" + format(word, "040x"), names[CODE_AT[name]])
-    check_initialized(cast, names[name], label, errors)
+    if version == 0:
+        errors.append(f"{label}'s initialized version is 0, expected 1")
+    elif version > 1:
+        notes.append(f"{label}'s initialized version is {version}")
 
 
 def check_ramp(cast, config_text, core, errors):
@@ -675,15 +753,11 @@ def check_vault(cast, config_text, vault, errors):
 
 
 def check_upgrade(cast, config_text, chain, names, errors, notes):
-    """Each proxy runs the recorded logic contract, and only the timelock, the core's upgrader, can replace it.
-
-    An upgraded proxy fails the first check until this tool reads the record of the upgrade.
-    """
+    """Each proxy is initialized, and only the timelock, the core's upgrader, can replace its logic."""
     core, timelock = names["MetaVifi"], names["TimelockController"]
-    check_proxy(cast, names, "MetaVifi", "the proxy", errors)
-    check_proxy(cast, names, "OracleGate", "the OracleGate proxy", errors)
-    check_proxy(cast, names, "OracleZk", "the OracleZk proxy", errors)
-    check_proxy(cast, names, "VifiUSDC", "the VifiUSDC proxy", errors)
+    for name in PROXIED:
+        label = "the proxy" if name == "MetaVifi" else f"the {name} proxy"
+        check_initialized(cast, names[name], label, errors, notes)
     check_pointer(errors, "core.upgrader()", cast.call(core, "upgrader()(address)")[0], timelock)
     check_ramp(cast, config_text, core, errors)
     delay = int(cast.call(timelock, "getMinDelay()(uint256)")[0].split()[0])
@@ -723,6 +797,17 @@ def check_timelock_roles(cast, record, config_text, chain, names, errors):
                 errors.append(f"{label} holds the timelock's {labels[role]}")
 
 
+def genesis_events(cast, record, name, where, granted):
+    """The events of the recorded `name` since its creation. Genesis grants roles there, so an answer without a
+    grant is not complete and proves nothing."""
+    created = next(tx["hash"] for tx in record["transactions"]
+                   if tx.get("contractName") == name and tx.get("transactionType") == "CREATE")
+    logs = cast.logs(where, int(cast.receipt(created, "blockNumber").split()[0], 0))
+    if not any(log["topics"][0] == granted for log in logs):
+        raise ValueError(f"the RPC gave no role grant of {name} since genesis: its answer is not complete")
+    return logs
+
+
 def check_timelock_events(cast, record, config_text, chain, names, errors):
     """Replay the timelock's events, because AccessControl cannot list role members.
 
@@ -735,10 +820,8 @@ def check_timelock_events(cast, record, config_text, chain, names, errors):
     expected, labels = timelock_members(cast, config_text, chain, names)
     timelock = names["TimelockController"]
     genesis = {tx["hash"].lower() for tx in record["transactions"]}
-    created = next(tx["hash"] for tx in record["transactions"]
-                   if tx.get("contractName") == "TimelockController" and tx.get("transactionType") == "CREATE")
     members, outside = {}, set()
-    for log in cast.logs(timelock, int(cast.receipt(created, "blockNumber").split()[0], 0)):
+    for log in genesis_events(cast, record, "TimelockController", timelock, TIMELOCK_ROLE_GRANTED):
         tx = log["transactionHash"]
         if tx not in genesis and tx not in outside:
             outside.add(tx)
@@ -771,6 +854,9 @@ def check_proof_requests(cast, root, record, chain, names, errors, notes):
     created = next(tx["hash"] for tx in record["transactions"]
                    if tx.get("contractName") == "OracleGate" and tx.get("transactionType") == "CREATE")
     logs = cast.logs(zk, int(cast.receipt(created, "blockNumber").split()[0], 0))
+    # Genesis creates the OracleZk proxy, and its creation emits.
+    if not any(log["address"] == zk for log in logs):
+        raise ValueError("the RPC gave no event of OracleZk since genesis: its answer is not complete")
     currencies = list(dict.fromkeys(log["topics"][1] for log in logs
                                     if log["address"] == zk and log["topics"][0] == PROOF_REQUEST_BOUND))
     for currency in currencies:
@@ -800,7 +886,7 @@ def report_delays(cast, governance, config_text, chain, notes):
     notes.append(f"{line}; role grant delay: {', '.join(grants)}")
 
 
-def check_gate_doors(cast, root, names, errors):
+def check_gate_doors(cast, root, names, errors, missing=None):
     identifiers = find_artifact(root, "OracleGate").get("methodIdentifiers", {})
     governance, gate = names["VifiGovernance"], names["OracleGate"]
     curator = int(cast.call(governance, "CURATOR_ROLE()(uint64)")[0].split()[0])
@@ -811,8 +897,10 @@ def check_gate_doors(cast, root, names, errors):
             if len(selectors) != 1:
                 raise ValueError(f"the OracleGate build has no single {door}")
             actual = cast.call(governance, "getTargetFunctionRole(address,bytes4)(uint64)", gate, "0x" + selectors[0])[0]
-            if int(actual.split()[0]) != role:
-                errors.append(f"OracleGate.{door} maps to role {actual}, not the {holder}'s {role}")
+            held = int(actual.split()[0])
+            if held != role:
+                (errors if held or missing is None else missing).append(
+                    f"OracleGate.{door} maps to role {actual}, not the {holder}'s {role}")
 
 
 def role_table(root):
@@ -839,12 +927,13 @@ def role_table(root):
     return rows
 
 
-def check_role_table(cast, root, governance, targets, errors):
+def check_role_table(cast, root, governance, targets, errors, missing=None):
     """The live role of each selector is the one VifiGovernance.sol of this checkout compiles.
 
     A binder writes the table once. A function that an upgrade adds, or whose arguments it changes, has a new selector
     with no row, and AccessManager gives such a selector to the Admin with no delay. `targets` maps a binder to the
-    address it bound; a binder with no address is skipped.
+    address it bound; a binder with no address is skipped. A row that the governance lacks goes to `missing` when the
+    caller gives one.
     """
     identifiers, roles = {}, {}
     for binder, function, role in role_table(root):
@@ -862,8 +951,10 @@ def check_role_table(cast, root, governance, targets, errors):
         selector, target = "0x" + selectors[0], targets[binder]
         actual = int(cast.call(governance, "getTargetFunctionRole(address,bytes4)(uint64)", target, selector)[0].split()[0])
         if actual != roles[role]:
-            errors.append(f"governance maps {contract}.{function} ({selector}) to role {actual}, not the {role} "
-                          f"{roles[role]}: the Admin sends setTargetFunctionRole({target}, [{selector}], {roles[role]})")
+            # Role 0, the Admin's, is what a selector with no row has.
+            (errors if actual or missing is None else missing).append(
+                f"governance maps {contract}.{function} ({selector}) to role {actual}, not the {role} "
+                f"{roles[role]}: the Admin sends setTargetFunctionRole({target}, [{selector}], {roles[role]})")
 
 
 def check_roles(cast, record, governance, config_text, chain, errors):
@@ -897,10 +988,8 @@ def check_governance_events(cast, record, governance, config_text, chain, errors
     expected = {int(cast.call(governance, f"{role_name}()(uint64)")[0].split()[0]): address(holders[key].strip('"'))
                 for role_name, key in ROLES.items()}
     genesis = {tx["hash"].lower() for tx in record["transactions"]}
-    created = next(tx["hash"] for tx in record["transactions"]
-                   if tx.get("contractName") == "VifiGovernance" and tx.get("transactionType") == "CREATE")
     members, outside = {}, set()
-    for log in cast.logs(governance, int(cast.receipt(created, "blockNumber").split()[0], 0)):
+    for log in genesis_events(cast, record, "VifiGovernance", governance, ROLE_GRANTED):
         tx = log["transactionHash"]
         if tx not in genesis and tx not in outside:
             outside.add(tx)
@@ -957,6 +1046,120 @@ def check_adapter(cast, root, adapter, names, errors):
                       pinned_address(root, constant), f"the pinned {constant} in {ADDRESSES_SOURCE} is")
 
 
+# The planned upgrade --------------------------------------------------------------------------------------------
+
+def parse_upgrades(text):
+    """UPGRADE is Name:0xLogic, or Name:0xLogic:0xData for a proxy, comma separated, in the order the calls run.
+    Returns name to (logic, data)."""
+    upgrades = {}
+    for item in text.split(",") if text else []:
+        name, *rest = item.split(":")
+        if name not in UPGRADEABLE:
+            raise ValueError(f"UPGRADE names {name!r}: use {', '.join(UPGRADEABLE)}")
+        if name in upgrades:
+            raise ValueError(f"UPGRADE names {name} twice")
+        if not 1 <= len(rest) <= (1 if name in HOOKS else 2):
+            raise ValueError(f"UPGRADE takes {name}:0xLogic" + ("" if name in HOOKS else " or " + name + ":0xLogic:0xData"))
+        data = rest[1] if len(rest) == 2 else "0x"
+        if not re.fullmatch(r"0x(?:[0-9a-fA-F]{2})*", data):
+            raise ValueError(f"the data of {name} is not 0x and whole bytes")
+        if data[:10].lower() in UPGRADE_SELECTORS:
+            raise ValueError(f"the data of {name} calls another upgrade")
+        upgrades[name] = (address(rest[0]), data.lower())
+    return upgrades
+
+
+def timelock_is(cast, timelock, question, operation):
+    return cast.call(timelock, f"{question}(bytes32)(bool)", operation)[0] == "true"
+
+
+def planned_operation(cast, timelock, holders, upgrades):
+    """The id and salt of the one scheduleBatch that runs `upgrades` in order, with no value and no predecessor. The
+    salt is the first number from 0 whose operation is not done, so the same upgrade can be queued again after it
+    ran."""
+    calls = [cast.calldata("upgradeTo(address)", logic) if name in HOOKS
+             else cast.calldata("upgradeToAndCall(address,bytes)", logic, data)
+             for name, (logic, data) in upgrades.items()]
+    batch = (f"[{','.join(holders[name] for name in upgrades)}]", f"[{','.join('0' for _ in upgrades)}]",
+             f"[{','.join(calls)}]", ZERO_WORD)
+    for number in itertools.count():
+        salt = "0x" + format(number, "064x")
+        operation = cast.call(timelock, "hashOperationBatch(address[],uint256[],bytes[],bytes32,bytes32)(bytes32)",
+                              *batch, salt)[0].lower()
+        if not timelock_is(cast, timelock, "isOperationDone", operation):
+            return operation, salt
+
+
+def check_pending(cast, record, timelock, watched, planned, errors, notes):
+    """No operation but the planned one waits on the timelock with a call to an address in `watched`. A queued
+    operation never expires, so it could run after this upgrade. Every other one that waits is noted."""
+    calls = {}
+    for log in genesis_events(cast, record, "TimelockController", timelock, TIMELOCK_ROLE_GRANTED):
+        if log["topics"][0] == CALL_SCHEDULED:
+            # The first word of the data is the call's target.
+            calls.setdefault(log["topics"][1], []).append("0x" + log["data"][26:66])
+    if planned not in calls and timelock_is(cast, timelock, "isOperationPending", planned):
+        errors.append(f"the planned operation {planned} waits on the timelock, and the RPC gave no CallScheduled of "
+                      "it: its answer is not complete")
+    for operation, targets in calls.items():
+        if operation == planned or not timelock_is(cast, timelock, "isOperationPending", operation):
+            continue
+        hit = next((target for target in targets if target in watched), None)
+        if hit:
+            errors.append(f"operation {operation} waits on the timelock and calls {hit}: cancel it first")
+        else:
+            notes.append(f"operation {operation} also waits on the timelock and calls {', '.join(targets)}")
+
+
+def describe_call(cast, root, name, holder, logic, data):
+    """One call of the planned batch, its data decoded where the build of `name` has the function."""
+    if name in HOOKS:
+        return f"call on the {name} beacon {holder}: upgradeTo({logic})"
+    text = f"call on the {name} proxy {holder}: upgradeToAndCall({logic}, {data})"
+    if data == "0x":
+        return text
+    functions = find_artifact(root, name).get("methodIdentifiers", {})
+    signature = next((entry for entry, selector in functions.items() if "0x" + selector == data[:10]), None)
+    if signature is None:
+        return f"{text}, and the data names no function of the {name} build"
+    return f"{text}, and the data calls {signature} with ({', '.join(cast.decode(signature, data))})"
+
+
+def check_operation(cast, root, record, names, holders, upgrades, errors, notes):
+    """Notes each planned call, the operation and its state, and checks what else waits. Returns whether it is
+    ready."""
+    timelock = names["TimelockController"]
+    for name, (logic, data) in upgrades.items():
+        notes.append(describe_call(cast, root, name, holders[name], logic, data))
+    planned, salt = planned_operation(cast, timelock, holders, upgrades)
+    ready = timelock_is(cast, timelock, "isOperationReady", planned)
+    state = "ready to execute" if ready else "not queued"
+    if not ready and timelock_is(cast, timelock, "isOperationPending", planned):
+        at = cast.call(timelock, "getTimestamp(bytes32)(uint256)", planned)[0].split()[0]
+        state = f"queued, ready at unix time {at}"
+    notes.append(f"planned operation {planned}, salt {salt}: {state}")
+    watched = {holders[name] for name in upgrades} | {timelock}
+    check_pending(cast, record, timelock, watched, planned, errors, notes)
+    return ready
+
+
+def check_release_layouts(root, forge, commit, errors, notes):
+    """The build's storage layout only appends to the layout of the genesis commit and of every later release in
+    this checkout's history, so also to the one that the live logic has."""
+    releases = git(root, "tag", "--list", "v*", "--contains", commit, "--merged", "HEAD")[1].split()
+    current = layout.build(root, forge)
+    for ref in [commit, *releases]:
+        code, text = git(root, "show", f"{ref}:{layout.BASELINE}")
+        if code:
+            raise ValueError(f"{ref} has no {layout.BASELINE}, so its layout cannot be compared")
+        errors.extend(f"storage layout against {ref}: {change}" for change in layout.compare(json.loads(text), current))
+    notes.append(f"storage layout compared with {', '.join([commit, *releases])}: logic deployed from another commit, "
+                 "such as a release candidate, is not covered")
+    if not releases:
+        notes.append("no release tag of this checkout holds the genesis commit: if a release is live, run git fetch "
+                     "--tags first")
+
+
 def section(errors, label, function, *args):
     """Run one group of checks. A failed chain read there is an error to report, not a reason to hide the rest."""
     try:
@@ -966,34 +1169,66 @@ def section(errors, label, function, *args):
 
 
 def verify(root, chain, cast, supplied=None, adapter=None, broadcast=None, config_path="config.toml",
-           replay_events=False, notes=None):
+           replay_events=False, notes=None, upgrade="", forge="forge"):
     """Returns the errors and the names of the recorded contracts. Facts the operator reads, such as the live
     delays, are appended to `notes` and are never errors."""
     root = Path(root)
     errors = []
     notes = [] if notes is None else notes
+    upgrades = parse_upgrades(upgrade)
     record = read_record(broadcast or root / "broadcast", chain)
     check_record_source(root, record)
     check_complete(record, chain)
     names = deployed(record)
     if cast.chain_id() != chain:
         raise ValueError("RPC chain does not match CHAIN_ID")
+    holders = upgrade_holders(cast, names, errors)
+    # From here each logic name means the planned logic contract, or without one the live logic contract.
+    for name, holder in holders.items():
+        live = section(errors, name, live_logic, cast, name, holder)
+        if live is None:
+            continue
+        at = CODE_AT.get(name, name)
+        if live != names[at]:
+            notes.append(f"{name} runs {live}, which genesis did not create")
+        if name in upgrades:
+            if upgrades[name][0] == live:
+                errors.append(f"{name} already runs {live}")
+            live = upgrades[name][0]
+        names[at] = live
+    names.update(section(errors, "libraries", linked_libraries, cast, root, names[IMPLEMENTATION]) or {})
     libraries = {name: names[name] for name in LIBRARIES}
     for name in LIBRARIES:
         section(errors, name, check_code, cast, root, name, names[name], libraries, errors, names[name])
     for name in CONTRACTS:
-        section(errors, name, check_code, cast, root, name, names[CODE_AT.get(name, name)], libraries, errors)
+        if name not in UPGRADEABLE:
+            section(errors, name, check_code, cast, root, name, names[name], libraries, errors)
+    config_text = (root / config_path).read_text(encoding="utf-8")
+    arguments = section(errors, "constructor arguments", logic_arguments, record, config_text, names) or {}
+    for name in arguments:
+        section(errors, name, check_logic, cast, root, name, names[CODE_AT.get(name, name)], arguments[name],
+                libraries, errors)
+    for hook in HOOKS:
+        if hook in holders:
+            section(errors, f"{hook} beacon", check_beacon, cast, root, hook, holders[hook], names, errors)
     for name in PROXIED:
         section(errors, f"{name} proxy", check_code, cast, root, "ERC1967Proxy", names[name], libraries, errors)
     section(errors, "receipts", check_receipts, cast, record, errors)
     section(errors, "wiring", check_wiring, cast, root, record, names, errors)
     section(errors, "pinned addresses", check_pins, cast, root, chain, names, errors, notes)
-    section(errors, "immutables", check_immutables, cast, root, names, errors)
-    config_text = (root / config_path).read_text(encoding="utf-8")
-    section(errors, "limits", check_core_limits, cast, root, config_text, names[IMPLEMENTATION], errors, notes)
+    section(errors, "VifiKeeper", check_keeper_immutables, cast, root, names, errors)
     section(errors, "roles", check_roles, cast, record, names["VifiGovernance"], config_text, chain, errors)
+    ready = False
+    if upgrades and set(upgrades) <= set(holders):
+        notes.append(f"checkout: {git(root, 'describe', '--tags', '--always', '--dirty')[1]}")
+        ready = section(errors, "planned operation", check_operation, cast, root, record, names, holders, upgrades,
+                        errors, notes)
+        section(errors, "storage layout", check_release_layouts, root, forge, record["commit"], errors, notes)
+    # The Admin may map a new function until the upgrade runs, so a missing row is a note until it is ready.
+    missing = errors if ready or not upgrades else notes
     targets = {binder: names[name] for binder, name in BINDERS.items()}
-    section(errors, "role table", check_role_table, cast, root, names["VifiGovernance"], targets, errors)
+    section(errors, "role table", check_role_table, cast, root, names["VifiGovernance"], targets, errors, missing)
+    section(errors, "gate doors", check_gate_doors, cast, root, names, errors, missing)
     section(errors, "upgrade", check_upgrade, cast, config_text, chain, names, errors, notes)
     section(errors, "timelock roles", check_timelock_roles, cast, record, config_text, chain, names, errors)
     # Reads every log since genesis, so only verify-genesis asks for it. After the role sweep only the Safes can
@@ -1020,6 +1255,8 @@ def main():
     parser.add_argument("--log-query-size", type=int, default=LOG_QUERY_SIZE)
     parser.add_argument("--replay-events", action="store_true", help="also replay every governance and proof-request event, and print the live role delays")
     parser.add_argument("--broadcast-dir", default="")
+    parser.add_argument("--upgrade", default="", help="check the planned upgrade: Name:0xLogic[:0xData],...")
+    parser.add_argument("--forge", default="forge", help="reads the storage layout with --upgrade")
     for flag in ("core", "keeper", "oracle-gate", "lp-vault", "governance", "adapter"):
         parser.add_argument(f"--{flag}", default="")
     args = parser.parse_args()
@@ -1029,7 +1266,8 @@ def main():
         cast = chain_reader(args.chain, args.cast, args.rpc, args.log_query_size)
         notes = []
         errors, names = verify(root, args.chain, cast, supplied, args.adapter, args.broadcast_dir or None,
-                               replay_events=args.replay_events, notes=notes)
+                               replay_events=args.replay_events, notes=notes, upgrade=args.upgrade,
+                               forge=args.forge)
     except (ValueError, KeyError, TypeError, OSError) as error:
         parser.exit(1, f"error: {error}\n")
     for note in notes:
@@ -1038,7 +1276,9 @@ def main():
         print(f"error: {error}", file=sys.stderr)
     if errors:
         return 1
-    print(f"verified {len(names)} contracts, the wiring, the pinned addresses and the roles on chain {args.chain}")
+    planned = f", with the planned logic of {', '.join(parse_upgrades(args.upgrade))}" if args.upgrade else ""
+    print(f"verified {len(names)} contracts, the wiring, the pinned addresses and the roles on chain {args.chain}"
+          f"{planned}")
     return 0
 
 
