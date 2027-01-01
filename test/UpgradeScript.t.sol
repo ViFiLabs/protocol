@@ -305,8 +305,7 @@ contract UpgradeScriptTest is Test {
         script.run(core, copied, 0);
 
         // The second call moves the core on, so the first logic is not the live one after the run.
-        string memory twice =
-            string.concat(_entry("MetaVifi", logic), ",", _entry("MetaVifi", _deploy("MetaVifi", 1)));
+        string memory twice = string.concat(_entry("MetaVifi", logic), ",", _entry("MetaVifi", _deploy("MetaVifi", 1)));
         vm.expectRevert(bytes("logic not live"));
         script.run(core, twice, 0);
     }
