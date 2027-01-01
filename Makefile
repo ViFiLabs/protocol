@@ -165,7 +165,8 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	fund-float fund-float-simulate approve-issuer approve-issuer-simulate sign-issuer-permit \
 	deploy-ayc-adapter deploy-ayc-adapter-simulate propose-list-adapter propose-delist-adapter \
 	deploy-susds-adapter deploy-susds-adapter-simulate \
-	propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps propose-set-role-delays
+	propose-step-adapter-cap propose-set-theta-min propose-set-alpha-bps propose-set-role-delays \
+	deploy-upgrade deploy-upgrade-simulate propose-upgrade propose-cancel-upgrade
 $(FORGE_SCRIPT_TARGETS): check-inputs compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
