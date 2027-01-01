@@ -148,6 +148,8 @@ Source: `script/deploy/DeployUpgrade.s.sol`, `script/propose/ProposeUpgrade.s.so
 | `error: CORE unset ...`, `error: TARGETS unset ...`, `error: OPERATION unset ...` | An input is missing. | Pass it. |
 | `nothing was sent: every logic is deployed already, so there is no record to archive` | Each proxy logic of this build sits at `START_SALT` already. | Use the record of the run that deployed it, or pass another `START_SALT`. |
 | `logic is not this build's CREATE2 deployment` | A logic address does not come from this checkout, from the live arguments and `START_SALT` on. | Run from the tag that deployed it, with the printed `START_SALT`. If it still fails, do not queue that address. |
+| `logic not live` | After the simulated execute, a proxy or beacon does not hold the logic of its `UPGRADE` entry. | Give each contract one entry, with its last logic. Do not queue a batch that this refuses. |
+| `upgrader changed` | The simulated execute moved the upgrader. | Do not queue it. A move follows [Move the upgrader](upgrade-the-core.md#move-the-upgrader). |
 | `operation not pending` | `OPERATION` is not queued, or it ran already. | Read the id from the timelock's `CallScheduled` event. |
 | Another revert from the simulation | The queue or the execute fails for the Safe in `config.toml`. | Read the error. Do not queue the upgrade. |
 
