@@ -1,12 +1,12 @@
 {
   "MetaVifi bytecode size": "23528",
-  "UR cNGN to exact usdc": "523462",
-  "UR cNGN to usdc": "514835",
-  "UR usdc to cNGN": "576564",
-  "UR usdc to exact cNGN": "598991",
-  "VARQHook bytecode size": "5119",
+  "UR cNGN to exact usdc": "523418",
+  "UR cNGN to usdc": "514791",
+  "UR usdc to cNGN": "576520",
+  "UR usdc to exact cNGN": "598947",
+  "VARQHook bytecode size": "4960",
   "ViFiFactory bytecode size": "11102",
   "VifiKeeper bytecode size": "13660",
-  "ssAMMHook bytecode size": "15460",
+  "ssAMMHook bytecode size": "15380",
   "vpAMMHook bytecode size": "6649"
 }

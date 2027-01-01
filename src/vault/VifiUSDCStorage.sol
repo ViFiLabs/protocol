@@ -34,8 +34,6 @@ abstract contract VifiUSDCStorage {
         uint256 paid; // USDC reserved for this epoch so far, 6 dp
     }
 
-    // Constructor errors.
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Constant Variables                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

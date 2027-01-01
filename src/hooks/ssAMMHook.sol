@@ -736,11 +736,6 @@ contract ssAMMHook is BaseCustomCurve, ssAMMHookStorage, LogicId, IssAMMEscrow, 
         return roundUp ? Math.ceilDiv(amountWad, scale) : amountWad / scale;
     }
 
-    /// @notice Returns the core this hook reports rent to and reads the pause from, fixed in the logic
-    function metaVifi() external view returns (address) {
-        return i_core;
-    }
-
     /// @notice Returns both reserves in token units, in the key's currency order
     function reserves() external view returns (uint256 r0, uint256 r1) {
         return (reserve0, reserve1);

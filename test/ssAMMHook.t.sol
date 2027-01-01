@@ -409,7 +409,6 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(uint256(kind), uint256(DataTypes.UpgradeKind.ssAMMHook), "the ssAMM's kind");
         assertEq(core, address(rentStub), "the core");
         assertEq(logic, beacon.implementation(), "the beacon's logic");
-        assertEq(hook.metaVifi(), address(rentStub), "metaVifi is that core, bound or not");
         assertTrue(beacon.isProxy(address(hook)), "the beacon lists it");
     }
 
@@ -894,7 +893,7 @@ contract ssAMMHookTest is ForkFixture {
 
         // At this index the 1,000 locked shares would read 1e6 USDC (6 dp): 1,000 * 1e33 / 1e18 / 1e12.
         uint256 index = 1e33;
-        vm.mockCall(hook.metaVifi(), abi.encodeCall(IRent.rentIndex, (STUB_CURRENCY_ID)), abi.encode(index));
+        vm.mockCall(address(rentStub), abi.encodeCall(IRent.rentIndex, (STUB_CURRENCY_ID)), abi.encode(index));
 
         assertEq(hook.claimableRent(address(0)), 0, "the locked row has no claimable rent");
         assertEq(

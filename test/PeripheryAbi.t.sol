@@ -96,7 +96,6 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
         _read(hook, 0x455611f2, "", WORD); // amplification()
         _read(hook, 0x56ca5851, "", WORD); // commitmentLock()
         _read(hook, 0x1feeece2, "", WORD); // currencyId()
-        assertEq(_addressAt(_read(hook, 0xd003d695, "", WORD), 0), address(meta), "metaVifi()");
         // upgradeId(), which the beacon reads of a logic it is given
         _read(hook, 0xa233aa9c, "", 3 * WORD);
     }
@@ -169,8 +168,6 @@ contract PeripheryAbiTest is ForkFixture, IUnlockCallback {
     function test_peripheryAbi_VARQHookKeepsItsSelectors() public {
         address hook = address(meta.currency(id).varqKey.hooks);
         _read(hook, 0x182148ef, "", KEY_WORDS * WORD); // poolKey()
-        assertEq(_addressAt(_read(hook, 0xd003d695, "", WORD), 0), address(meta), "metaVifi()");
-        assertEq(_addressAt(_read(hook, 0x3e413bee, "", WORD), 0), Addresses.USDC, "usdc()");
         // bind(bytes32)
         _refused(hook, 0x709152a1, abi.encode(id), abi.encodeWithSelector(Errors.VARQ__NotFactory.selector));
         // varqCallback(bytes32,address,uint256,bytes)
