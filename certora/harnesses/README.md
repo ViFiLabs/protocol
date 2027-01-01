@@ -114,7 +114,7 @@ Files:
 - `VifiKeeperEntry.sol`: the keeper as deployed, the file its scene compiles.
 - `VifiKeeperPayloadEncoder.sol`: builds the bytes the keeper's unlock callback decodes.
 - `VifiKeeperWitnessHarness.sol`: the keeper with the Issuer's seed witness readable.
-- `VifiUSDCHarness.sol`: the vault with its internal claim and queue views readable.
+- `VifiUSDCHarness.sol`: the vault with its internal claim and queue views readable, started as `initialize` leaves it.
 - `WaterfallLibAbsorbHarness.sol`: the loss waterfall's stages over one free registry.
 - `WaterfallLibBranchCopy.sol`: a mark's gain and loss steps, copied from WaterfallLib.
 - `WaterfallLibMarkBranchHarness.sol`: the mark harness with its gain step and its loss step as entries.
@@ -129,6 +129,7 @@ Files:
 - `WaterfallLibNavHarness.sol`: the protocol's nav over one free registry.
 - `WaterfallLibPendingCopy.sol`: the credit of a pending gain, copied from WaterfallLib.
 - `WaterfallLibResidualHarness.sol`: the backing comparison over one free registry.
-- `ssAMMHookHarness.sol`: the ssAMM hook with views of its rent and owner records.
+- `ssAMMHookHarness.sol`: the ssAMM hook in the state of a beacon proxy, its constructor writing what `initialize`
+  writes, with views of its rent and owner records.
 - `ssAMMMathHarness.sol`: the StableSwap solve on its own.
 - `vpAMMHookHarness.sol`: the vpAMM hook as deployed, imported by the path the core uses.

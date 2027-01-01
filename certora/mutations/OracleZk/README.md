@@ -26,7 +26,7 @@ publishRate refuses a parsed rate above 2^64 - 1, a bound on the rate's value th
 ```diff
 --- a/certora/munged/oracle/OracleZk.sol
 +++ b/certora/munged/oracle/OracleZk.sol
-@@ -81,7 +81,7 @@
+@@ -87,7 +87,7 @@
              ReclaimProofUtils.extractNestedStringField(proof.claimInfo.context, "extractedParameters", "rate");
          require(bytes(rawRate).length != 0, Errors.OracleZk__RateNotInProof());
          // parseRate refuses zero and anything above uint128, so the cast below is exact.
@@ -49,11 +49,11 @@ publishRate orders a proof against the stored print again, not the gate's newest
 ```diff
 --- a/certora/munged/oracle/OracleZk.sol
 +++ b/certora/munged/oracle/OracleZk.sol
-@@ -87,7 +87,7 @@
+@@ -93,7 +93,7 @@
          uint256 observedAt = _observedAt(proof.claimInfo.context, publishedAt, request);
-         // Proofs are ordered against the newest print the gate accepted, pending or live, not against the
-         // stored print. A stored print the gate rejected must not block an older proof it has not judged.
--        uint64 floor = IOracleGate(i_gate).lastAcceptedPublishedAt(currencyId);
+         // Proofs are ordered against the newest print the gate accepted, not against the stored print. A stored
+         // print the gate rejected must not block an older proof it has not judged.
+-        uint64 floor = IOracleGate(s_gate).lastAcceptedPublishedAt(currencyId);
 +        uint64 floor = s_prints[currencyId].publishedAt; // MUTATION: proofs ordered against the stored print again
          require(publishedAt > floor, Errors.OracleZk__ProofNotNewer(publishedAt, floor));
          // The verifier takes its witnesses from whatever epoch the claim names, so a witness set it has
@@ -72,7 +72,7 @@ the source age check refuses a source exactly maxSourceAge old, which the reques
 ```diff
 --- a/certora/munged/oracle/OracleZk.sol
 +++ b/certora/munged/oracle/OracleZk.sol
-@@ -168,7 +168,7 @@
+@@ -179,7 +179,7 @@
          require(observedAt <= publishedAt, Errors.OracleZk__ObservationAfterClaim(observedAt, publishedAt));
          // publishedAt is at most block.timestamp, so the subtraction cannot underflow.
          require(
@@ -95,7 +95,7 @@ publishRate refuses a source date equal to the signing time, a refusal the rule 
 ```diff
 --- a/certora/munged/oracle/OracleZk.sol
 +++ b/certora/munged/oracle/OracleZk.sol
-@@ -165,7 +165,7 @@
+@@ -176,7 +176,7 @@
          string memory rawDate = ReclaimProofUtils.extractNestedStringField(context, "extractedParameters", "date");
          require(bytes(rawDate).length != 0, Errors.OracleZk__ObservationDateNotInProof());
          observedAt = ReclaimProofUtils.parseDate(rawDate, request.dateFormat);
@@ -141,8 +141,8 @@ a publication, open to anyone, widens the source age its currency's request allo
 ```diff
 --- a/certora/munged/oracle/OracleZk.sol
 +++ b/certora/munged/oracle/OracleZk.sol
-@@ -101,6 +101,7 @@
-         // rejected one can, and the gate judges it again, as a poke would.
+@@ -107,6 +107,7 @@
+         // published again. A rejected one still above the floor can, and the gate judges it again, as a poke would.
          // forge-lint: disable-next-line(unsafe-typecast) , parseRate caps the rate at uint128 and the date parser caps the year at 9999, so both casts are exact
          s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt, epoch, uint32(observedAt / 1 days));
 +        s_proofRequests[currencyId].maxSourceAge = MAX_SOURCE_AGE_LIMIT; // MUTATION: the age limit widened
@@ -163,12 +163,12 @@ a registration stores the longest source age allowed, whatever age it is given.
 ```diff
 --- a/certora/munged/oracle/OracleZk.sol
 +++ b/certora/munged/oracle/OracleZk.sol
-@@ -53,6 +53,7 @@
+@@ -59,6 +59,7 @@
              Errors.OracleZk__SourceAgeOutOfRange(request.maxSourceAge)
          );
          s_proofRequests[currencyId] = request;
 +        s_proofRequests[currencyId].maxSourceAge = MAX_SOURCE_AGE_LIMIT; // MUTATION: the longest age stored
-         // A print proven under the replaced request must not be judged again or hold back the new source.
+         // The stored print was proven under the replaced request, so it must not be judged again.
          delete s_prints[currencyId];
          emit IOracleZk.ProofRequestBound(
 ```

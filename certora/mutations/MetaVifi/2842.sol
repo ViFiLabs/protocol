@@ -4,7 +4,7 @@
  * @conf:   certora/confs/MetaVifi/MetaVifi_raise/capacity_draw.conf
  * @target: src/MetaVifi.sol
  * @companion: src/interfaces/core/ICustodian.sol
- * Was:     (drawFloat, :621) ... amount) external nonReentrant onlyVault ...
+ * Was:     (drawFloat, :628) ... amount) external nonReentrant onlyVault ...
  * Now:     ... amount) external payable nonReentrant onlyVault ...
  * Was:     (src/interfaces/core/ICustodian.sol, :40) ... amount) external returns (uint256 ...
  * Now:     ... amount) external payable returns (uint256 ...
@@ -77,11 +77,18 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 interface IssAMMHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
-    function bindCurrency(address metaVifi, bytes32 id) external;
+    function bindCurrency(bytes32 id) external;
     function settleRent(address holder) external returns (uint256 owed);
-    function reserves() external view returns (uint256 r0, uint256 r1);
-    function wadScales() external view returns (uint256 s0, uint256 s1);
-    function amplification() external view returns (uint256);
+    /// @notice Returns the pool's invariant D, WAD. The core reads theta as this over the currency's genesis D
+    /// @dev A swap moves it, so it is not a price. Every ssAMM curve keeps these rules, or theta and every path that
+    /// reads theta go wrong. It never reverts and uses bounded gas, whatever the reserves hold. An empty or one-sided
+    /// pool reads zero. It is never above the sum of the two reserves in WAD. Wherever the curve can solve D, and to
+    /// within its rounding: two equal reserves of x WAD read 2x, k times both reserves reads k times D, and a swap
+    /// never lowers it. The core also reaches this from inside the hook's own swap, after the swap has stored its
+    /// reserves and before it settles its claims, so a curve reads its stored reserves, never balances or claims,
+    /// and puts no view reentrancy guard here
+    /// @return The invariant, WAD
+    function invariantD() external view returns (uint256);
 }
 
 // Converts USDC's 6 dp to the 18 dp of the token legs and every protocol quantity. File level so

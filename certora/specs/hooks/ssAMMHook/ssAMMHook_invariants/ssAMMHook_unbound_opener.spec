@@ -38,13 +38,12 @@ rule rvSsThePoolAdmitsOneOpenerOnly(env e1, env e2, address s1, address s2, Pool
     address hooks = ghostSsPoolKeyHooks;
     mathint scaleZero = ghostSsWadScaleZero64;
     mathint scaleOne = ghostSsWadScaleOne64;
-    address opener = ghostSsInitializer;
     storage init = lastStorage;
 
     _ssAMMHook.beforeInitialize@withrevert(e1, s1, key1, p1) at init;
     bool reverted1 = lastReverted;
 
-    ssRestoreTheOpeningGhosts(currencyZero, currencyOne, fee, tickSpacing, hooks, scaleZero, scaleOne, opener);
+    ssRestoreTheOpeningGhosts(currencyZero, currencyOne, fee, tickSpacing, hooks, scaleZero, scaleOne);
     _ssAMMHook.beforeInitialize@withrevert(e2, s2, key2, p2) at init;
     bool reverted2 = lastReverted;
 

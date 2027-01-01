@@ -1,7 +1,7 @@
 // The ssAMM hook's binding, pool key and pool book as its writers leave them, for every admitted run with the hook.
 
 methods {
-    function ssAMMHookHarness.commitmentLock() external returns (uint256) envfree;
+    function ssAMMHookHarness.commitmentLock() external returns (uint64) envfree;
 }
 
 // SAFE: retyped SSAMM_MAX_COMMITMENT_LOCK (90 days) of ssAMMHook.sol, which exposes no getter
@@ -34,13 +34,13 @@ function requireSsKeyNamesThisHookOrNone() {
         "TRUSTED: v4's PoolManager dispatches to key.hooks, so a pool key bound to this hook names it");
 }
 
-// The constructor writes none of the binding, and _beforeInitialize writes the key, both scales and the initializer
-// in one call, so a hook it has not bound holds all of them at zero.
+// A proxy starts with none of the pool's binding, and _beforeInitialize writes the key and both scales in one call,
+// so a hook it has not bound holds all of them at zero.
 function requireSsUnboundHookHoldsNothing() {
     require(ghostSsPoolKeyHooks == 0 => ghostSsPoolKeyCurrencyZero == 0 && ghostSsPoolKeyCurrencyOne == 0
             && ghostSsPoolKeyFee24 == 0 && ghostSsPoolKeyTickSpacing24 == 0
-            && ghostSsWadScaleZero64 == 0 && ghostSsWadScaleOne64 == 0 && ghostSsInitializer == 0,
-        "SAFE: _beforeInitialize writes the key, both scales and the initializer at once, the constructor none");
+            && ghostSsWadScaleZero64 == 0 && ghostSsWadScaleOne64 == 0,
+        "SAFE: _beforeInitialize writes the key and both scales at once, a new proxy holds none of them");
 }
 
 // v4's initialize refuses an unsorted pair, a spacing outside 1 to 32767 and a fee above the cap that is not the
@@ -59,13 +59,13 @@ function requireSsBoundKeyLegsAreTokens() {
         "SAFE: _beforeInitialize calls decimals() on both legs, and address zero has no code to answer it");
 }
 
-// Every share and reserve writer but a swap admits only the core, and a swap needs both reserves, so while no core
-// is bound the pool holds no share, no pending share and no reserve; no transaction comes from address zero.
+// Every share and reserve writer but a swap admits only the core and only once the currency is bound, and a swap
+// needs both reserves, so an unbound hook's pool holds no share, no pending share and no reserve.
 function requireSsUnboundCoreHoldsAnEmptyPool() {
-    require(ghostSsCore == 0 => ghostSsTotalShares256 == 0 && ghostSsTotalPending256 == 0
+    require(SS_BOUND_CORE() == 0 => ghostSsTotalShares256 == 0 && ghostSsTotalPending256 == 0
             && ghostSsReserveZero128 == 0 && ghostSsReserveOne128 == 0
             && (forall address o. ghostSsShares256[o] == 0 && ghostSsPendingShares256[o] == 0),
-        "SAFE: only the core moves shares and reserves, a swap needs both reserves, and no caller is address zero");
+        "SAFE: only the core moves shares and reserves, a swap needs both reserves, and an unbound hook refuses the core");
 }
 
 // v4's PoolManager keeps account deltas and the synced currency in transient storage, which is empty at a
@@ -77,7 +77,7 @@ function requireSsPoolManagerTransientsEmpty() {
         "SAFE: the PoolManager's deltas and sync are transient storage, empty at a transaction's start");
 }
 
-// The PoolManager is a constructor input and a bound key's legs are the factory's tokens, both taken as given; a
+// The PoolManager is the core's, read by the constructor; a bound key's legs are factory tokens. Both are given; a
 // precompile or a contract the run file lists in SS_START_SCENE_CONTRACT is neither.
 function requireSsWiredAsDeployed() {
     address pm = _ssAMMHook.poolManager();
@@ -103,7 +103,7 @@ function requireSsBoundLockAtTheFactoryCeiling() {
         "TRUSTED: the factory refuses a lock over 90 days");
 }
 
-// No transaction is signed from address zero, which bindCurrency's initializer check and the core gate rely on.
+// No transaction is signed from address zero, which bindCurrency's factory check and the core gate rely on.
 function requireSsCallFromAnAccount(env e) {
     require(e.msg.sender != 0, "SAFE: no transaction comes from address zero");
 }

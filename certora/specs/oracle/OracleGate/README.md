@@ -8,7 +8,7 @@ Folders:
 
 Files:
 - `OracleGate_properties.spec`: the gate's rates, clocks, windows, bands, budgets, registration and proof requests, and
-  who may change them.
+  who may change them, and the OracleZk pointer.
 - `OracleGate_properties_budget_refusal_reach_run.spec`: runs the two reaches of a refusal for the move budget, from a
   start the code leaves.
 - `OracleGate_properties_families.spec`: a call the governance does not allow completes only at poke; an allowed caller

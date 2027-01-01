@@ -1,14 +1,14 @@
 // createCurrency's lock ceiling, on the function and on its replayed checks. Own file: it counts amplification reads.
 
 methods {
-    // SAFE: the ssAMM hook's lock, an immutable getter that never reverts; one ghost answers it
-    function _.commitmentLock() external => ghostVfCommitmentLock expect uint256 ALL;
-    // SAFE: the ssAMM hook's amplification, an immutable getter that never reverts; each read counted
-    function _.amplification() external => vfAmplificationReadCVL() expect uint256 ALL;
+    // SAFE: the ssAMM hook's lock, a getter of the proxy's storage that never reverts; one ghost answers it
+    function _.commitmentLock() external => ghostVfCommitmentLock expect uint64 ALL;
+    // SAFE: the ssAMM hook's amplification, a getter of the proxy's storage that never reverts; each read counted
+    function _.amplification() external => vfAmplificationReadCVL() expect uint64 ALL;
 }
 
 // The commitment lock the factory reads off the ssAMM hook it is handed.
-persistent ghost uint256 ghostVfCommitmentLock;
+persistent ghost uint64 ghostVfCommitmentLock;
 
 // The amplification reads of a call, kept when the call reverts after them.
 persistent ghost mathint ghostVfAmplificationReads;
@@ -17,9 +17,9 @@ persistent ghost mathint ghostVfAmplificationReads;
 definition MAX_COMMITMENT_LOCK_VF_CVL() returns mathint = 7776000;
 
 // One amplification read: counted, its value free.
-function vfAmplificationReadCVL() returns uint256 {
+function vfAmplificationReadCVL() returns uint64 {
     ghostVfAmplificationReads = ghostVfAmplificationReads + 1;
-    uint256 amplification;
+    uint64 amplification;
     return amplification;
 }
 

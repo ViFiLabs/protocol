@@ -3,7 +3,7 @@ Run settings: the proof store: what a proof request binds, when a publication is
 Files:
 - `decoded_properties.conf`: the rules of publishRate whose premise or claim reads the proof, through the decoder.
 - `properties.conf`: who rebinds a proof request and what it stores, the rate publishing stores, the gate's poke, the
-  reads, the refusals.
+  reads, the refusals, the gate pointer and the guard's two writes.
 - `properties_claim_epoch.conf`: a claim of another epoch than the verifier's.
 - `properties_fixed_floor.conf`: prints ordered by the gate's floor, a rebind clearing its print.
 - `properties_fixed_publish.conf`: the publication's refusals by signing time and the gate's floor.

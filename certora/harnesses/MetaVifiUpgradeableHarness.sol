@@ -2,16 +2,25 @@
 pragma solidity 0.8.30;
 
 import {MetaVifi} from "src/MetaVifi.sol";
-import {AycLib} from "src/lib/AycLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 // The base of every core harness. The deployed core is a proxy that runs initialize once over the logic contract's
-// code; a harness is one contract, so its constructor writes what initialize writes, through the same library call.
+// code; a harness is one contract, so its constructor writes what initialize writes.
+// initialize writes the ramp through the external AycLib.initRamp. The prover does not resolve that call from a
+// constructor and then loses every storage value, so the constructor here repeats the library's refusal and write.
+// certora/munged/check_ramp_copy.py fails when the two differ.
 // SAFE: the harness's initializer word stays at the disabled value where the proxy's holds 1; only initialize reads
 // it, and every scene of a core harness leaves initialize out.
 // The views stand for getters the core no longer has; each returns the storage or the immutable as it is.
 abstract contract MetaVifiUpgradeableHarness is MetaVifi {
+    // AycLib's compiled ramp bounds, which a contract outside the library cannot read
+    uint256 private constant RAMP_INITIAL_MAX_BPS = 500;
+    uint256 private constant RAMP_STEP_MAX_BPS = 500;
+    uint256 private constant RAMP_CEILING_MAX_BPS = 4_000;
+    uint256 private constant RAMP_WINDOW_MIN = 1 days;
+
     constructor(
         address usdc_,
         address poolManager_,
@@ -28,7 +37,14 @@ abstract contract MetaVifiUpgradeableHarness is MetaVifi {
             usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, termination_, upgrader_
         )
     {
-        AycLib.initRamp(ayc, ramp_);
+        if (
+            ramp_.initialBps == 0 || ramp_.initialBps > RAMP_INITIAL_MAX_BPS || ramp_.stepBps == 0
+                || ramp_.stepBps > RAMP_STEP_MAX_BPS || ramp_.ceilingBps < ramp_.initialBps
+                || ramp_.ceilingBps > RAMP_CEILING_MAX_BPS || ramp_.window < RAMP_WINDOW_MIN
+        ) {
+            revert Errors.AYC__RampOutOfRange(ramp_.initialBps, ramp_.stepBps, ramp_.ceilingBps, ramp_.window);
+        }
+        ayc.ramp = ramp_;
     }
 
     function rrMax() external view returns (uint256) {

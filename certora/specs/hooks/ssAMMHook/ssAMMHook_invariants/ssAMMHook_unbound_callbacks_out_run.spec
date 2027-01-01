@@ -1,4 +1,4 @@
-// Entry file for eleven unbound-lane rules, the pool's eight dead doors out by the conf's filter. Own file: the filter twin.
+// Entry file for ten unbound-lane rules, the pool's eight dead doors out by the conf's filter. Own file: the filter twin.
 
 import "ssAMMHook_unbound.spec";
 
@@ -20,12 +20,11 @@ override function setupssAMMHookBindMode() {
 // TRUSTED: conf cuts afterAddLiquidity, beforeDonate from each property
 use invariant currencyZeroScaleMatchesItsDecimals;
 use invariant currencyOneScaleMatchesItsDecimals;
-use invariant boundCoreHasARecordedInitializer;
 use invariant unboundHookHoldsNoSharesNoPendingSharesNoRentDebtAndNoPendingRent;
 use rule vtSsFirstScaleIsWrittenOnlyWhileThePoolIsUnset;
 use rule vtSsSecondScaleIsWrittenOnlyWhileThePoolIsUnset;
-use rule vtSsInitializerIsWrittenOnlyWhileThePoolIsUnset;
 use rule vtSsCoreIsWrittenOnlyWhileUnbound;
 use rule vtSsCurrencyIdIsWrittenOnlyWhileUnbound;
+use rule vtSsAmplificationAndCommitmentLockNeverMove;
 use rule acSsOnlyThePoolsOpenerBindsTheCore;
 use rule acSsOnlyThePoolManagerOpensThePool;

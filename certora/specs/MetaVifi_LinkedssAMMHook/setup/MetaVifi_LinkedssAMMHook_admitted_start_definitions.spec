@@ -53,11 +53,10 @@ function requireMsFtLegScaleIsOne() {
         "SAFE: the FT is a SplitLeg of 18 decimals, so _beforeInitialize freezes the FT leg's scale at 1");
 }
 
-// createCurrency calls initialize itself, so v4 hands the hook the factory as sender, and then binds the hook to the
-// core; a hook bound by anyone else makes that initialize revert, and no currency registers on it.
+// createCurrency admits only a proxy of its ssAMM beacon, whose logic holds this core as an immutable, and binds it.
 function requireMsHookBoundByTheFactory() {
-    require(ghostSsInitializer == ghostMvFactory && ghostSsCore == _MetaVifi,
-        "SAFE: createCurrency initializes the hook's pool and binds the hook to the core, or registers nothing");
+    require(ghostSsCore == _MetaVifi,
+        "TRUSTED: the factory's ssAMM beacon runs a logic built for this core, so a listed hook serves it");
 }
 
 // The factory sorts the ssAMM pool's two legs and keys it with its constant fee and spacing, and the registry stores

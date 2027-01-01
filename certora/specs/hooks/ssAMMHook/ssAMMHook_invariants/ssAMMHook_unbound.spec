@@ -16,13 +16,12 @@ override function setupssAMMHookBindMode() {
 // The binding pack, proved here through the first write of beforeInitialize and bindCurrency.
 use invariant currencyZeroScaleMatchesItsDecimals;
 use invariant currencyOneScaleMatchesItsDecimals;
-use invariant boundCoreHasARecordedInitializer;
 
 // --- valid_state ---
 
 // SS-VS-17: an unbound stable pool holds no shares, pending shares, rent debt or pending rent.
 invariant unboundHookHoldsNoSharesNoPendingSharesNoRentDebtAndNoPendingRent(env e)
-    ghostSsCore == 0 => (ghostSsTotalShares256 == 0 && ghostSsTotalPending256 == 0
+    SS_BOUND_CORE() == 0 => (ghostSsTotalShares256 == 0 && ghostSsTotalPending256 == 0
         && (forall address o. ghostSsShares256[o] == 0 && ghostSsPendingShares256[o] == 0
             && ghostSsRentDebtOf256[o] == 0 && ghostSsRentPendingOf256[o] == 0))
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } { preserved with (env eFunc) { SETUP_SS(e, eFunc); } }
@@ -55,29 +54,19 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     assert(opened => ghostSsWadScaleOne64 == scaleBefore, "currency1's decimal scale never changes after opening");
 }
 
-// SS-VT-08: once the stable pool is open, no call moves the address recorded as its initializer.
-rule vtSsInitializerIsWrittenOnlyWhileThePoolIsUnset(env e, method f, calldataarg args)
-filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
-    setupssAMMHook(e);
+// SS-VT-08 is retired: the hook records no pool opener since it sits behind a beacon proxy.
 
-    bool opened = ghostSsPoolKeyHooks != 0;
-    address initializerBefore = ghostSsInitializer;
-
-    f(e, args);
-
-    assert(opened => ghostSsInitializer == initializerBefore, "the opener of the pool is recorded once for good");
-}
-
-// SS-VT-09: once bound, the stable pool never changes the protocol it is bound to.
+// SS-VT-09: once bound, the stable pool never changes the protocol it is bound to. The core is an immutable of the
+// logic, so what this can still catch is a call that unbinds the hook.
 rule vtSsCoreIsWrittenOnlyWhileUnbound(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
 
-    address coreBefore = ghostSsCore;
+    address coreBefore = SS_BOUND_CORE();
 
     f(e, args);
 
-    assert(coreBefore != 0 => ghostSsCore == coreBefore, "a bound hook keeps its core for good");
+    assert(coreBefore != 0 => SS_BOUND_CORE() == coreBefore, "a bound hook keeps its core for good");
 }
 
 // SS-VT-10: once bound, the stable pool never changes the currency id it was bound to.
@@ -85,7 +74,7 @@ rule vtSsCurrencyIdIsWrittenOnlyWhileUnbound(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
 
-    bool bound = ghostSsCore != 0;
+    bool bound = SS_BOUND_CORE() != 0;
     bytes32 idBefore = ghostSsCurrencyId;
 
     f(e, args);
@@ -108,10 +97,10 @@ rule hlSsAdmittedInitializationGetsTheAnswerThePoolManagerAccepts(env e, address
 }
 
 // SS-HL-65: binding the stable pool's hook records exactly the currency id the binding names.
-rule hlSsBindRecordsTheCurrencyIdItNames(env e, address core, bytes32 id) {
+rule hlSsBindRecordsTheCurrencyIdItNames(env e, bytes32 id) {
     setupssAMMHook(e);
 
-    _ssAMMHook.bindCurrency(e, core, id);
+    _ssAMMHook.bindCurrency(e, id);
 
     assert(ghostSsCurrencyId == id, "a bind keeps the currency id it was given");
 }
@@ -131,7 +120,7 @@ rule hlSsWadScalesReportsTheFrozenScalesInOrder(env e) {
 // SS-HL-67: until the stable pool is bound, a valueless read of claimable rent returns zero.
 rule hlSsUnboundHookShowsNoClaimableRent(env e, address holder) {
     setupssAMMHook(e);
-    require(ghostSsCore == 0, "SCOPE: a hook not yet bound to a core");
+    require(SS_BOUND_CORE() == 0, "SCOPE: a hook not yet bound to a core");
     require ssNoEtherSent(e);
 
     uint256 shown = _ssAMMHook.claimableRent@withrevert(e, holder);
@@ -142,7 +131,7 @@ rule hlSsUnboundHookShowsNoClaimableRent(env e, address holder) {
 
 // --- reachability ---
 
-// SS-RC-10: the PoolManager can open the stable pool on two tokens, recording its key and opener.
+// SS-RC-10: the PoolManager can open the stable pool on two tokens, recording its key.
 rule rcSsThePoolManagerCanOpenThePool(env e, address sender, PoolIdLibrary.PoolKey key, uint160 sqrtPriceX96) {
     setupssAMMHook(e);
     requireSsPoolManagerOpensAPool(sender, key.currency0, key.currency1, key.hooks);
@@ -154,27 +143,26 @@ rule rcSsThePoolManagerCanOpenThePool(env e, address sender, PoolIdLibrary.PoolK
     bytes4 answer = _ssAMMHook.beforeInitialize(e, sender, key, sqrtPriceX96);
 
     satisfy(answer == to_bytes4(sig:beforeInitialize(address, PoolIdLibrary.PoolKey, uint160).selector)
-        && SS_POOL_KEY_IS(key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks)
-        && ghostSsInitializer == sender,
-        "the PoolManager can open the hook's one pool for its opener");
+        && SS_POOL_KEY_IS(key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks),
+        "the PoolManager can open the hook's one pool");
 }
 
 // --- reverts ---
 
-// SS-RV-24: a valueless bind fails exactly if already bound, not the opener's, or to address zero.
-rule rvSsBindCurrencyRefusesIffAlreadyBoundOrNotTheInitializer(env e, address core, bytes32 id) {
+// SS-RV-24: a valueless bind fails exactly if the hook is already bound or the caller is not the core's factory.
+// The rule keeps the name of its row; the admitted caller was the pool's recorded initializer before the proxy port.
+rule rvSsBindCurrencyRefusesIffAlreadyBoundOrNotTheInitializer(env e, bytes32 id) {
     setupssAMMHook(e);
     require(ssNoEtherSent(e), "SCOPE: the zero value call; bindCurrency is not payable, as SS-RV-24a asserts");
 
-    bool alreadyBound = ghostSsCore != 0;
-    bool callerNotInitializer = e.msg.sender != ghostSsInitializer;
-    bool noCore = core == 0;
+    bool alreadyBound = ghostSsCurrencyId != to_bytes32(0);
+    bool callerNotFactory = e.msg.sender != ghostMvCvlFactory;
 
-    _ssAMMHook.bindCurrency@withrevert(e, core, id);
+    _ssAMMHook.bindCurrency@withrevert(e, id);
     bool reverted = lastReverted;
 
-    assert(reverted <=> (alreadyBound || callerNotInitializer || noCore),
-        "only the pool's opener binds, only an unbound hook, and only to a nonzero core");
+    assert(reverted <=> (alreadyBound || callerNotFactory),
+        "only the core's factory binds, and only an unbound hook");
 }
 
 // SS-RV-29: the stable pool admits the factory's valueless first opening on tokens up to 18 decimals.
@@ -217,17 +205,17 @@ rule rvSsBeforeInitializeRefusesOnceAPoolIsOpen(env e, address sender, PoolIdLib
 
 // --- access_control ---
 
-// SS-AC-04: only the stable pool's opener moves the protocol binding of its hook.
+// SS-AC-04: only the core's factory moves the protocol binding of the stable pool's hook.
 rule acSsOnlyThePoolsOpenerBindsTheCore(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     setupssAMMHook(e);
 
-    address initializer = ghostSsInitializer;
-    address coreBefore = ghostSsCore;
+    address coreBefore = SS_BOUND_CORE();
 
     f(e, args);
 
-    assert(ghostSsCore != coreBefore => e.msg.sender == initializer, "no one but the pool's opener binds its core");
+    assert(SS_BOUND_CORE() != coreBefore => e.msg.sender == ghostMvCvlFactory,
+        "no one but the core's factory binds the hook");
 }
 
 // SS-AC-05: only the PoolManager moves the pool key the stable pool's hook records.
@@ -269,4 +257,23 @@ rule rvSsBeforeInitializeRefusesALegAboveEighteenDecimals(env e, address sender,
     bool reverted = lastReverted;
 
     assert(wideLeg => reverted, "a pool never opens on a leg of more than 18 decimals");
+}
+
+// --- variable_transitions, continued ---
+
+// SS-VT-15: no call on a deployed stable pool's hook moves its amplification or its commitment lock.
+// NOTE: Both were immutables before the hook sat behind a proxy. They share a slot with the two decimal scales that
+// beforeInitialize writes. The storage is read directly, not through the mirrors. initialize is out of the scene
+// (ssAMMHook_base.spec): that the proxy's latch refuses a second call is not shown here.
+rule vtSsAmplificationAndCommitmentLockNeverMove(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
+    setupssAMMHook(e);
+
+    uint64 amplificationBefore = _ssAMMHook.amplification;
+    uint64 lockBefore = _ssAMMHook.commitmentLock;
+
+    f(e, args);
+
+    assert(_ssAMMHook.amplification == amplificationBefore, "the pool's amplification never changes");
+    assert(_ssAMMHook.commitmentLock == lockBefore, "the pool's commitment lock never changes");
 }

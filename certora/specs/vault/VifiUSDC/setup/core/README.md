@@ -13,7 +13,7 @@ Files:
 - `VifiUSDC_high_level_definitions.spec`: the VifiUSDC high level spec's definitions.
 - `VifiUSDC_max_vault_receiver_definitions.spec`: a vault one hour after its launch, on the client's settings, before
   anybody uses it.
-- `VifiUSDC_new_deployment_definitions.spec`: the vault and its core as their constructors leave them: nothing
+- `VifiUSDC_new_deployment_definitions.spec`: the vault and its core as a deployment leaves them: nothing
   deposited, owed, lost, frozen or paused.
 - `VifiUSDC_reachability_definitions.spec`: the VifiUSDC reachability spec's definitions and helpers.
 - `VifiUSDC_reverts_definitions.spec`: the VifiUSDC reverts spec's definitions and helpers.

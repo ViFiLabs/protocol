@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 // Rent and owner facts the rules bind, which no external getter of the hook returns.
 contract ssAMMHookHarness is ssAMMHook {
-    constructor(IPoolManager _poolManager, address _metaVifi, uint256 _a, uint256 _commitmentLock)
-        ssAMMHook(_poolManager, _metaVifi, _a, _commitmentLock)
-    {}
+    // The state of a proxy the beacon deployed. The logic's constructor disables initialize, so initialize's own lines
+    // are repeated here, its refusal of a zero amplification included.
+    constructor(address _core, uint64 _a, uint64 _commitmentLock) ssAMMHook(_core) {
+        if (_a == 0) revert Errors.ssAMM__ZeroAmplification();
+        amplification = _a;
+        commitmentLock = _commitmentLock;
+    }
 
     // What a holder's active shares earned at index since their debt was last re based, as every rent path computes it.
     function earnedSinceExt(address holder, uint256 index) external view returns (uint256) {
         return _earnedSince(holder, index);
-    }
-
-    // The core the hook was deployed for, whose bound factory alone may open its pool; an immutable with no getter.
-    function metaVifiAtDeployExt() external view returns (address) {
-        return i_metaVifi;
     }
 
     // The core's rent accumulator as this hook reads it, so a rule compares against the index the hook used.

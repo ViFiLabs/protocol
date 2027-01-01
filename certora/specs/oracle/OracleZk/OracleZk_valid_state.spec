@@ -20,7 +20,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } { preserved with (env eFunc) { SETUP_
 
 // OZ-VS-04: the reentrancy guard of OracleZk rests open between calls.
 invariant reentrancyGuardRestsNotEntered(env e)
-    ghostOzReentrancyStatus256 == NOT_ENTERED_CVL()
+    !REENTRANCY_GUARD_TRANSIENT_ENTERED(_OracleZk)
 filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } { preserved with (env eFunc) { SETUP_CORE_OZ(e, eFunc); } }
 
 // OZ-VS-05: a currency's stored rate is never dated after the current block.

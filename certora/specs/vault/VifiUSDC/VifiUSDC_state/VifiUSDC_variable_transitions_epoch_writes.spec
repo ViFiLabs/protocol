@@ -15,7 +15,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- variable_transitions ---
 
-// VU-VT-24: an epoch's price and obligation move only in the call that prices it.
+// VU-VT-24: outside an upgrade, an epoch's price and obligation move only in the call that prices it.
 rule vtVuAnEpochsPriceAndObligationMoveOnlyAsItIsPriced(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -31,7 +31,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         => !pricedBefore && ghostVuEpochFulfilled[ep], "the strike's two figures are written by the call that strikes");
 }
 
-// VU-VT-25: an epoch's funding rises only by the USDC the core newly reserves in that call.
+// VU-VT-25: outside an upgrade, an epoch's funding rises only by the USDC the core newly reserves in that call.
 rule vtVuAnEpochsPaidRisesOnlyByTheCoresNewReservation(env e, method f, calldataarg args, uint64 ep)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;

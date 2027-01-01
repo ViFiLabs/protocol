@@ -7,8 +7,8 @@ Each numbered file breaks the contract above with one focused edit of a single l
 | [192](#ssammhook-192) | an exit records a refused leg only when both legs are refused, so a single one is neither paid nor kept.<br>Caught by: [`hlMsACompletedPayoutsSlicesPaidOrHeldMeetBothMinima`](../../specs/MetaVifi_LinkedssAMMHook/MetaVifi_LinkedssAMMHook_properties_refused_leg.spec#L23) · [`rcMsAPayoutCanCompleteWithItsFiatLegHeldUnderAPositiveMinimum`](../../specs/MetaVifi_LinkedssAMMHook/MetaVifi_LinkedssAMMHook_properties_refused_leg.spec#L48) |
 | [195](#ssammhook-195) | an exit reverts when either token refuses its leg, instead of keeping that leg for the owner.<br>Caught by: [`hlSsARipePayoutPaysTheFtLegWhenTheRwaFiatRefuses`](../../specs/hooks/ssAMMHook/ssAMMHook_calls/ssAMMHook_high_level_refusing_fiat.spec#L27) · [`hlSsABookClaimPaysTheFtLegWhenTheRwaFiatRefuses`](../../specs/hooks/ssAMMHook/ssAMMHook_calls/ssAMMHook_high_level_refusing_fiat.spec#L51) |
 | [199](#ssammhook-199) | the stable pool no longer checks that the factory opens it.<br>Caught by: [`rvSsThePoolAdmitsOneOpenerOnly`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_unbound_opener.spec#L20) |
-| [203](#ssammhook-203) | an escrow claim pays the first leg out but leaves it in the pool's escrow total.<br>Caught by: [`currencyZeroEscrowSumsToTheTotal`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_valid_state.spec#L173) |
-| [204](#ssammhook-204) | an escrow claim pays the second leg out but leaves it in the pool's escrow total.<br>Caught by: [`currencyOneEscrowSumsToTheTotal`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_valid_state.spec#L178) |
+| [203](#ssammhook-203) | an escrow claim pays the first leg out but leaves it in the pool's escrow total.<br>Caught by: [`currencyZeroEscrowSumsToTheTotal`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_valid_state.spec#L165) |
+| [204](#ssammhook-204) | an escrow claim pays the second leg out but leaves it in the pool's escrow total.<br>Caught by: [`currencyOneEscrowSumsToTheTotal`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_valid_state.spec#L170) |
 | [208](#ssammhook-208) | a withdrawal request for every share the owner holds is refused, so no Guarantor can leave in full.<br>Caught by: [`rcSsAGuarantorCanAskToWithdrawNearlyTheWholePool`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_variable_transitions_pending_width_point.spec#L30) |
 
 ## ssAMMHook #192
@@ -23,7 +23,7 @@ an exit records a refused leg only when both legs are refused, so a single one i
 ```diff
 --- a/src/hooks/ssAMMHook.sol
 +++ b/src/hooks/ssAMMHook.sol
-@@ -584,7 +584,7 @@
+@@ -522,7 +522,7 @@
  
          uint256 held0 = amount0 - paid0;
          uint256 held1 = amount1 - paid1;
@@ -46,7 +46,7 @@ an exit reverts when either token refuses its leg, instead of keeping that leg f
 ```diff
 --- a/src/hooks/ssAMMHook.sol
 +++ b/src/hooks/ssAMMHook.sol
-@@ -584,7 +584,7 @@
+@@ -522,7 +522,7 @@
  
          uint256 held0 = amount0 - paid0;
          uint256 held1 = amount1 - paid1;
@@ -69,11 +69,11 @@ the stable pool no longer checks that the factory opens it.
 ```diff
 --- a/src/hooks/ssAMMHook.sol
 +++ b/src/hooks/ssAMMHook.sol
-@@ -172,7 +172,7 @@
+@@ -115,7 +115,7 @@
          override
          returns (bytes4)
      {
--        if (sender != IBindings(i_metaVifi).factory()) revert Errors.ssAMM__NotFactory();
+-        if (sender != IBindings(i_core).factory()) revert Errors.ssAMM__NotFactory();
 +        // MUTATION: any sender opens the pool
          uint256 scale0 = wadScale(key.currency0);
          uint256 scale1 = wadScale(key.currency1);
@@ -85,14 +85,14 @@ the stable pool no longer checks that the factory opens it.
 an escrow claim pays the first leg out but leaves it in the pool's escrow total.
 
 - **Mutant:** [`203.sol`](203.sol)
-- **Caught by:** [`currencyZeroEscrowSumsToTheTotal`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_valid_state.spec#L173)
+- **Caught by:** [`currencyZeroEscrowSumsToTheTotal`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_valid_state.spec#L165)
 - **Reproduce (→ VIOLATED):** `./certora/mutations/run_mutation.sh ssAMMHook 203`
 - **Run on clean src:** `certoraRun certora/confs/hooks/ssAMMHook/ssAMMHook_invariants/valid_state_refusing_leg.conf --rule currencyZeroEscrowSumsToTheTotal`
 
 ```diff
 --- a/src/hooks/ssAMMHook.sol
 +++ b/src/hooks/ssAMMHook.sol
-@@ -475,7 +475,7 @@
+@@ -413,7 +413,7 @@
  
          delete escrow0Of[owner];
          delete escrow1Of[owner];
@@ -108,14 +108,14 @@ an escrow claim pays the first leg out but leaves it in the pool's escrow total.
 an escrow claim pays the second leg out but leaves it in the pool's escrow total.
 
 - **Mutant:** [`204.sol`](204.sol)
-- **Caught by:** [`currencyOneEscrowSumsToTheTotal`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_valid_state.spec#L178)
+- **Caught by:** [`currencyOneEscrowSumsToTheTotal`](../../specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_valid_state.spec#L170)
 - **Reproduce (→ VIOLATED):** `./certora/mutations/run_mutation.sh ssAMMHook 204`
 - **Run on clean src:** `certoraRun certora/confs/hooks/ssAMMHook/ssAMMHook_invariants/valid_state_refusing_leg.conf --rule currencyOneEscrowSumsToTheTotal`
 
 ```diff
 --- a/src/hooks/ssAMMHook.sol
 +++ b/src/hooks/ssAMMHook.sol
-@@ -476,7 +476,7 @@
+@@ -414,7 +414,7 @@
          delete escrow0Of[owner];
          delete escrow1Of[owner];
          escrowTotal0 -= held0.toUint128();
@@ -138,7 +138,7 @@ a withdrawal request for every share the owner holds is refused, so no Guarantor
 ```diff
 --- a/src/hooks/ssAMMHook.sol
 +++ b/src/hooks/ssAMMHook.sol
-@@ -352,7 +352,7 @@
+@@ -290,7 +290,7 @@
      /// @return unlocksAt When the owner's pending shares become withdrawable
      function requestRemoveLiquidity(address owner, uint256 sharesOut) external returns (uint256 unlocksAt) {
          _onlyMetaVifi();

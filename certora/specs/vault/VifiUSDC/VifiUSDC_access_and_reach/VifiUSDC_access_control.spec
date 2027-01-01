@@ -14,7 +14,7 @@ override function onMarkVifiKeeperCVL(env e) {
     mvMarkYieldEffectCVL();
 }
 
-// VU-AC-01: the entry fee changes only in a call the governance allows.
+// VU-AC-01: outside an upgrade, the entry fee changes only in a call the governance allows.
 rule acVuOnlyTheGovernanceChangesTheEntryFee(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -28,7 +28,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(ghostVuEntryFeeBps16 != feeBefore => allowed, "only a caller the governance allows sets the entry fee");
 }
 
-// VU-AC-02: the exit fee changes only in a call the governance allows.
+// VU-AC-02: outside an upgrade, the exit fee changes only in a call the governance allows.
 rule acVuOnlyTheGovernanceChangesTheExitFee(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -42,7 +42,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(ghostVuExitFeeBps16 != feeBefore => allowed, "only a caller the governance allows sets the exit fee");
 }
 
-// VU-AC-03: the management fee changes only in a call the governance allows.
+// VU-AC-03: outside an upgrade, the management fee changes only in a call the governance allows.
 rule acVuOnlyTheGovernanceChangesTheManagementFee(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -57,7 +57,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only a caller the governance allows sets the management fee");
 }
 
-// VU-AC-04: the performance fee changes only in a call the governance allows.
+// VU-AC-04: outside an upgrade, the performance fee changes only in a call the governance allows.
 rule acVuOnlyTheGovernanceChangesThePerformanceFee(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -72,7 +72,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only a caller the governance allows sets the performance fee");
 }
 
-// VU-AC-05: the cooldown changes only in a call the governance allows.
+// VU-AC-05: outside an upgrade, the cooldown changes only in a call the governance allows.
 rule acVuOnlyTheGovernanceChangesTheCooldown(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -86,7 +86,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(ghostVuCooldown64 != cooldownBefore => allowed, "only a caller the governance allows sets the cooldown");
 }
 
-// VU-AC-06: the epoch length changes only in a call the governance allows.
+// VU-AC-06: outside an upgrade, the epoch length changes only in a call the governance allows.
 rule acVuOnlyTheGovernanceChangesTheEpochLength(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -101,7 +101,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only a caller the governance allows sets the epoch length");
 }
 
-// VU-AC-07: a user's claim is paid out only in a call by them or their operator.
+// VU-AC-07: outside an upgrade, a user's claim is paid out only in a call by them or their operator.
 rule acVuOnlyTheControllerOrItsOperatorIsPaidItsClaim(env e, method f, calldataarg args, uint64 ep, address c)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -117,7 +117,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only a controller or its operator has the controller's claim paid out");
 }
 
-// VU-AC-08: only an owner or their operator can put the owner's shares into a redemption request.
+// VU-AC-08: outside an upgrade, only an owner or their operator can put the owner's shares into a redemption request.
 rule acVuOnlyTheOwnerOrItsOperatorEscrowsItsShares(env e, method f, calldataarg args, uint64 ep, address o)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -133,7 +133,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         => authorized, "only an owner or its operator puts its shares up for redemption");
 }
 
-// VU-AC-09: a user's operator approvals change only in a call by that user.
+// VU-AC-09: outside an upgrade, a user's operator approvals change only in a call by that user.
 rule acVuOnlyAControllerSetsItsOwnOperators(env e, method f, calldataarg args, address c, address o)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;
@@ -146,7 +146,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(ghostVuOperators[c][o] != approvedBefore => e.msg.sender == c, "only a controller names its own operators");
 }
 
-// VU-AC-10: ⭐ escrow aside, only a holder, its approved spender or its operator can lower its shares.
+// VU-AC-10: ⭐ outside an upgrade, escrow aside, only a holder, its approved spender or its operator lowers its shares.
 rule acVuOnlyTheHolderOrItsDelegatesLowerItsShares(env e, method f, calldataarg args, address u)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     env eFunc;

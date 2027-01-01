@@ -73,7 +73,7 @@ hook Sstore _ssAMMHook._poolKey.hooks address val {
     ghostSsPoolKeyHooks = val;
 }
 
-// --- Slot 3: { wadScale0, wadScale1, reserve0 } ---
+// --- Slot 3: { wadScale0, wadScale1, amplification, commitmentLock } ---
 
 // SAFE: the axioms restate the width of the uint64 field this ghost mirrors.
 persistent ghost mathint ghostSsWadScaleZero64 {
@@ -103,6 +103,39 @@ hook Sstore _ssAMMHook.wadScale1 uint64 val {
     ghostSsWadScaleOne64 = val;
 }
 
+// amplification and commitmentLock are storage that only initialize writes (SS-VT-15), deleted from the scene
+// (ssAMMHook_base.spec). A read that differs from the mirror, which only an unresolved call's havoc could cause, is
+// pruned, as for every mirrored row.
+// SAFE: the axioms restate the width of the uint64 field this ghost mirrors.
+persistent ghost mathint ghostSsAmplification64 {
+    init_state axiom ghostSsAmplification64 == 0;
+    axiom ghostSsAmplification64 >= 0 && ghostSsAmplification64 <= max_uint64;
+}
+
+hook Sload uint64 val _ssAMMHook.amplification {
+    require(require_uint64(ghostSsAmplification64) == val, "SAFE: binds the read to the proxy's amplification");
+}
+
+hook Sstore _ssAMMHook.amplification uint64 val {
+    ghostSsAmplification64 = val;
+}
+
+// SAFE: the axioms restate the width of the uint64 field this ghost mirrors.
+persistent ghost mathint ghostSsCommitmentLock64 {
+    init_state axiom ghostSsCommitmentLock64 == 0;
+    axiom ghostSsCommitmentLock64 >= 0 && ghostSsCommitmentLock64 <= max_uint64;
+}
+
+hook Sload uint64 val _ssAMMHook.commitmentLock {
+    require(require_uint64(ghostSsCommitmentLock64) == val, "SAFE: binds the read to the proxy's commitment lock");
+}
+
+hook Sstore _ssAMMHook.commitmentLock uint64 val {
+    ghostSsCommitmentLock64 = val;
+}
+
+// --- Slot 4: { reserve0, reserve1 } ---
+
 // SAFE: the axioms restate the width of the uint128 field this ghost mirrors.
 persistent ghost mathint ghostSsReserveZero128 {
     init_state axiom ghostSsReserveZero128 == 0;
@@ -116,8 +149,6 @@ hook Sload uint128 val _ssAMMHook.reserve0 {
 hook Sstore _ssAMMHook.reserve0 uint128 val {
     ghostSsReserveZero128 = val;
 }
-
-// --- Slot 4: reserve1 ---
 
 // SAFE: the axioms restate the width of the uint128 field this ghost mirrors.
 persistent ghost mathint ghostSsReserveOne128 {
@@ -170,21 +201,7 @@ hook Sstore _ssAMMHook.shares[KEY address o] uint256 val {
 // Every owner, the locked row at address(0) included: the rows are summed over all addresses, no holder set.
 definition SS_SHARES_SUM() returns mathint = (usum address o. ghostSsShares256[o]);
 
-// --- Slot 7: metaVifi ---
-
-persistent ghost address ghostSsCore {
-    init_state axiom ghostSsCore == 0;
-}
-
-hook Sload address val _ssAMMHook.metaVifi {
-    require(ghostSsCore == val, "SAFE: binds the read to the core the hook is bound to");
-}
-
-hook Sstore _ssAMMHook.metaVifi address val {
-    ghostSsCore = val;
-}
-
-// --- Slot 8: currencyId ---
+// --- Slot 7: currencyId ---
 
 persistent ghost bytes32 ghostSsCurrencyId {
     init_state axiom ghostSsCurrencyId == to_bytes32(0);
@@ -198,21 +215,15 @@ hook Sstore _ssAMMHook.currencyId bytes32 val {
     ghostSsCurrencyId = val;
 }
 
-// --- Slot 9: initializer ---
+// --- The core: not storage, an immutable of the logic, read through metaVifi() ---
 
-persistent ghost address ghostSsInitializer {
-    init_state axiom ghostSsInitializer == 0;
-}
+// setupssAMMHook ties this ghost to the getter. No call moves it: the immutable is part of the logic's code.
+persistent ghost address ghostSsCore;
 
-hook Sload address val _ssAMMHook.initializer {
-    require(ghostSsInitializer == val, "SAFE: binds the read to the address that initialized the pool");
-}
+// The core a bound hook serves, zero while unbound: every gate on the core also refuses while currencyId is zero.
+definition SS_BOUND_CORE() returns address = ghostSsCurrencyId == to_bytes32(0) ? 0 : ghostSsCore;
 
-hook Sstore _ssAMMHook.initializer address val {
-    ghostSsInitializer = val;
-}
-
-// --- Slot 10: rentDebtOf ---
+// --- Slot 8: rentDebtOf ---
 
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mapping(address => mathint) ghostSsRentDebtOf256 {
@@ -228,7 +239,7 @@ hook Sstore _ssAMMHook.rentDebtOf[KEY address o] uint256 val {
     ghostSsRentDebtOf256[o] = val;
 }
 
-// --- Slot 11: rentPendingOf ---
+// --- Slot 9: rentPendingOf ---
 
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mapping(address => mathint) ghostSsRentPendingOf256 {
@@ -247,7 +258,7 @@ hook Sstore _ssAMMHook.rentPendingOf[KEY address o] uint256 val {
 
 definition SS_RENT_PENDING_SUM() returns mathint = (usum address o. ghostSsRentPendingOf256[o]);
 
-// --- Slot 12: pendingShares ---
+// --- Slot 10: pendingShares ---
 
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mapping(address => mathint) ghostSsPendingShares256 {
@@ -267,7 +278,7 @@ hook Sstore _ssAMMHook.pendingShares[KEY address o] uint256 val {
 
 definition SS_PENDING_SHARES_SUM() returns mathint = (usum address o. ghostSsPendingShares256[o]);
 
-// --- Slot 13: unlockAt ---
+// --- Slot 11: unlockAt ---
 
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mapping(address => mathint) ghostSsUnlockAt256 {
@@ -284,7 +295,7 @@ hook Sstore _ssAMMHook.unlockAt[KEY address o] uint256 val {
     ghostSsUnlockAt256[o] = val;
 }
 
-// --- Slot 14: totalPending ---
+// --- Slot 12: totalPending ---
 
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mathint ghostSsTotalPending256 {
@@ -300,7 +311,7 @@ hook Sstore _ssAMMHook.totalPending uint256 val {
     ghostSsTotalPending256 = val;
 }
 
-// --- Slot 15: escrow0Of ---
+// --- Slot 13: escrow0Of ---
 
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mapping(address => mathint) ghostSsEscrowZeroOf256 {
@@ -321,7 +332,7 @@ hook Sstore _ssAMMHook.escrow0Of[KEY address o] uint256 val {
 
 definition SS_ESCROW_ZERO_SUM() returns mathint = (usum address o. ghostSsEscrowZeroOf256[o]);
 
-// --- Slot 16: escrow1Of ---
+// --- Slot 14: escrow1Of ---
 
 // SAFE: the axioms restate the width of the uint256 field this ghost mirrors.
 persistent ghost mapping(address => mathint) ghostSsEscrowOneOf256 {
@@ -342,7 +353,7 @@ hook Sstore _ssAMMHook.escrow1Of[KEY address o] uint256 val {
 
 definition SS_ESCROW_ONE_SUM() returns mathint = (usum address o. ghostSsEscrowOneOf256[o]);
 
-// --- Slot 17: { escrowTotal0, escrowTotal1 } ---
+// --- Slot 15: { escrowTotal0, escrowTotal1 } ---
 
 // SAFE: the axioms restate the width of the uint128 field this ghost mirrors.
 persistent ghost mathint ghostSsEscrowTotalZero128 {

@@ -11,9 +11,20 @@ contract VifiUSDCHarness is VifiUSDC {
     using TransientSlot for bytes32;
     using TransientSlot for TransientSlot.Uint256Slot;
 
+    // A proxy runs `initialize` once, but the logic's own constructor closes it, so the harness writes here what
+    // `initialize` writes, its timing check included. Keep it the same as `VifiUSDC.initialize`.
     constructor(address _metaVifi, address _usdc, address _governance, uint64 _cooldown, uint64 _epochLength)
-        VifiUSDC(_metaVifi, _usdc, _governance, _cooldown, _epochLength)
-    {}
+        VifiUSDC(_metaVifi, _usdc, _governance)
+    {
+        _checkEpochTiming(_cooldown, _epochLength);
+        cooldown = _cooldown;
+        epochLength = _epochLength;
+        epochIndex = 1;
+        settlementEpoch = 1;
+        epochs[1].cutoffTime = uint64(block.timestamp) + _epochLength;
+        epochs[1].eligibleTime = epochs[1].cutoffTime + _cooldown;
+        lastFeeAccrual = uint64(block.timestamp);
+    }
 
     // The claim rules compare what a controller may take from an epoch with what redeem and withdraw pay.
     function claimableExt(uint64 epoch, address controller) external view returns (uint256) {

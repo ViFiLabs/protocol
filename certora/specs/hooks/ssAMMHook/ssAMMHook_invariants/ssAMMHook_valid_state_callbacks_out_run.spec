@@ -1,4 +1,4 @@
-// Entry file for fourteen hook invariants, the pool's ten dead doors out by the conf's filter. Own file: the filter twin.
+// Entry file for thirteen hook invariants, the pool's ten dead doors out by the conf's filter. Own file: the filter twin.
 
 import "ssAMMHook_valid_state.spec";
 import "../setup/ssAMMHook_solo.spec";
@@ -29,6 +29,5 @@ use invariant currencyOneReserveIsBackedByTheHooksClaims;
 use invariant pendingSharesCarryALock;
 use invariant currencyZeroScaleMatchesItsDecimals;
 use invariant currencyOneScaleMatchesItsDecimals;
-use invariant boundCoreHasARecordedInitializer;
 use invariant poolWithSharesHoldsSomeCurrencyZero;
 use invariant poolWithSharesHoldsSomeCurrencyOne;

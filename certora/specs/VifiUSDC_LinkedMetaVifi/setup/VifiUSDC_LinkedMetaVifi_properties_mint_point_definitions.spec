@@ -33,7 +33,7 @@ function umPinTheMintPointAddresses(env e, address receiver) {
         "SCOPE: the minter and the receiver are outsiders, apart from the keeper and the factory");
 }
 
-// What the deposit point leaves free, as the constructors and one deposit of one dollar at no fee write it: the vault
+// What the deposit point leaves free, as the deployment and one deposit of one dollar at no fee write it: the vault
 // deployed at Unix 1793059190 with the config's epochs, the fee clock stamped at that deposit, its one share at a dollar.
 function umPinTheVaultAfterItsFirstDeposit(env e, address receiver) {
     uint64 epoch = 1;
@@ -45,7 +45,7 @@ function umPinTheVaultAfterItsFirstDeposit(env e, address receiver) {
         "SCOPE: the last fee accrual at the first deposit, between the deployment and the mint");
     require(ghostVuHighWaterMark256 == 10^18, "SCOPE: the high-water mark at one dollar, as the first deposit sets it");
     require(ghostVuExitFeeBps16 == 0 && ghostVuEpochExitFeeBps16[epoch] == 0 && ghostVuFeeDustWad256 == 0,
-        "SCOPE: no fee set yet, as the constructor leaves them");
+        "SCOPE: no fee set yet, as a new vault holds them");
     require(ghostERC20Balances128[_VifiUSDC][_VifiUSDC] == 0, "SCOPE: no share handed in to the vault");
     // (config: config.toml ayc.ramp.initial_bps, ayc.ramp.step_bps, ayc.ramp.ceiling_bps, ayc.ramp.window)
     require(ghostMvAycRampInitialBps256 == 500 && ghostMvAycRampStepBps256 == 500
