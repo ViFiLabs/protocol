@@ -562,7 +562,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     }
 
     /// @inheritdoc IAYCRegistry
-    function delistAdapter(address venue) external onlyGovernance {
+    /// @dev Guarded because the sweep raises the core's USDC. Inside a varqCallback it would count as the
+    /// caller's own payment, and anyone can submit a call that the Curator has signed
+    function delistAdapter(address venue) external onlyGovernance nonReentrant {
         AycLib.delistAdapter(ayc, aycMarked, venue);
     }
 
