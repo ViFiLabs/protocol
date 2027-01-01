@@ -9,11 +9,12 @@
 
 version: 0.2
 
-# One batch of three LARGE builds, each running a third of the suite. Compiled
+# One batch of four LARGE builds, each running a quarter of the suite. Compiled
 # as one `via_ir` solc job the whole suite needs more memory than LARGE holds;
-# a third of it peaks near 7 GB. The project reports one aggregated status for
-# the batch, so a PR is never green on one shard alone. Outside a batch build
-# this section is ignored and the build runs the whole suite as one shard.
+# as three shards, a compile on a cold cache was killed for memory. The project
+# reports one aggregated status for the batch, so a PR is never green on one
+# shard alone. Outside a batch build this section is ignored and the build runs
+# the whole suite as one shard.
 batch:
   fast-fail: false
   build-list:
@@ -21,20 +22,26 @@ batch:
       env:
         compute-type: BUILD_GENERAL1_LARGE
         variables:
-          SHARD_COUNT: "3"
+          SHARD_COUNT: "4"
           SHARD_INDEX: "0"
     - identifier: shard_1
       env:
         compute-type: BUILD_GENERAL1_LARGE
         variables:
-          SHARD_COUNT: "3"
+          SHARD_COUNT: "4"
           SHARD_INDEX: "1"
     - identifier: shard_2
       env:
         compute-type: BUILD_GENERAL1_LARGE
         variables:
-          SHARD_COUNT: "3"
+          SHARD_COUNT: "4"
           SHARD_INDEX: "2"
+    - identifier: shard_3
+      env:
+        compute-type: BUILD_GENERAL1_LARGE
+        variables:
+          SHARD_COUNT: "4"
+          SHARD_INDEX: "3"
 
 env:
   variables:
