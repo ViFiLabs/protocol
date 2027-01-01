@@ -1,5 +1,5 @@
 // When the stable pool and its hook refuse a call, entry by entry, and the rent settlement and ripe payout that go
-// through. Own file: by topic only.
+// through, as does the theta read. Own file: by topic only.
 
 import "../ssAMMHook_invariants/ssAMMHook_valid_state.spec";
 import "../setup/ssAMMHook_solo.spec";
@@ -469,11 +469,26 @@ rule rvSsClaimableRentRefusesEther(env e, address holder) {
 
 // SS-RV-24a: the stable pool's hook refuses a binding that carries ether.
 // NOTE: No setup: bindCurrency is not payable, so the refusal holds in every state, bound or not.
-rule rvSsBindCurrencyRefusesEther(env e, address core, bytes32 id) {
+rule rvSsBindCurrencyRefusesEther(env e, bytes32 id) {
     bool noEther = ssNoEtherSent(e);
 
-    _ssAMMHook.bindCurrency@withrevert(e, core, id);
+    _ssAMMHook.bindCurrency@withrevert(e, id);
     bool reverted = lastReverted;
 
     assert(!noEther => reverted, "bindCurrency is not payable");
+}
+
+// SS-RV-41: the core's theta read of the stable pool never reverts, and answers readD of its booked reserves.
+// NOTE: No state setup: the two reserves, the two scales and the amplification take every value their storage holds.
+// UNSAFE: the solve of the stable pool's D is the ssAMMMath model here, which never reverts
+rule rvSsTheThetaReadAnswersInEveryState(env e) {
+    require(ssNoEtherSent(e), "SCOPE: the zero value call; invariantD is not payable");
+
+    uint256 answer = _ssAMMHook.invariantD@withrevert(e);
+    bool reverted = lastReverted;
+
+    assert(!reverted, "no reserve, scale or amplification the storage holds makes the theta read revert");
+    assert(answer == readDSsAMMMathCVL(require_uint256(ghostSsReserveZero128 * ghostSsWadScaleZero64),
+        require_uint256(ghostSsReserveOne128 * ghostSsWadScaleOne64), require_uint256(ghostSsAmplification64)),
+        "the theta read is D of the booked reserves at their frozen scales and the pool's amplification");
 }

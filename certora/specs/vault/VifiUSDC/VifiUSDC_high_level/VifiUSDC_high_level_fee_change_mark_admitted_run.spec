@@ -17,13 +17,13 @@ override function onMarkVifiKeeperCVL(env e) {
     mvMarkYieldEffectCVL();
 }
 
-// The scene's valid-state setup word for word, then the fee clock as the constructor and _accrueTimeFees stamp
+// The scene's valid-state setup word for word, then the fee clock as initialize and _accrueTimeFees stamp
 // it, and the share supply within the modelled balances' width.
 override function setupVifiUSDCValidState(env e) {
     setupVifiUSDC(e);
     requireVifiUSDCInvariants(e);
     require(ghostVuLastFeeAccrual64 != 0 && ghostVuLastFeeAccrual64 <= e.block.timestamp,
-        "SAFE: VifiUSDC's constructor stamps lastFeeAccrual and _accrueTimeFees restamps it, with the block's time");
+        "SAFE: VifiUSDC.initialize stamps lastFeeAccrual and _accrueTimeFees restamps it, with the block's time");
     require(ghostERC20TotalSupply256[_VifiUSDC] <= max_uint128,
         "UNSAFE: the vault's share supply fits 128 bits, as every modelled balance does");
 }

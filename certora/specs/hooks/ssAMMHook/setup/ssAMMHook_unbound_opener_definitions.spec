@@ -9,7 +9,7 @@ function ssKeyAsV4Dispatches(PoolIdLibrary.PoolKey key) returns bool {
 
 // Puts back the persistent ghosts an opening writes, which a run `at` a saved storage does not restore.
 function ssRestoreTheOpeningGhosts(address currencyZero, address currencyOne, mathint fee, mathint tickSpacing,
-    address hooks, mathint scaleZero, mathint scaleOne, address opener)
+    address hooks, mathint scaleZero, mathint scaleOne)
 {
     ghostSsPoolKeyCurrencyZero = currencyZero;
     ghostSsPoolKeyCurrencyOne = currencyOne;
@@ -18,5 +18,4 @@ function ssRestoreTheOpeningGhosts(address currencyZero, address currencyOne, ma
     ghostSsPoolKeyHooks = hooks;
     ghostSsWadScaleZero64 = scaleZero;
     ghostSsWadScaleOne64 = scaleOne;
-    ghostSsInitializer = opener;
 }

@@ -54,9 +54,7 @@ persistent ghost mathint ghostTwoRunSsReserveZero128;
 persistent ghost mathint ghostTwoRunSsReserveOne128;
 persistent ghost mathint ghostTwoRunSsTotalShares256;
 persistent ghost mapping(address => mathint) ghostTwoRunSsShares256;
-persistent ghost address ghostTwoRunSsCore;
 persistent ghost bytes32 ghostTwoRunSsCurrencyId;
-persistent ghost address ghostTwoRunSsInitializer;
 persistent ghost mapping(address => mathint) ghostTwoRunSsRentDebtOf256;
 persistent ghost mapping(address => mathint) ghostTwoRunSsRentPendingOf256;
 persistent ghost mapping(address => mathint) ghostTwoRunSsPendingShares256;
@@ -140,9 +138,7 @@ function saveSsTwoRunGhostsCVL() {
     ghostTwoRunSsReserveOne128 = ghostSsReserveOne128;
     ghostTwoRunSsTotalShares256 = ghostSsTotalShares256;
     havoc ghostTwoRunSsShares256 assuming forall address k0. ghostTwoRunSsShares256@new[k0] == ghostSsShares256[k0];
-    ghostTwoRunSsCore = ghostSsCore;
     ghostTwoRunSsCurrencyId = ghostSsCurrencyId;
-    ghostTwoRunSsInitializer = ghostSsInitializer;
     havoc ghostTwoRunSsRentDebtOf256 assuming forall address k0.
         ghostTwoRunSsRentDebtOf256@new[k0] == ghostSsRentDebtOf256[k0];
     havoc ghostTwoRunSsRentPendingOf256 assuming forall address k0.
@@ -229,9 +225,7 @@ function putBackSsTwoRunGhostsCVL() {
     ghostSsReserveOne128 = ghostTwoRunSsReserveOne128;
     ghostSsTotalShares256 = ghostTwoRunSsTotalShares256;
     havoc ghostSsShares256 assuming forall address k0. ghostSsShares256@new[k0] == ghostTwoRunSsShares256[k0];
-    ghostSsCore = ghostTwoRunSsCore;
     ghostSsCurrencyId = ghostTwoRunSsCurrencyId;
-    ghostSsInitializer = ghostTwoRunSsInitializer;
     havoc ghostSsRentDebtOf256 assuming forall address k0.
         ghostSsRentDebtOf256@new[k0] == ghostTwoRunSsRentDebtOf256[k0];
     havoc ghostSsRentPendingOf256 assuming forall address k0.

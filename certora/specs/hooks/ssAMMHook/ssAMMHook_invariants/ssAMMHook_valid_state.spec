@@ -143,18 +143,10 @@ filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
     preserved with (env eFunc) { SETUP_SS(e, eFunc); }
 }
 
-// SS-VS-12: a hook bound to the protocol has a nonzero initializer on record.
-invariant boundCoreHasARecordedInitializer(env e)
-    ghostSsCore != 0 => ghostSsInitializer != 0
-filtered { f -> !EXCLUDED_FUNCTION_SS(f) } {
-    preserved beforeInitialize(address sender, PoolIdLibrary.PoolKey key, uint160 sqrtPriceX96) with (env eFunc) {
-        SETUP_SS(e, eFunc);
-        requireSsPoolManagerOpensAPool(sender, key.currency0, key.currency1, key.hooks);
-    }
-    preserved with (env eFunc) { SETUP_SS(e, eFunc); }
-}
+// SS-VS-12 is retired: the hook records no pool opener since it sits behind a beacon proxy, and bindCurrency reads
+// the core's factory at each call. SS-AC-04 and SS-RV-24 state who binds.
 
-// SS-VS-14: the hook was built with a positive amplification.
+// SS-VS-14: the hook holds a positive amplification.
 invariant hookAmplificationIsPositive()
     _ssAMMHook.amplification() > 0
 filtered { f -> !EXCLUDED_FUNCTION_SS(f) }

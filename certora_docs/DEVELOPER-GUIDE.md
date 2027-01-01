@@ -168,7 +168,7 @@ for one run. This run checks the core, MetaVifi, and its StableSwap hook, ssAMMH
         "certora/harnesses/AycVenueStandIn.sol:AycVenueStandInB"
     ],
     "link": [
-        "ssAMMHookHarness:metaVifi=MetaVifiHarness"
+        "ssAMMHookHarness:i_core=MetaVifiHarness"
     ],
     "verify": "MetaVifiHarness:certora/specs/MetaVifi_LinkedssAMMHook/MetaVifi_LinkedssAMMHook_valid_state.spec",
     "rule": [
@@ -541,7 +541,7 @@ under [Types of Assumptions](../certora/VIFI-FV.md#types-of-assumptions). In sho
 - **TRUSTED**: excludes only what a trusted party or contract outside the scene prevents, such as a misconfiguration.
 - **ASSERT**: not an assumption but a stand-in for a revert the modelled code performs.
 
-This is the vault's setup ([`setupVifiUSDC`](../certora/specs/vault/VifiUSDC/setup/VifiUSDC_base.spec#L78-L96)).
+This is the vault's setup ([`setupVifiUSDC`](../certora/specs/vault/VifiUSDC/setup/VifiUSDC_base.spec#L85-L103)).
 
 ```solidity
 function setupVifiUSDC(env e) {
@@ -833,7 +833,7 @@ governance allows the caller
 ([`OracleGate_properties.spec`](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1080-L1095)).
 
 ```solidity
-// OG-AC-01: a proof request reaches OracleZk only through a call the governance allows.
+// OG-AC-01: outside an upgrade, a proof request reaches OracleZk only through a call the governance allows.
 rule acOgOnlyTheGovernanceBindsAProofRequest(env e, method f, calldataarg args, bytes32 anyId)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;

@@ -17,7 +17,7 @@ Files:
   length and word by word.
 - `OracleZk_prefix_precise_run.spec`: runs OracleZk's rules, bit operations precise.
 - `OracleZk_properties.spec`: who rebinds a proof request and what it stores, the rate publishing stores, the gate's
-  poke, the reads, the refusals.
+  poke, the reads, the refusals, the gate pointer and the guard's two writes.
 - `OracleZk_properties_claim_epoch.spec`: publishing refuses a claim of another epoch than its verifier's.
 - `OracleZk_properties_fixed_floor.spec`: a stored print is rewritten only above the gate's floor, or cleared by its own
   rebind; other prints stay.

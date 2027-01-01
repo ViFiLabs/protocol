@@ -13,25 +13,25 @@ function requireVifiUSDCAdmittedStart(env e) {
     requireVuPricedSettlementEpochNotPaidWhole();
 }
 
-// Only the constructor (epoch one) and rollOpenEpoch (the epoch after the open one, which it then opens) write an
+// Only initialize (epoch one) and rollOpenEpoch (the epoch after the open one, which it then opens) write an
 // epoch's cutoff and eligible time, so epoch zero and every epoch past the open one hold neither.
 function requireVuUnopenedEpochsCarryNoClocks() {
     require(ghostVuEpochCutoffTime64[0] == 0 && ghostVuEpochEligibleTime64[0] == 0
             && (forall uint64 ep. ep > ghostVuEpochIndex64
                 => ghostVuEpochCutoffTime64[ep] == 0 && ghostVuEpochEligibleTime64[ep] == 0),
-        "SAFE: only the constructor and rollOpenEpoch write an epoch's clocks, at epoch one and at the next epoch");
+        "SAFE: only initialize and rollOpenEpoch write an epoch's clocks, at epoch one and at the next epoch");
 }
 
 // Both writers set the eligible time one cooldown past the cutoff, with the cooldown in force, which passed
-// _checkEpochTiming in the constructor or in setEpochTiming: one to thirty days.
+// _checkEpochTiming in initialize or in setEpochTiming: one to thirty days.
 function requireVuEligibleOneCooldownPastTheCutoff() {
     require(forall uint64 ep. ep >= 1 && to_mathint(ep) <= ghostVuEpochIndex64
             => ghostVuEpochEligibleTime64[ep] - ghostVuEpochCutoffTime64[ep] >= MIN_EPOCH_PARAM_VU_CVL()
             && ghostVuEpochEligibleTime64[ep] - ghostVuEpochCutoffTime64[ep] <= MAX_EPOCH_PARAM_VU_CVL(),
-        "SAFE: the constructor and rollOpenEpoch open an epoch eligible one cooldown past its cutoff, 1 to 30 days");
+        "SAFE: initialize and rollOpenEpoch open an epoch eligible one cooldown past its cutoff, 1 to 30 days");
 }
 
-// The constructor sets epoch one's cutoff one length past the deploy time, and rollOpenEpoch the next cutoff a whole
+// initialize sets epoch one's cutoff one length past the deploy time, and rollOpenEpoch the next cutoff a whole
 // number of lengths, one at least, past the open one; _checkEpochTiming keeps a length a day at least.
 function requireVuCutoffsStepADayOrMore() {
     require(forall uint64 ep. forall uint64 next. to_mathint(next) == ep + 1 && next <= ghostVuEpochIndex64
@@ -55,17 +55,17 @@ function requireVuPricedEpochEligibleByTheFeeClock() {
         "SAFE: fulfillEpoch prices an epoch only once it is eligible, and its accrual then stamps the fee clock");
 }
 
-// The constructor and _accrueTimeFees stamp the fee clock with the block's time, and chain time does not go back.
+// initialize and _accrueTimeFees stamp the fee clock with the block's time, and chain time does not go back.
 function requireVuFeeClockNotPastTheCall(env e) {
     require(ghostVuLastFeeAccrual64 <= e.block.timestamp,
-        "SAFE: the constructor and _accrueTimeFees stamp lastFeeAccrual with the block's time");
+        "SAFE: initialize and _accrueTimeFees stamp lastFeeAccrual with the block's time");
 }
 
-// The constructor stamps the fee clock with the deploy block's time, past zero on any chain, and every later stamp
+// initialize stamps the fee clock with the deploy block's time, past zero on any chain, and every later stamp
 // is a later block's time, so the clock is never zero, priced epoch or not.
 function requireVuFeeClockStampedPastZero() {
     require(ghostVuLastFeeAccrual64 >= 1,
-        "SAFE: the constructor stamps lastFeeAccrual with the deploy block's time, and later stamps never go back");
+        "SAFE: initialize stamps lastFeeAccrual with the deploy block's time, and later stamps never go back");
 }
 
 // _fund moves the settlement epoch past an epoch in the call that pays it whole, fulfillEpoch funds the epoch it

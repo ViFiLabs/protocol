@@ -1,12 +1,12 @@
-// The vault and its core as their constructors leave them: nothing deposited, owed, lost, frozen or paused.
+// The vault and its core as a deployment leaves them: nothing deposited, owed, lost, frozen or paused.
 
 import "VifiUSDC_solo.spec";
 import "VifiUSDC_fixed_core_views_definitions.spec";
 
-// The first epoch is open, no share exists and nobody is owed anything (VifiUSDCStorage's constructor).
+// The first epoch is open, no share exists and nobody is owed anything (VifiUSDC.initialize).
 function requireNewlyDeployedVault() {
     require(ghostVuEpochIndex64 == 1 && ghostVuSettlementEpoch64 == 1,
-        "SCOPE: the constructor opens epoch one and settles from it");
+        "SCOPE: initialize opens epoch one and settles from it");
     require(ghostERC20TotalSupply256[_VifiUSDC] == 0 && ghostVuOutstandingObligation256 == 0
         && ghostVuPendingFees256 == 0 && ghostVuHighWaterMark256 == 0,
         "SCOPE: a new vault has no shares, no debts, no fees and no high mark");

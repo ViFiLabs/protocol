@@ -55,7 +55,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         "only a deposit or a mint creates shares, and the core gains exactly what it took");
 }
 
-// UM-HL-17: only a claim paid to the vault itself can change the vault's USDC balance.
+// UM-HL-17: outside an upgrade, only a claim paid to the vault itself can change the vault's USDC balance.
 // NOTE: Checked over every call of the vault; a redemption or a withdrawal runs with its receiver named.
 rule hlUmNoCallMovesTheVaultsUsdcButAClaimPaidToItself(env e, method f, calldataarg args, uint256 amount,
     address receiver, address controller)

@@ -33,7 +33,7 @@ setFees no longer has the keeper mark the yield first, so a fee change bills ela
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -112,7 +112,7 @@
+@@ -145,7 +145,7 @@
          if (_entryFeeBps < minimumLegFee) revert Errors.Vault__EntryFeeBelowDepthFloor(_entryFeeBps, minimumLegFee);
          if (_exitFeeBps < minimumLegFee) revert Errors.Vault__ExitFeeBelowDepthFloor(_exitFeeBps, minimumLegFee);
  
@@ -56,7 +56,7 @@ the entry fee rounds down, so a deposit whose fee is not a whole raw unit pays l
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -478,7 +478,7 @@
+@@ -511,7 +511,7 @@
  
      /// @dev The fee charged on gross USDC, rounded up to a raw unit.
      function _entryFee(uint256 assets) internal view returns (uint256) {
@@ -79,7 +79,7 @@ a fee change no longer marks the yield before it bills the elapsed fees, so the 
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -112,7 +112,7 @@
+@@ -145,7 +145,7 @@
          if (_entryFeeBps < minimumLegFee) revert Errors.Vault__EntryFeeBelowDepthFloor(_entryFeeBps, minimumLegFee);
          if (_exitFeeBps < minimumLegFee) revert Errors.Vault__ExitFeeBelowDepthFloor(_exitFeeBps, minimumLegFee);
  
@@ -102,7 +102,7 @@ a fee change no longer marks the yield before it bills the elapsed fees, so swit
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -112,7 +112,7 @@
+@@ -145,7 +145,7 @@
          if (_entryFeeBps < minimumLegFee) revert Errors.Vault__EntryFeeBelowDepthFloor(_entryFeeBps, minimumLegFee);
          if (_exitFeeBps < minimumLegFee) revert Errors.Vault__ExitFeeBelowDepthFloor(_exitFeeBps, minimumLegFee);
  
@@ -125,7 +125,7 @@ the entry fee rounds down again, so a mint books up to one raw unit less than it
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -478,7 +478,7 @@
+@@ -511,7 +511,7 @@
  
      /// @dev The fee charged on gross USDC, rounded up to a raw unit.
      function _entryFee(uint256 assets) internal view returns (uint256) {
@@ -148,7 +148,7 @@ the exit fee of an epoch strike rounds down again, so the batch pays up to one r
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -228,7 +228,7 @@
+@@ -261,7 +261,7 @@
          uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
  
          uint256 grossObligations = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
@@ -171,7 +171,7 @@ a mint charges one USDC unit more than the gross its shares cost.
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -484,7 +484,7 @@
+@@ -517,7 +517,7 @@
      /// @dev The minimum gross USDC that leaves enough net assets after the rounded-up entry fee.
      function _grossForShares(uint256 shares, uint256 netNav) internal view returns (uint256) {
          uint256 net = _toAssets(shares, netNav, Math.Rounding.Ceil);
@@ -194,7 +194,7 @@ an open vault reports a mint limit of the largest 128-bit number instead of no l
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -748,7 +748,7 @@
+@@ -792,7 +792,7 @@
  
      /// @inheritdoc IVifiUSDC
      function maxMint(address) public view override(ERC4626, IVifiUSDC) returns (uint256) {
@@ -217,7 +217,7 @@ a deposit or mint naming the zero address gives the shares to the caller.
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -634,7 +634,7 @@
+@@ -667,7 +667,7 @@
              );
              if (baseline > highWaterMark) highWaterMark = baseline;
          }
@@ -240,7 +240,7 @@ an exit-fee change also reprices shares already queued in the open epoch.
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -125,7 +125,7 @@
+@@ -158,7 +158,7 @@
          // An open epoch nobody has joined has no queued request to protect, so it takes the new rate. An
          // epoch holding a request, open or past its cutoff, keeps the rate it opened with.
          uint64 open = epochIndex;
@@ -263,7 +263,7 @@ the management fee of a long gap is no longer capped at the NAV.
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -385,7 +385,7 @@
+@@ -418,7 +418,7 @@
  
          if (mgmt != 0 && present != last) {
              // One accrual never charges more than the NAV it is charged on, however long the gap.
@@ -286,7 +286,7 @@ a claim leaves the amount it pays among the vault's debts.
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -537,7 +537,7 @@
+@@ -570,7 +570,7 @@
          claimed[epoch][controller] += shares;
          epochClaimedShares[epoch] += shares;
          epochDelivered[epoch] += assets;
@@ -309,7 +309,7 @@ the vault no longer claims the ERC-7575 interface id.
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -799,7 +799,7 @@
+@@ -843,7 +843,7 @@
      /// ERC-7575 id is the ERC-4626 id plus share()
      function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
          return interfaceId == type(IERC165).interfaceId || interfaceId == type(IERC4626).interfaceId
@@ -332,7 +332,7 @@ a mint's gross-up is one unit too high, so minting a deposit's shares can cost m
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -484,7 +484,7 @@
+@@ -517,7 +517,7 @@
      /// @dev The minimum gross USDC that leaves enough net assets after the rounded-up entry fee.
      function _grossForShares(uint256 shares, uint256 netNav) internal view returns (uint256) {
          uint256 net = _toAssets(shares, netNav, Math.Rounding.Ceil);
@@ -355,7 +355,7 @@ a mint prices its shares' worth rounded down, so it can pay less USDC than its s
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -483,7 +483,7 @@
+@@ -516,7 +516,7 @@
  
      /// @dev The minimum gross USDC that leaves enough net assets after the rounded-up entry fee.
      function _grossForShares(uint256 shares, uint256 netNav) internal view returns (uint256) {
@@ -378,7 +378,7 @@ setFees no longer has the keeper mark the yield first, so it bills elapsed time 
 ```diff
 --- a/src/vault/VifiUSDC.sol
 +++ b/src/vault/VifiUSDC.sol
-@@ -112,7 +112,7 @@
+@@ -145,7 +145,7 @@
          if (_entryFeeBps < minimumLegFee) revert Errors.Vault__EntryFeeBelowDepthFloor(_entryFeeBps, minimumLegFee);
          if (_exitFeeBps < minimumLegFee) revert Errors.Vault__ExitFeeBelowDepthFloor(_exitFeeBps, minimumLegFee);
  

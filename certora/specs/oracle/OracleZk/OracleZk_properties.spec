@@ -397,7 +397,8 @@ rule rvOzPublishRateRefusesAProofTheVerifierDoesNotAccept(env e, bytes proof) {
 
 // --- access_control ---
 
-// OZ-AC-01: only OracleGate can rebind a currency's proof request.
+// OZ-AC-01: outside an upgrade, only OracleGate can rebind a currency's proof request.
+// NOTE: an upgrade answers to the core's upgrader and can rewrite a request; it is out of the scene.
 rule acOzOnlyTheGateRebindsAProofRequest(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
     env eFunc;
@@ -414,4 +415,37 @@ filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
     bool requestMoved = verifierAfter != verifierBefore || parametersHashAfter != parametersHashBefore;
 
     assert(requestMoved => fromGate, "a caller other than the gate leaves a bound request as it was");
+}
+
+// --- variable_transitions, continued ---
+
+// OZ-VT-05: no call on a deployed OracleZk moves the pointer to its gate.
+// NOTE: the pointer was an immutable before OracleZk sat behind a proxy. initialize and upgradeToAndCall are out of the
+// scene (OracleZk_base.spec), so this says nothing about them.
+rule vtOzTheGatePointerNeverMoves(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_OZ(f) } {
+    env eFunc;
+    SETUP_CORE_OZ(e, eFunc);
+
+    address gateBefore = _OracleZk.gate();
+
+    f(eFunc, args);
+
+    assert(_OracleZk.gate() == gateBefore, "no call moves OracleZk to another gate");
+}
+
+// --- high_level, continued ---
+
+// OZ-HL-18: a publication that returns has written the store's reentrancy guard twice.
+// NOTE: the witness for OZ-VS-04. It fails if the TransientSlot summaries of the guard model are not applied, the case
+// in which that invariant would hold with nothing checked.
+rule hlOzAPublicationSetsAndClearsItsGuard(env e, bytes32 currencyId, bytes proof) {
+    setupOracleZk(e);
+
+    mathint writesBefore = ghostReentrancyGuardTransientWrites[_OracleZk];
+
+    _OracleZk.publishRate(e, currencyId, proof);
+
+    assert(ghostReentrancyGuardTransientWrites[_OracleZk] == writesBefore + 2,
+        "a returning publication has written its guard on the way in and on the way out");
 }

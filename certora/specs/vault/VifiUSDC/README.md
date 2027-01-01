@@ -1,5 +1,7 @@
 The USDC vault, VifiUSDC: its rules by topic, and the setup they run on.
 
+No rule of this scene covers `initialize` or an upgrade. Read every title as "outside an upgrade".
+
 Bounds:
 - Loops run at most 3 times.
 

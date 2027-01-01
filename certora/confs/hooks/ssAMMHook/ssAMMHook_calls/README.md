@@ -13,7 +13,7 @@ Files:
   control.
 - `high_level_swap_rounding.conf`: a swap pays at most the curve's output and charges at least its input.
 - `reachability.conf`: swaps, openings, funding, payouts and sweeps of the pool that can go through.
-- `reverts.conf`: when the pool and its hook refuse a call, and two calls that must go through.
+- `reverts.conf`: when the pool and its hook refuse a call, and three calls that must go through.
 - `reverts_three_wei_raise.conf`: a swap whose solved reserve leaves the invariant short, even three units higher, is
   refused.
 - `stableswap_slice.conf`: the StableSwap curve's math, mulDiv bracketed by its two products.

@@ -1,5 +1,6 @@
 import "../../../shared/env.spec";
 import "../../../shared/models/ReclaimVerifier_cvl.spec";
+import "../../../shared/models/ReentrancyGuardTransient_cvl.spec";
 import "OracleZk_parser.spec";
 import "OracleZk_date_parser.spec";
 
@@ -9,14 +10,18 @@ methods {
     function _OracleZk.gate() external returns (address) envfree;
     function _OracleZk.MIN_SOURCE_AGE() external returns (uint64) envfree;
     function _OracleZk.MAX_SOURCE_AGE_LIMIT() external returns (uint64) envfree;
+
+    // SAFE: the gate runs initialize once, inside the proxy's constructor, and the initializer modifier refuses every
+    // later call. It records its caller as the gate: no rule shows that this caller is the gate.
+    function _OracleZk.initialize() external => NONDET DELETE;
+    // UNSAFE: an upgrade replaces the code and can write any slot; we lose every state an upgrade can leave, so no
+    // rule or invariant of this scene says anything about one, also not that publishRate refuses it
+    function _OracleZk.upgradeToAndCall(address, bytes) external => NONDET DELETE;
 }
 
 definition EXCLUDED_FUNCTION_OZ(method f) returns bool =
     f.isView || f.isPure || f.isFallback
     ;
-
-// The status the ReentrancyGuard constructor writes.
-definition NOT_ENTERED_CVL() returns mathint = 1;
 
 // Boundaries / domain constants
 
@@ -39,7 +44,7 @@ function setupOracleZkCore(env e) {
     setupBoundariesOracleZk();
     require(e.msg.value == 0, "SCOPE: no function of this scene is payable");
     require(_OracleZk.gate() != 0 && _OracleZk.gate() != _OracleZk,
-        "TRUSTED: the deploying OracleGate is the gate, a contract other than this one");
+        "TRUSTED: the OracleGate that created the proxy is the gate, a contract other than this one");
     require(ghostOzCurrencyId != to_bytes32(0),
         "TRUSTED: the gate binds a request only for a registered currency, and registration refuses the zero id");
 }
@@ -48,7 +53,7 @@ function setupOracleZk(env e) {
     setupOracleZkCore(e);
     require(ghostOzProofRequestVerifier != 0,
         "TRUSTED: the pinned currency has a bound proof request when the scene starts, as the wired deployment has it");
-    require(ghostOzReentrancyStatus256 == NOT_ENTERED_CVL(), "SCOPE: no transaction starts inside a nonReentrant body");
+    setupReentrancyGuardTransient(_OracleZk);
 }
 
 // OracleZkStorage: s_proofRequests and s_prints, followed at one currency id
@@ -184,20 +189,4 @@ hook Sstore _OracleZk.s_prints[KEY bytes32 id].observedDay uint32 val {
     if (IS_PINNED_CURRENCY_OZ(id)) {
         ghostOzPrintObservedDay32 = val;
     }
-}
-
-// ReentrancyGuard: the status word at its ERC-7201 slot (openzeppelin.storage.ReentrancyGuard)
-
-// SAFE: the axioms restate the width of the uint256 word this ghost mirrors.
-persistent ghost mathint ghostOzReentrancyStatus256 {
-    init_state axiom ghostOzReentrancyStatus256 == 0;
-    axiom ghostOzReentrancyStatus256 >= 0 && ghostOzReentrancyStatus256 <= max_uint256;
-}
-
-hook Sload uint256 val _OracleZk.(slot 0x9b779b17422d0df92223018b32b4d1fa46e071723d6817e2486d003becc55f00) {
-    require(require_uint256(ghostOzReentrancyStatus256) == val, "SAFE: binds the read to the reentrancy status word");
-}
-
-hook Sstore _OracleZk.(slot 0x9b779b17422d0df92223018b32b4d1fa46e071723d6817e2486d003becc55f00) uint256 val {
-    ghostOzReentrancyStatus256 = val;
 }

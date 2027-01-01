@@ -20,7 +20,12 @@ methods {
     function _HelperCVL.getSpecifiedDelta(HelperCVL.BeforeSwapDelta) external returns (int128) envfree;
     function _HelperCVL.getUnspecifiedDelta(HelperCVL.BeforeSwapDelta) external returns (int128) envfree;
     function _HelperCVL.unwrapCurrency(HelperCVL.Currency) external returns (address) envfree;
-    function ssAMMHookHarness.amplification() external returns (uint256) envfree;
+    function ssAMMHookHarness.amplification() external returns (uint64) envfree;
+    function ssAMMHookHarness.metaVifi() external returns (address) envfree;
+
+    // SAFE: a hook proxy runs initialize inside its own constructor, the initializer modifier refuses every later
+    // call, and the factory admits only proxies of its beacon. The harness constructor writes what initialize writes.
+    function ssAMMHookHarness.initialize(bytes) external => NONDET DELETE;
 }
 
 definition EXCLUDED_FUNCTION_SS(method f) returns bool =
@@ -70,8 +75,6 @@ function setupssAMMHookBindMode() {
     require(ghostSsPoolKeyHooks != 0, "TRUSTED: the pool key is bound from initialize");
     require(ghostSsWadScaleZero64 != 0, "TRUSTED: the first leg's scale is frozen from initialize");
     require(ghostSsWadScaleOne64 != 0, "TRUSTED: the second leg's scale is frozen from initialize");
-    require(ghostSsInitializer != 0, "TRUSTED: the initializer is recorded from initialize");
-    require(ghostSsCore != 0, "TRUSTED: the factory binds the core from initialize");
     require(ghostSsCurrencyId != to_bytes32(0), "TRUSTED: the factory binds the currency id from initialize");
 }
 
@@ -81,7 +84,9 @@ function setupssAMMHook(env e) {
     setupERC20();
     setupERC6909();
     setupssAMMHookBindMode();
+    require(ghostSsCore == _ssAMMHook.metaVifi(), "SAFE: the ghost names the core the logic was built with");
+    require(ghostSsCore != 0, "TRUSTED: the logic is deployed against the core, a contract its constructor calls");
     require(to_mathint(_ssAMMHook.amplification()) < MAX_SSAMM_A_SS_CVL(),
-        "UNSAFE: amplification below MAX_SSAMM_A; the factory checks only its parameter, never this hook's immutable");
+        "UNSAFE: amplification below MAX_SSAMM_A; the factory checks a proxy's value only when it admits it");
     setupssAMMHookModels();
 }

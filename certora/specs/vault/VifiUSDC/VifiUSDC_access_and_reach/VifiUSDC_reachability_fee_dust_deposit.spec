@@ -9,13 +9,13 @@ override function setupVifiUSDCModels() {
     setupVifiUSDCNeighbours();
 }
 
-// The admitted start of VU-RC-53's conf word for word: the scene's valid state, then the fee clock as the
-// constructor and _accrueTimeFees stamp it.
+// The admitted start of VU-RC-53's conf word for word: the scene's valid state, then the fee clock as
+// initialize and _accrueTimeFees stamp it.
 override function setupVifiUSDCValidState(env e) {
     setupVifiUSDC(e);
     requireVifiUSDCInvariants(e);
     require(ghostVuLastFeeAccrual64 != 0 && ghostVuLastFeeAccrual64 <= e.block.timestamp,
-        "SAFE: the constructor and each accrual stamp the block time");
+        "SAFE: initialize and each accrual stamp the block time");
 }
 
 // --- reachability ---

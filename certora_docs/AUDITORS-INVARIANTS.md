@@ -199,8 +199,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   PoolManager (pool and ssAMM claims) hold protocol value.
 - **Where it applies:** whole protocol.
 - **Exceptions / tolerances:** tokens donated straight to one of these are stuck; nothing counts, sweeps or prices them.
-- **Enforcement:** by construction: vault deposit in = `putFloat` out (`VifiUSDC.sol:610-612`,
-  `MetaVifi.sol:660-663`); `drawFloat` delivered = paid on (`MetaVifi.sol:686-687`, `VifiUSDC.sol:521-526`); keeper
+- **Enforcement:** by construction: vault deposit in = `putFloat` out (`VifiUSDC.sol:671-673`,
+  `MetaVifi.sol:660-663`); `drawFloat` delivered = paid on (`MetaVifi.sol:686-687`, `VifiUSDC.sol:577-580`); keeper
   Guarantor legs go caller → core (`VifiKeeper.sol:223-232`); VARQ hook pays the core and settles output straight to
   the PoolManager (`VARQHook.sol:98-101,150-152`).
 - **Caveat:** anyone can call `expansion` / `contraction` directly in their own lock with `recipient` set to one of these contracts, leaving the output there (self-inflicted, like a donation).
@@ -595,8 +595,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Exceptions / tolerances:** NAV reads the vpAMM spot price (known caveat, §8; known issues #372 and #330). Fees
   are floored (up to 1 raw unit). At zero supply a first deposit during an organic `rho` spike can lose (operational
   note).
-- **Enforcement:** `_markBeforePricing` (`VifiUSDC.sol:578-582`) marks yield first; conversions divide by unrounded
-  `liveNav` (`VifiUSDC.sol:434-456`).
+- **Enforcement:** `_markBeforePricing` (`VifiUSDC.sol:638-642`) marks yield first; conversions divide by unrounded
+  `liveNav` (`VifiUSDC.sol:466-489`).
 
 #### INV-VAULT-4: NAV is never cached
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_high_level_calls/VifiUSDC_high_level_calls.spec#L265-L277) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_high_level_calls/VifiUSDC_high_level_calls.spec#L139-L154) (proved for the share conversion and the total assets, priced from the core's NAV as the call reads it; the other operations not stated)
@@ -604,7 +604,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Where it applies:** per vault operation.
 - **Exceptions / tolerances:** `sharePrice()`, `totalAssets()` and previews leave out fees accrued since the last
   state change (views only).
-- **Enforcement:** `VifiUSDC.liveNav` reads `ICustodian.nav()` every call (`VifiUSDC.sol:681-689`).
+- **Enforcement:** `VifiUSDC.liveNav` reads `ICustodian.nav()` every call (`VifiUSDC.sol:742-750`).
 - **Caveat:** "every operation" is too broad: redeem / withdraw pay at the epoch's stored `obligation / sharesRequested` (by design), and the performance fee compares against a stored high-water mark.
 
 
@@ -625,7 +625,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   most 1 raw unit per claim (returned to the float).
 - **Where it applies:** per vault request.
 - **Exceptions / tolerances:** friction up to 10 raw units per claim (accepted issue #333).
-- **Enforcement:** `ClaimFrictionTooHigh` (`VifiUSDC.sol:525`); `_claimable` (`VifiUSDC.sol:554-564`).
+- **Enforcement:** `ClaimFrictionTooHigh` (`VifiUSDC.sol:579`); `_claimable` (`VifiUSDC.sol:608-619`).
 
 #### INV-VAULT-16: Share prices are set only on a marked book with no frozen venue
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_high_level_calls/VifiUSDC_high_level_calls.spec#L66-L77) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts.spec#L366-L376) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts.spec#L402-L412) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts.spec#L446-L456) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts_fixed_view.spec#L37-L47) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts_fixed_view.spec#L49-L59) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/vault/VifiUSDC/VifiUSDC_reverts/VifiUSDC_reverts_fixed_view.spec#L61-L71) (proved for a deposit, a mint or a pricing asking the keeper for exactly one mark, and refused while a silent venue is frozen or a loss above the dust awaits its mark)
@@ -635,9 +635,9 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Where it applies:** every `deposit`, `mint` and `fulfillEpoch`; claims on an already-priced epoch stay open.
 - **Exceptions / tolerances:** the freeze lasts `freezeWindow` (7 days in config); after it a silent venue counts at
   its watermark `aycMarked`. `requestRedeem` is not gated.
-- **Enforcement:** `_requireNotFrozen` (`VifiUSDC.sol:358-361`); `_markBeforePricing` (`Vault__LossNotMarked`, then
-  `keeper.markYield`, `VifiUSDC.sol:578-582`), called from `_prepareDeposit` (`:567-573`) and `fulfillEpoch`
-  (`:236-246`).
+- **Enforcement:** `_requireNotFrozen` (`VifiUSDC.sol:388-391`); `_markBeforePricing` (`Vault__LossNotMarked`, then
+  `keeper.markYield`, `VifiUSDC.sol:638-642`), called from `_prepareDeposit` (`:621-628`) and `fulfillEpoch`
+  (`:241-253`).
 - **Caveat:** `freezeWindow` = 0 is allowed at listing (no lower bound, `AycLib.sol:51`), so such a venue is never frozen and prices at its watermark at once; a frozen venue with watermark 0 does not gate (`held != 0`).
 
 
@@ -649,8 +649,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Where it applies:** the vault's epoch queue.
 - **Exceptions / tolerances:** `_closeEpoch` advances once every queued share is claimed or discharged as dust, even if
   `paid` < `obligation` (dust closure).
-- **Enforcement:** `fulfillEpoch` prices only `settlementEpoch`, `AlreadyFulfilled` (`VifiUSDC.sol:240-243`); `_fund`
-  advances only when `paid == obligation` (`:499-500`); `_closeEpoch` (`:633-640`).
+- **Enforcement:** `fulfillEpoch` prices only `settlementEpoch`, `AlreadyFulfilled` (`VifiUSDC.sol:246-248`); `_fund`
+  advances only when `paid == obligation` (`:553`); `_closeEpoch` (`:694-701`).
 
 ### From our research
 
@@ -660,8 +660,8 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   payment but never lowers the amount (IVifiUSDC NatSpec "the price never changes").
 - **Where it applies:** per vault request (epoch).
 - **Exceptions / tolerances:** venue friction up to 10 raw USDC units per claim (issue #333,
-  `VifiUSDC.sol:525`). A subsidy can spend headroom that backs a priced epoch; redeemers bear only what holders bear.
-- **Enforcement:** obligation written once in `fulfillEpoch` (`VifiUSDC.sol:256-263`).
+  `VifiUSDC.sol:579`). A subsidy can spend headroom that backs a priced epoch; redeemers bear only what holders bear.
+- **Enforcement:** obligation written once in `fulfillEpoch` (`VifiUSDC.sol:263-269`).
 - **Why it takes research:** the obligation is fixed in USDC, but what backs it (spendable headroom) is not. The hypotheses showed a later loss only delays payment.
 
 #### INV-VAULT-8: Redeemers are paid before the manager
@@ -670,7 +670,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   funding of the settlement epoch (the oldest priced epoch not yet fully funded).
 - **Where it applies:** per vault request / between core and vault.
 - **Exceptions / tolerances:** none stated.
-- **Enforcement:** `_settleFees` funds the epoch first (`VifiUSDC.sol:413-419`); `accrueManagerFee` capped at the
+- **Enforcement:** `_settleFees` funds the epoch first (`VifiUSDC.sol:447-453`); `accrueManagerFee` capped at the
   unreserved float (`MetaVifi.sol:691-698`).
 - **Why it takes research:** manager-fee accrual and epoch funding draw on the same free float. Ordering only shows across the fee and settlement doors (open).
 
@@ -679,7 +679,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Statement:** Redeemers of one priced epoch share its cash pro rata, whatever order they claim in.
 - **Where it applies:** per vault request (epoch).
 - **Exceptions / tolerances:** none stated.
-- **Enforcement:** `_claimable` (`VifiUSDC.sol:554-564`).
+- **Enforcement:** `_claimable` (`VifiUSDC.sol:608-619`).
 - **Why it takes research:** a silent venue during a priced epoch can make claim order matter (open).
 
 #### INV-VAULT-10: New deposits never fund a deficit
@@ -688,7 +688,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   money never pays someone else's shortfall.
 - **Where it applies:** per deposit.
 - **Exceptions / tolerances:** none stated.
-- **Enforcement:** `_priceDefined` (`VifiUSDC.sol:596-599`), called by `_checkDeposit` (`:584-590`).
+- **Enforcement:** `_priceDefined` (`VifiUSDC.sol:656-659`), called by `_checkDeposit` (`:644-650`).
 - **Why it takes research:** the deposit gate reads spot NAV, so a swap-lifted `rho` passes it.
 
 #### INV-VAULT-11: Performance fee only on a lasting gain
@@ -697,7 +697,7 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
   high-water mark (HWM) that tracks the real share price and is never lowered.
 - **Where it applies:** whole vault.
 - **Exceptions / tolerances:** standard HWM behaviour: a fee charged on headroom that later reverses is kept.
-- **Enforcement:** `_accrueTimeFees` (`VifiUSDC.sol:374-409`); zero-supply seed (`VifiUSDC.sol:601-608`).
+- **Enforcement:** `_accrueTimeFees` (`VifiUSDC.sol:406-443`); zero-supply seed (`VifiUSDC.sol:663-669`).
 - **Why it takes research:** the first deposit seeds the high-water mark (HWM) from spot NAV and nothing resets it.
 
 #### INV-VAULT-12: A gifted request cannot block a controller's claims
@@ -706,7 +706,7 @@ FV: - (not covered: its rules have no final result yet)
   controller's claims.
 - **Where it applies:** per controller.
 - **Exceptions / tolerances:** oldest-first claiming is documented; clearing a gift takes one ordinary claim.
-- **Enforcement:** `clearDust` (`VifiUSDC.sol:285-294`).
+- **Enforcement:** `clearDust` (`VifiUSDC.sol:290-300`).
 - **Why it takes research:** anyone can place a request at the head of a controller's queue (ERC-7540 style), which looks like a block until traced.
 
 #### INV-VAULT-13: Freed float is not redeployed while an epoch is short
@@ -924,7 +924,7 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
 - **Why it takes research:** the ssAMM trades near 1:1 with no termination or rate check, so FT minted cheaply (subsidy, stale rate, desk) or after the lock drains the Guarantors.
 
 #### INV-GUAR-8: Currency admission cannot be blocked by an outsider
-FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_unbound_opener.spec#L19-L52) (in part: of two senders opening the pool, one is refused) (fixed: [known issue #277](../certora/VIFI-FV.md#issue-277))
+FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/hooks/ssAMMHook/ssAMMHook_invariants/ssAMMHook_unbound_opener.spec#L19-L51) (in part: of two senders opening the pool, one is refused) (fixed: [known issue #277](../certora/VIFI-FV.md#issue-277))
 - **Statement:** Once the Curator and the Issuer agree a currency, an outsider cannot block its admission.
 - **Where it applies:** per currency admission.
 - **Exceptions / tolerances:** none.
@@ -942,9 +942,9 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
 - **Statement:** An accepted oracle rate (`oR`) differs from the previously accepted rate by at most `bandBps`, and a
   genuine source move can always be adopted eventually.
 - **Where it applies:** per currency.
-- **Exceptions / tolerances:** the band is capped at 25% (`OracleGateStorage.sol:15`), so a real step above it is
+- **Exceptions / tolerances:** the band is capped at 25% (`OracleGateStorage.sol:24`), so a real step above it is
   never adopted and the rate goes stale.
-- **Enforcement:** `OracleGate.sol:95-99`.
+- **Enforcement:** `OracleGate.sol:125-130`.
 
 #### INV-ORACLE-2: Total movement per window stays inside the move budget
 FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_band_check.spec#L14-L30) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_valid_state_band_within_budget.spec#L12-L15) (in part: for its last clause: right after a change of the budget a print at the live rate is not refused for it, and the band never exceeds the budget) (fixed: [issue #18](../certora/VIFI-FV.md#issue-18), [issue #19](../certora/VIFI-FV.md#issue-19))
@@ -953,7 +953,7 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** windows are fixed, so up to twice the budget can pass across a window boundary (by
   design).
-- **Enforcement:** `OracleGate.sol:100-104`; window roll `:208-214`; guard ranges `OracleGateStorage.sol:53-66`.
+- **Enforcement:** `OracleGate.sol:131-144`; window roll `:351-357`; guard ranges `OracleGateStorage.sol:78-92`.
 
 #### INV-ORACLE-3: Prints are ordered, judged once and not replayable
 FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_properties_claim_epoch.spec#L22-L35) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate_LinkedOracleZk/OracleGate_LinkedOracleZk_properties_same_block.spec#L6-L16) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate_LinkedOracleZk/OracleGate_LinkedOracleZk_properties_rebind.spec#L6-L18) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_rebind_same_print_point.spec#L12-L30) (in part: for its last clause: a proof of another epoch refused, no print served in the block that accepts it, and none of a replaced request accepted; and, from one start, a print a rebind dropped not accepted again) (fixed: [finding #9](../certora/VIFI-FV.md#issue-fv-9), [issue #11](../certora/VIFI-FV.md#issue-11), [issue #25](../certora/VIFI-FV.md#issue-25), [issue #27](../certora/VIFI-FV.md#issue-27))
@@ -963,18 +963,18 @@ FV: ◐ [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" ti
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** freshness is measured from the signed claim time, not from when the source observed
   the rate (known issue #351).
-- **Enforcement:** `OracleZk.sol:72-77`; `OracleGate.sol:88-90`.
+- **Enforcement:** `OracleZk.sol:91-97`; `OracleGate.sol:110-116`.
 
-#### INV-ORACLE-4: A stale rate is detected and stops subsidy and OTC
+#### INV-ORACLE-4: A stale rate is detected and stops OTC and new currencies
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_activation.spec#L317-L328) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_valid_state.spec#L58-L61) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/MetaVifi/MetaVifi_otc/MetaVifi_otc_slice.spec#L92-L113) (proved for the stale read, the desk filling nothing on a stale rate, and a staleness age always above the maximum proof age; the subsidy and a new currency's admission not stated)
-- **Statement:** An accepted rate older than `tauStale` reads as stale. While stale, `lambda` is 1 (no subsidy), the OTC desk is off,
-  and no new currency can be admitted (`ViFiFactory.createCurrency` needs a non-zero, fresh, bound rate,
-  `ViFiFactory.sol:181-184`). `tauStale` is always larger than the maximum proof age `tauO`.
+- **Statement:** An accepted rate older than `tauStale` reads as stale. While stale, the OTC desk is off and no new currency
+  can be admitted (`ViFiFactory.createCurrency` needs a non-zero, fresh, bound rate, `ViFiFactory.sol:167-168`). `lambda`
+  does not read staleness. `tauStale` is always larger than the maximum proof age `tauO`.
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** known issue #351 (a stalled source keeps producing fresh proofs). A Curator retune of
   `tauStale`/`tauO` can re-validate an older rate (trusted governance). The mint leg still runs on the stale rate
   (INV-VFE-8).
-- **Enforcement:** `OracleGate.isStale` (`OracleGate.sol:168-171`); `CoreLib.sol:68`; `OracleGateStorage.sol:65`.
+- **Enforcement:** `OracleGate.isStale` (`OracleGate.sol:277-281`); `OtcLib.sol:501`, `:873`; `OracleGateStorage.sol:90`.
 
 #### INV-ORACLE-5: Only a bound, proven source sets the rate
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_decoded_properties.spec#L26-L37) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_decoded_properties.spec#L39-L50) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_properties.spec#L356-L368) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleZk/OracleZk_properties.spec#L384-L396) [<img src="../certora/assets/status/violation-fixed.svg" alt="✖️" title="Violation fixed" width="16" height="16">](../certora/specs/ViFiFactory/ViFiFactory_create_currency_ngn_point_gate_refused.spec#L9-L18) (in part: for a proof's provider, parameters, URL prefix and verifier checks, each refusing the publication, and the policy gate as the source at NGN's creation with the client's configuration; that the rate parses exactly not stated) (fixed: [issue #14](../certora/VIFI-FV.md#issue-14))
@@ -983,12 +983,12 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   currency's rate source is the policy gate, so the band, budget and proof rules always apply.
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** the genesis rate is not proven: `registerCurrency` seeds `acceptedRate` from a
-  Curator input (`OracleGate.sol:45-58`; tome oracle-governance §1.3). The Reclaim witness network is trusted (§10). Secret headers outside the bound
+  Curator input (`OracleGate.sol:53-66`; tome oracle-governance §1.3). The Reclaim witness network is trusted (§10). Secret headers outside the bound
   parameters are not checked (depends on attestor policy).
-- **Enforcement:** `OracleZk.sol:56-80`.
+- **Enforcement:** `OracleZk.sol:75-114`.
 
 #### INV-ORACLE-7: Oracle policy changes go through the Curator's delay and the Guardian's veto
-FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1080-L1095) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1097-L1121) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1123-L1139) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L855-L865) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L919-L929) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L973-L983) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1027-L1037) (proved for the gate's side: each policy change runs only through a governance-allowed door)
+FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1080-L1095) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1097-L1121) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1123-L1139) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L855-L865) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L919-L929) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L973-L983) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L1027-L1037) (proved for the gate's side, outside an upgrade: each policy change runs only through a governance-allowed door; an upgrade answers to the core's upgrader)
 - **Statement:** Every oracle policy change (band, move budget, timing, proof request) waits the Curator delay and can
   be cancelled by the Guardian.
 - **Where it applies:** whole protocol (governance).
@@ -996,7 +996,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   wired by the out-of-scope deploy script. The Curator delay can be 0 in practice: the Owner can grant a Curator an
   execution delay of 0, the grant delay reads 0 for its first 5 days, and the delay is 0 on testnet and not yet set for
   mainnet (issue #307; tome oracle-governance §3.1, L-G2; see INV-GOV-3).
-- **Enforcement:** none in scope (`script/helpers/Deploy.sol:1384-1395`, out of scope).
+- **Enforcement:** none in scope (`script/helpers/Deploy.sol:1911-1926`, out of scope).
 
 #### INV-ORACLE-8: The accepted rate has one seed and one write path
 FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L484-L496) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L762-L775) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L777-L789) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L14-L25) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties.spec#L195-L212) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_activation.spec#L15-L32) [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved" width="16" height="16">](../certora/specs/oracle/OracleGate/OracleGate_properties_fixed_activation.spec#L183-L216) (proved for the seed, the single registration, a rate never zero, and the live rate moving only to an accepted print that has waited; a rejected print can still let such a print go live)
@@ -1006,8 +1006,9 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** a Curator retune of `tauStale` (staleness window) can revive an old rate without a new
   acceptance (INV-ORACLE-4).
-- **Enforcement:** `registerCurrency` (`OracleGate.sol:45-58`: `CurrencyAlreadyRegistered`, `BadGenesisRate`); the
-  only other write is in `poke` (`OracleGate.sol:110`); `_reject` emits only (`OracleGate.sol:216-222`).
+- **Enforcement:** `registerCurrency` (`OracleGate.sol:53-66`: `CurrencyAlreadyRegistered`, `BadGenesisRate`); the
+  only other write is in `_activate` (`OracleGate.sol:365`), which `poke`, `bindProofRequest` and `resetAnchor` call;
+  `_reject` emits only (`OracleGate.sol:422-428`).
 
 
 
@@ -1019,7 +1020,7 @@ FV: ◐ [<img src="../certora/assets/status/proved.svg" alt="✅" title="Proved"
   new window), never by passing around it.
 - **Where it applies:** per currency.
 - **Exceptions / tolerances:** next-window adoption is intended and permissionless.
-- **Enforcement:** `OracleGate.sol:83-119`.
+- **Enforcement:** `OracleGate.sol:103-168`.
 - **Why it takes research:** a rejected print can be accepted unchanged when the move-budget window rolls over. Held as intended.
 
 ---
@@ -1166,7 +1167,7 @@ FV: - (not covered: the line describes an earlier version of the code)
 - **Exceptions / tolerances:** the last vault claim can pay up to 10 raw units less (§8, issue #333).
 - **Enforcement:** `_bookFriction` (`MetaVifi.sol:1188-1192`, `FrictionExceedsFloat`); `drawFloat`
   (`MetaVifi.sol:681-688`).
-- **Caveat:** when the free float is 0, a vault draw's friction falls on the reserved claimant through a smaller payout (capped by `MAX_CLAIM_FRICTION`, `VifiUSDC.sol:525`); the revert side is known issue #259.
+- **Caveat:** when the free float is 0, a vault draw's friction falls on the reserved claimant through a smaller payout (capped by `MAX_CLAIM_FRICTION`, `VifiUSDC.sol:579`); the revert side is known issue #259.
 - **Why it takes research:** venue rounding (friction) is booked through `_bookFriction` against the free float on every payout. Where it lands only shows from the waterfall bucket table.
 
 ---

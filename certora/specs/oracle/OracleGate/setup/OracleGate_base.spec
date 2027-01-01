@@ -7,6 +7,14 @@ using OracleGate as _OracleGate;
 methods {
     function _OracleGate.zk() external returns (address) envfree;
 
+    // SAFE: the proxy runs initialize inside its own constructor, and the initializer modifier refuses every later
+    // call. There it creates the OracleZk proxy: no rule shows that the store runs this core's logic, or that it
+    // records this gate.
+    function _OracleGate.initialize(address) external => NONDET DELETE;
+    // UNSAFE: an upgrade replaces the code and can write any slot; we lose every state an upgrade can leave, so no
+    // rule or invariant of this scene says anything about one
+    function _OracleGate.upgradeToAndCall(address, bytes) external => NONDET DELETE;
+
     // The guard ranges every setter enforces (OracleGateStorage), read through their getters, never retyped.
     function _OracleGate.BAND_BPS_MIN() external returns (uint64) envfree;
     function _OracleGate.BAND_BPS_MAX() external returns (uint64) envfree;
@@ -48,7 +56,7 @@ function setupOracleGateCore(env e) {
     setupBoundariesOracleGate();
     require(e.msg.value == 0, "SCOPE: no function of this scene is payable");
     require(_OracleGate.zk() != 0 && _OracleGate.zk() != _OracleGate,
-        "TRUSTED: the constructor deploys the OracleZk, a contract other than this one");
+        "TRUSTED: initialize creates the OracleZk proxy, a contract other than this one");
     require(ghostOgCurrencyId != to_bytes32(0),
         "SCOPE: registerCurrency refuses the zero id, so a registered currency is nonzero");
     setupOracleGateModels();

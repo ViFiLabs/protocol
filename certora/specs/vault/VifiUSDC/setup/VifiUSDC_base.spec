@@ -21,6 +21,13 @@ methods {
     // SAFE: the call writes no state; it answers as the token model's decimals()
     function ERC4626._tryGetAssetDecimals(address asset_) internal returns (bool, uint8)
         => vuTryGetAssetDecimalsCVL(asset_);
+
+    // SAFE: the proxy runs initialize once, inside its own constructor, and the initializer modifier refuses every
+    // later call. The harness constructor writes what it writes
+    function _VifiUSDC.initialize(uint64, uint64) external => NONDET DELETE;
+    // UNSAFE: an upgrade replaces the code and can write any slot; we lose every state an upgrade can leave, so no
+    // rule or invariant of this scene says anything about one
+    function _VifiUSDC.upgradeToAndCall(address, bytes) external => NONDET DELETE;
 }
 
 // The answer of OZ ERC4626's decimals probe of the asset: success, with exactly the token model's decimals() answer.
@@ -34,7 +41,7 @@ definition EXCLUDED_FUNCTION_VU(method f) returns bool =
 
 // Boundaries / domain constants
 
-// SAFE: retyped the first epoch the constructor writes; no getter
+// SAFE: retyped the first epoch initialize writes; no getter
 definition FIRST_EPOCH_VU_CVL() returns mathint = 1;
 
 // SAFE: retyped MIN_EPOCH_PARAM and MAX_EPOCH_PARAM; no getter

@@ -17,7 +17,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- access_control ---
 
-// VU-AC-11: under the protocol pause, only share transfers and approvals go through.
+// VU-AC-11: outside an upgrade, under the protocol pause, only share transfers and approvals go through.
 // NOTE: Any other function must refuse: deposit, mint, redemption request, pricing, funding, redemption, withdrawal,
 // operators, dust, rolls and the governance's fee change and retiming.
 rule acVuWhileThePauseHoldsOnlyTheExemptDoorsComplete(env e, method f, calldataarg args)
@@ -32,8 +32,9 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(paused && completed => VU_PAUSE_EXEMPT_DOOR(f), "a call that completes under the pause is an exempt one");
 }
 
-// VU-AC-12: a caller the governance refuses completes no fee change, retiming or other gated call.
+// VU-AC-12: outside an upgrade, a caller the governance refuses completes no fee change, retiming or other gated call.
 // NOTE: The gated functions are every function the open list leaves out, today the fee change and the retiming.
+// An upgrade answers to the core's upgrader and is out of the scene.
 rule acVuACallerTheGovernanceRefusesCompletesOnlyAnUngatedDoor(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);
@@ -46,7 +47,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     assert(notAllowed && completed => VU_UNGATED_DOOR(f), "a refused caller completes only open functions");
 }
 
-// VU-AC-13: while a venue is frozen, no call sells shares or prices an epoch.
+// VU-AC-13: outside an upgrade, while a venue is frozen, no call sells shares or prices an epoch.
 rule acVuWhileAVenueIsFrozenNoCallSellsSharesOrPricesAnEpoch(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);
