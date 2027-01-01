@@ -48,7 +48,7 @@ one more table.
 | `prepare/` | Testnet operator or Issuer | Provide external assets and feeds. |
 | `deploy/` | Any deploy key | Deploy genesis, lens, per-currency hooks, and per-venue AYC adapters. Genesis hands every role to its holder. |
 | `interactions/` | LP or Issuer | The LP funds the float from its own keystore. For the Issuer the scripts only write data: the two exact Permit2 approvals to send, and the permit to sign. The Issuer sends and signs in its own wallet. No Issuer keystore is ever loaded. |
-| `propose/` | Anyone | Check state and write a Curator Safe batch without sending a transaction. |
+| `propose/` | Anyone | Check state and write a Safe batch without sending a transaction. |
 
 The operator order is: prepare assets, deploy genesis and lens, fund the float, approve the
 Issuer's USDC stake and seed to Permit2 (the Issuer sends the calls), deploy hooks, write the Issuer's permit
@@ -66,7 +66,7 @@ for one release. `prepare-currency` has no alias: run `deploy-currency-hooks`, t
 | `check-release` | every broadcast | HEAD that is not a `vX.Y.Z` tag on `origin/main` (later commits may change only `broadcast/`, `deployments/`, `output/`), a dirty tree or remapped submodule, another forge than `buildspecs` pins, a CRLF `.sol` file, a `FOUNDRY_*`/`DAPP_*` variable, a `.env` line that is not `NAME=value`, and a `libraries` or `create2_deployer` key in either `foundry.toml`. Base mainnet also needs `RELEASE_COMMIT` from the release PR. On Base Sepolia the tag, tree, forge and CRLF rules are warnings. Anvil skips it. |
 | `check-build` | `check-release`, `verify-genesis`, `check-upgrade` | a build whose digest differs from the merge gate's `build digest:` line for the same commit (`BUILD_DIGEST`, required on Base mainnet). The digest masks solc's metadata hash, which carries the checkout's absolute path. |
 | `check-core`, `check-keeper`, `check-oracle-gate`, `check-governance`, `check-lp-vault`, `check-adapter` | each recipe that takes that address | an address that is not in this chain's genesis record, or whose code is not the build's. The logic behind each proxy and hook beacon is read from the chain, so an upgraded deployment passes from the tag that built its live logic. Each recorded creation must be a successful transaction that created that address. An adapter is proved by its code, with `metaVifi()` and `usdc()` read back. Each of these runs also compares the core's USDC (Base only), the core's PoolManager and the keeper's Permit2 with the constants pinned in `script/helpers/Addresses.sol`. |
-| `check-upgrade` | nothing: run it by hand before an upgrade is queued and again before it executes | what `verify-genesis` refuses, with the planned logic contracts in place of the live ones. Also another operation that waits on the upgrade timelock for the same contracts or for the timelock, and a storage layout that does not only append to each release since genesis. See [Upgrade the core](../docs/runbooks/operators/upgrade-the-core.md#check-before-you-queue) for what it does not prove. |
+| `check-upgrade` | `propose-upgrade`; run it by hand again before an upgrade executes | what `verify-genesis` refuses, with the planned logic contracts in place of the live ones. Also another operation that waits on the upgrade timelock for the same contracts or for the timelock, and a storage layout that does not only append to each release since genesis. See [Upgrade the core](../docs/runbooks/operators/upgrade-the-core.md#check-before-you-queue) for what it does not prove. |
 | `verify-genesis` | nothing: run it by hand right after genesis, before `fund-float`, and again after each upgrade | the checks above for every recorded contract and library, the pointers, the five roles, and a deploy key that kept a role. It also refuses a USDC (Base only), PoolManager or Permit2 that is not the constant pinned in `script/helpers/Addresses.sol`, a keeper, hook or factory wired to another core, gate, PoolManager or USDC, a logic contract that is not what the build's constructor returns with the addresses of the record and the numbers of `config.toml`, and a keeper whose immutable governance or peer is another address. It replays every governance event: each must come from genesis or from a configured Safe's execution, and no account may hold a role the config does not give it. It replays the oracle's proof-request events too, and every bound request must name the pinned Reclaim verifier (genesis binds none, so on a fresh genesis it prints `0 proof request(s) bound`). It also refuses a vault whose epoch timing is not `[vault_epochs]`, or with an empty name or symbol. After the Curator retunes the timing, `config.toml` must carry the new values. |
 
 [Deploy and admission refusals](../docs/runbooks/operators/deploy-refusals.md) lists every refusal of the steps below, with its message, cause and fix.
@@ -911,6 +911,17 @@ once, and lapses after `RESET_APPROVAL_LAPSE` (7 days).
    the proof request in that hour: a rebind deletes the reset and keeps its charge.
 6. Record the Safe and on-chain transaction hashes of both Safes and the adopted rate (the
    `AnchorResetApproved` and `AnchorReset` events) in `deployments/<chainId>.md`.
+
+## Upgrading a contract
+
+Run these from the new release tag, in this order. [Upgrade a contract](../docs/runbooks/operators/upgrade-the-core.md) has the steps around them.
+
+| Recipe | What it does |
+|---|---|
+| `deploy-upgrade-simulate`, `deploy-upgrade` (`CORE`, `TARGETS`, `START_SALT`) | Deploys new logic for the targets, with arguments from the live core and `config.toml`, and copies the forge record. |
+| `check-upgrade` (`CORE`, `UPGRADE`) | Runs the deployment check with the planned logic in place. |
+| `propose-upgrade` (`CORE`, `UPGRADE`, `START_SALT`) | Runs that check, proves each logic address and writes the Owner Safe and Guardian Safe batches. |
+| `propose-cancel-upgrade` (`CORE`, `OPERATION`) | Writes the batches that cancel a queued upgrade. |
 
 ## Adding a currency
 

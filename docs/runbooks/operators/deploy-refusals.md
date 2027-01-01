@@ -139,6 +139,20 @@ Source: `tooling/verify_deployment.py` with `--upgrade`. It also prints every re
 | `error: storage layout against <ref>: <change>` | The new build moves, retypes or removes a stored value of that release. | Do not queue it. Fix the source. |
 | `error: storage layout: <ref> has no tooling/storage_layout.json, so its layout cannot be compared` | The genesis release or a later tag is older than the layout file. | Compare the layouts by hand with `tooling/check_storage_layout.py --against`. |
 
+## `deploy-upgrade`, `propose-upgrade` and `propose-cancel-upgrade`
+
+Source: `script/deploy/DeployUpgrade.s.sol`, `script/propose/ProposeUpgrade.s.sol`, `script/helpers/Deploy.sol`. `propose-upgrade` first prints every refusal of `check-upgrade`.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `error: CORE unset ...`, `error: TARGETS unset ...`, `error: OPERATION unset ...` | An input is missing. | Pass it. |
+| `nothing was sent: every logic is deployed already, so there is no record to archive` | Each proxy logic of this build sits at `START_SALT` already. | Use the record of the run that deployed it, or pass another `START_SALT`. |
+| `logic is not this build's CREATE2 deployment` | A logic address does not come from this checkout, from the live arguments and `START_SALT` on. | Run from the tag that deployed it, with the printed `START_SALT`. If it still fails, do not queue that address. |
+| `logic not live` | After the simulated execute, a proxy or beacon does not hold the logic of its `UPGRADE` entry. | Give each contract one entry, with its last logic. Do not queue a batch that this refuses. |
+| `upgrader changed` | The simulated execute moved the upgrader. | Do not queue it. A move follows [Move the upgrader](upgrade-the-core.md#move-the-upgrader). |
+| `operation not pending` | `OPERATION` is not queued, or it ran already. | Read the id from the timelock's `CallScheduled` event. |
+| Another revert from the simulation | The queue or the execute fails for the Safe in `config.toml`. | Read the error. Do not queue the upgrade. |
+
 ## `approve-issuer`
 
 Source: `script/interactions/ApproveIssuer.s.sol`, `script/helpers/Deploy.sol`, `script/helpers/ScriptUtils.sol`. The script checks the USDC leg first, and the seed leg second. It mints nothing on any chain. It sends and signs nothing, and loads no keystore: it writes the Issuer's two calls to a file, and the Issuer sends them from its own wallet.

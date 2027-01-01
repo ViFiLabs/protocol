@@ -22,6 +22,7 @@ Some actions have a propose script. It checks the inputs against the chain's gen
 
 | Action | Safe | Command | Runbook |
 |---|---|---|---|
+| Upgrade a contract, or cancel an upgrade | Owner and Guardian | `make propose-upgrade CORE=… UPGRADE=…`, `make propose-cancel-upgrade CORE=… OPERATION=…` | [Upgrade a contract](upgrade-the-core.md) |
 | Admit a currency | Curator | `make propose-currency-admission KEEPER=… CURRENCY=… SSAMM_HOOK=… VARQ_HOOK=… SSAMM_SALT=… VARQ_SALT=…` | [`script/README.md`](../../../script/README.md), steps 5 to 7 |
 | List a yield venue (Morpho Prime first, then sUSDS) | Curator | `make propose-list-adapter CORE=… ADAPTER=…` | [`script/README.md`](../../../script/README.md), step 3 |
 | Step a venue's exposure cap or raise its gas caps | Curator | `make propose-step-adapter-cap CORE=… ADAPTER=… CAP=…` (or `READ_GAS=… WRITE_GAS=…`) | [`script/README.md`](../../../script/README.md), step 3 |
