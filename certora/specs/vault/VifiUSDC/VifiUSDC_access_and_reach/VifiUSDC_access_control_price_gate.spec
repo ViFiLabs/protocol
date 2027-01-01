@@ -21,7 +21,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- access_control ---
 
-// VU-AC-15: once a valuation leaves an empty vault short of its debts, no call sells shares.
+// VU-AC-15: outside an upgrade, once a valuation leaves an empty vault short of its debts, no call sells shares.
 rule acVuAShortValuationSellsAnEmptyVaultNoShares(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);
@@ -35,7 +35,7 @@ filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
         => ghostERC20TotalSupply256[_VifiUSDC] == 0, "a short marked NAV sells an empty vault no shares");
 }
 
-// VU-AC-16: once a valuation leaves holders no equity, no call sells more shares.
+// VU-AC-16: outside an upgrade, once a valuation leaves holders no equity, no call sells more shares.
 rule acVuAValuationLeavingNoEquitySellsNoMoreShares(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_VU(f) } {
     setupVifiUSDCValidState(e);

@@ -26,7 +26,7 @@ function setupVARQCoreStub() {
     require(_VARQCoreStub.factory() != 0,
         "TRUSTED: governance binds the core's factory once, never to zero (MetaVifi.setFactory)");
     require(_VARQCoreStub.usdc() == hookUsdc,
-        "TRUSTED: the factory admits a VARQ hook only over the core's own USDC (ViFiFactory._checkVARQHookMetaVifi)");
+        "TRUSTED: the factory admits only its VARQ beacon's proxies, whose logic reads USDC from the factory's core");
     require(_VARQCoreStub.poolManager() == _VARQHook.poolManager(),
         "TRUSTED: the factory opens the VARQ pool on the core's own PoolManager (ViFiFactory: meta_.poolManager())");
     require((ghostVaBoundKeyHooks == 0 || boundFt == keyFt) && boundFt != hookUsdc,

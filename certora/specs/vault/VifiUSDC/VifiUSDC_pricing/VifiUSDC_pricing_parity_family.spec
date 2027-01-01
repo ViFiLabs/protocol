@@ -14,7 +14,7 @@ override function onMarkVifiKeeperCVL(env e) {
 
 // --- high_level ---
 
-// VU-HL-50: without time fees, revaluation or venue pulls, no call lowers share price beyond one unit.
+// VU-HL-50: outside an upgrade, without time fees, revaluation or venue pulls, no call cuts share price over one unit.
 // NOTE: With shares outstanding.
 // NOTE: Every function is read, deposits, mints and pricing as their own rules read them; diluting is a fall in the
 // share price past one unit. A claim runs with its arguments named, so that idle USDC covers what it draws.

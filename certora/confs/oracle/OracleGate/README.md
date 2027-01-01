@@ -1,7 +1,7 @@
 Run settings: the gate that judges each print by the currency's band, budget and age, and serves the rate it accepts.
 
 Files:
-- `properties.conf`: the gate's rates, clocks, windows, bands, budgets and registration, and who may change them.
+- `properties.conf`: the gate's rates, clocks, windows, bands, budgets and registration, who may change them, and the OracleZk pointer.
 - `properties_budget_refusal_reach.conf`: a refusal for the move budget and a later acceptance, the band within the
   budget and the admitted rates.
 - `properties_families.conf`: who may call the gate's governed functions, and that bindProofRequest can go through.

@@ -11,11 +11,14 @@ pragma solidity 0.8.30;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {UUPSLogic} from "src/utils/UUPSLogic.sol";
 import {ITerminator} from "src/interfaces/core/ITerminator.sol";
 import {IDepth, DEPTH_FEE_FLOOR_MULTIPLE, DEPTH_FEE_FLOOR_LEGS} from "src/interfaces/core/IDepth.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -54,6 +57,7 @@ contract VifiUSDC is
     ERC4626,
     ERC20Permit,
     VifiUSDCStorage,
+    UUPSLogic,
     IVifiUSDC,
     IERC165,
     IERC7540Operator,
@@ -79,16 +83,45 @@ contract VifiUSDC is
     /*                        Constructor                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    constructor(address _metaVifi, address _usdc, address _governance, uint64 _cooldown, uint64 _epochLength)
-        ERC20("ViFi USDC", "vifiUSDC")
+    constructor(address _metaVifi, address _usdc, address _governance)
+        ERC20("", "")
         ERC20Permit("ViFi USDC")
         ERC4626(IERC20(_usdc))
-        VifiUSDCStorage(_metaVifi, _usdc, _governance, _cooldown, _epochLength)
+        VifiUSDCStorage(_metaVifi, _usdc, _governance)
+        UUPSLogic(_metaVifi, DataTypes.UpgradeKind.Vault)
     {}
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Initializer ( for vifiUSDC )               */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IVifiUSDC
+    function initialize(uint64 _cooldown, uint64 _epochLength) external initializer {
+        _checkEpochTiming(_cooldown, _epochLength);
+        cooldown = _cooldown;
+        epochLength = _epochLength;
+
+        // The first epoch opens now and closes one epoch length out. settlementEpoch starts level with it,
+        // so epochs are settled in order from the first request.
+        epochIndex = 1;
+        settlementEpoch = 1;
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp is far below 2**64
+        epochs[1].cutoffTime = uint64(block.timestamp) + _epochLength;
+        epochs[1].eligibleTime = epochs[1].cutoffTime + _cooldown;
+
+        // Started now, so the first accrual never reads a zero timestamp and bills for all time before it.
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp is far below 2**64
+        lastFeeAccrual = uint64(block.timestamp);
+    }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     External functions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Refused while a guarded function runs, so a venue call cannot change the logic part way through.
+    function upgradeToAndCall(address newImplementation, bytes memory data) public payable override nonReentrant {
+        super.upgradeToAndCall(newImplementation, data);
+    }
 
     /// @inheritdoc IVifiUSDC
     function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyGovernance nonReentrant {
@@ -729,6 +762,17 @@ contract VifiUSDC is
         return Math.mulDiv(liveNav() + _virtualAssets(), 1e18, totalSupply() + 10 ** _decimalsOffset());
     }
 
+    /// @dev The EIP-712 name, which the code holds. ERC20 keeps its own in storage that only a constructor
+    /// writes, and a proxy runs no constructor of the logic.
+    function name() public view override(ERC20, IERC20Metadata) returns (string memory) {
+        return _EIP712Name();
+    }
+
+    /// @dev Kept in code for the same reason as name().
+    function symbol() public pure override(ERC20, IERC20Metadata) returns (string memory) {
+        return "vifiUSDC";
+    }
+
     /// @dev Resolves the two ERC-20 inheritance paths to ERC4626's 18 decimals
     function decimals() public view override(ERC4626, ERC20) returns (uint8) {
         return ERC4626.decimals();
@@ -844,6 +888,15 @@ contract VifiUSDC is
     /// @inheritdoc IVifiUSDC
     function outstandingObligationTotal() external view returns (uint256) {
         return outstandingObligation;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    /// @dev One read, no walk: an epoch is priced only while it is the settlement epoch, and the settlement
+    /// epoch moves on once it is fully funded or closed, so no later epoch can be priced and unfunded. An
+    /// unpriced epoch has obligation and paid at zero
+    function fundingShortfall() external view returns (uint256) {
+        Epoch storage current = epochs[settlementEpoch];
+        return current.obligation - current.paid;
     }
 
     /// @inheritdoc IVifiUSDC

@@ -13,4 +13,5 @@ Files:
 - `check_exit_math.py`: checks the copy of ExitMath against its source.
 - `check_oracle_zk.py`: checks the copy of OracleZk against its source.
 - `check_otc_lib.py`: checks the copy of OtcLib against its source.
+- `check_ramp_copy.py`: checks the ramp check and write that the core harness repeats from `AycLib.initRamp`.
 - `check_reclaim_proof_utils.py`: checks the copy of ReclaimProofUtils against its source.

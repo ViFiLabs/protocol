@@ -45,7 +45,7 @@ function umPinShortSettings() {
         "SCOPE: a cooldown of 7 days and epochs of 14, as the deployment's config sets");
     require(ghostVuEntryFeeBps16 == 0 && ghostVuExitFeeBps16 == 0 && ghostVuMgmtFeeBps16 == 0
         && ghostVuPerfFeeBps16 == 0 && ghostVuPendingFees256 == 0 && ghostVuFeeDustWad256 == 0 && ghostMvTU256 == 0,
-        "SCOPE: no fee set yet, as the constructor leaves them, so none queued and none in the purse");
+        "SCOPE: no fee set yet, as a new vault holds them, so none queued and none in the purse");
     // (config: config.toml ayc.ramp.initial_bps, ayc.ramp.step_bps, ayc.ramp.ceiling_bps, ayc.ramp.window)
     require(ghostMvAycRampInitialBps256 == 500 && ghostMvAycRampStepBps256 == 500
         && ghostMvAycRampCeilingBps256 == 4000 && ghostMvAycRampWindow256 == 604800,

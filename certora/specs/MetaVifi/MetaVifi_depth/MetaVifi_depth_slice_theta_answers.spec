@@ -24,12 +24,20 @@ methods {
     function _AirlockDepth.isTerminated(bytes32) external returns (bool) envfree;
     function _AirlockDepth.parkedFiatOf(bytes32) external returns (uint256) envfree;
     function _AirlockDepth.poolManagerOf() external returns (address) envfree;
-    // SAFE: the ssAMM hook's reserves view, a bare storage return (ssAMMHook.reserves)
-    function _.reserves() external => thetaHookReservesCVL() expect (uint256, uint256) UNRESOLVED;
-    // SAFE: the ssAMM hook's frozen scales view, a bare storage return (ssAMMHook.wadScales)
-    function _.wadScales() external => thetaHookScalesCVL() expect (uint256, uint256) UNRESOLVED;
-    // SAFE: the ssAMM hook's amplification view, an immutable's bare return (ssAMMHook.amplification), any value
-    function _.amplification() external => thetaHookAmplificationCVL() expect uint256 UNRESOLVED;
+    // SAFE: the ssAMM hook's invariantD view, readD of its reserves times its frozen scales at its amplification;
+    // those scalings cannot overflow, and the solve is the ssAMMMath model
+    function _.invariantD() external => thetaHookInvariantDCVL() expect uint256 UNRESOLVED;
+}
+
+function thetaHookInvariantDCVL() returns uint256 {
+    uint256 reserve0;
+    uint256 reserve1;
+    reserve0, reserve1 = thetaHookReservesCVL();
+    uint256 scale0;
+    uint256 scale1;
+    scale0, scale1 = thetaHookScalesCVL();
+    return readDSsAMMMathCVL(require_uint256(reserve0 * scale0), require_uint256(reserve1 * scale1),
+        thetaHookAmplificationCVL());
 }
 
 // The hook's two reserves in token units, each read from the hook's own 128-bit storage.
@@ -50,9 +58,10 @@ function thetaHookScalesCVL() returns (uint256, uint256) {
     return (scale0, scale1);
 }
 
-// The hook's amplification, fixed at deployment: any value.
+// The hook's amplification, stored in uint64 when the proxy is built: any value.
 function thetaHookAmplificationCVL() returns uint256 {
     uint256 a;
+    require(a <= max_uint64, "SAFE: the hook keeps its amplification in uint64 storage (ssAMMHook.amplification)");
     return a;
 }
 
@@ -61,7 +70,7 @@ function thetaHookAmplificationCVL() returns uint256 {
 // MV-RV-173: a live currency's theta read never reverts.
 // NOTE: The theta read takes the hook's reserves, scales and amplification and the currency's genesis D alone; no
 // token balance or supply enters it.
-// UNSAFE: the solve of the stable pool's D is a model here, and it never reverts
+// UNSAFE: the stable pool's invariantD and its D solve are models here and never revert; SS-RV-41 checks the view
 rule rvMvTheThetaReadAnswersAtALiveCurrency(bytes32 id) {
     setupERC20();
     bool registered = _AirlockDepth.fiatTokenOf(id) != 0;

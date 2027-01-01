@@ -15,7 +15,7 @@ override function setupOracleGateCore(env e) {
     setupBoundariesOracleGate();
     require(e.msg.value == 0, "SCOPE: no function of this scene is payable");
     require(_OracleGate.zk() != 0 && _OracleGate.zk() != _OracleGate,
-        "TRUSTED: the constructor deploys the OracleZk, a contract other than this one");
+        "TRUSTED: initialize creates the OracleZk proxy, a contract other than this one");
     require(ghostOgCurrencyId != to_bytes32(0),
         "SCOPE: registerCurrency refuses the zero id, so a registered currency is nonzero");
     setupOracleGateModels();

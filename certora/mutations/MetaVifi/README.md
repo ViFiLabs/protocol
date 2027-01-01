@@ -92,13 +92,13 @@ an excess-headroom conversion is refused while the protocol or that currency is 
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -749,7 +749,7 @@
+@@ -746,7 +746,7 @@
      }
  
      /// @inheritdoc IAirlock
 -    function convertExcessHeadroom(bytes32 id) external nonReentrant notTerminated(id) returns (uint256 e) {
 +    function convertExcessHeadroom(bytes32 id) external nonReentrant notTerminated(id) whenNotPaused(id) returns (uint256 e) { // MUTATION: the conversion refused during a pause
-         return AirlockLib.convertExcessHeadroom(_currency(id), rrMax);
+         return AirlockLib.convertExcessHeadroom(_currency(id), i_rrMax);
      }
  
 ```
@@ -138,7 +138,7 @@ the defend gate's Curator test is negated, so a Curator takes the Allocator's ca
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -326,7 +326,7 @@
+@@ -330,7 +330,7 @@
      /// @dev Not view: the Allocator branch charges the cap before the function's own effects. It resolves the
      /// entry with _currency first, so an unknown id reverts Core__UnknownCurrency rather than Core__DefendCapExceeded
      function _onlyAllocatorWithinCapOrCurator(bytes32 id, uint256 amount) internal {
@@ -184,7 +184,7 @@ an enforced termination reports the close without reading the clock, so every ke
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -955,7 +955,7 @@
+@@ -944,7 +944,7 @@
          onlyKeeper
          returns (DataTypes.ThetaOutcome outcome, uint256 vaultTake)
      {
@@ -207,12 +207,12 @@ only the keeper can convert a currency's excess headroom: the conversion gains a
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -750,7 +750,7 @@
+@@ -747,7 +747,7 @@
  
      /// @inheritdoc IAirlock
      function convertExcessHeadroom(bytes32 id) external nonReentrant notTerminated(id) returns (uint256 e) {
--        return AirlockLib.convertExcessHeadroom(_currency(id), rrMax);
-+        require(msg.sender == keeper); return AirlockLib.convertExcessHeadroom(_currency(id), rrMax); // MUTATION: gated
+-        return AirlockLib.convertExcessHeadroom(_currency(id), i_rrMax);
++        require(msg.sender == keeper); return AirlockLib.convertExcessHeadroom(_currency(id), i_rrMax); // MUTATION: gated
      }
  
      /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -230,7 +230,7 @@ a rent claim is paid in full from the Beta book, up to what it holds, instead of
 ```diff
 --- a/src/lib/TerminationLib.sol
 +++ b/src/lib/TerminationLib.sol
-@@ -54,7 +54,7 @@
+@@ -55,7 +55,7 @@
          uint256 claim = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
          uint256 owed = c.bU + c.bLossU;
          if (claim > owed) claim = owed;
@@ -253,7 +253,7 @@ setOtcPrices loses its governance gate, so any caller moves the OTC door prices.
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -758,7 +758,7 @@
+@@ -755,7 +755,7 @@
      /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
  
      /// @inheritdoc IOTCDesk
@@ -300,7 +300,7 @@ the vault's float draw and its interface line take ether, so a draw carrying eth
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -603,7 +603,7 @@
+@@ -625,7 +625,7 @@
  
      /// @inheritdoc ICustodian
      /// @dev The payout runs in WaterfallLib.drawFloat, which returns the new float and reservation
@@ -309,17 +309,6 @@ the vault's float draw and its interface line take ether, so a draw carrying eth
          (delivered, aU, aResU) = WaterfallLib.drawFloat(currencies, currencyIds, ayc, aycMarked, _coreContext(), amount);
      }
  
---- a/src/interfaces/core/ICustodian.sol
-+++ b/src/interfaces/core/ICustodian.sol
-@@ -37,7 +37,7 @@
-     /// the call reverts as a whole if the gas left is below what that venue's capped calls can use
-     /// @param amount The USDC to pay, in USDC 6 dp
-     /// @return delivered The USDC sent, after any unabsorbed rounding or tolerated residue
--    function drawFloat(uint256 amount) external returns (uint256 delivered);
-+    function drawFloat(uint256 amount) external payable returns (uint256 delivered); // MUTATION: payable, the pair of MetaVifi 2842
- 
-     /// @notice Holds back up to ceiling of the float for the vault's fulfilled redemptions
-     /// @dev Vault only. Reserves less rather than reverting when the float is short
 ```
 
 ## MetaVifi #2871
@@ -334,7 +323,7 @@ a venue loss the free float covers is not taken from the float, so the books pay
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -1025,7 +1025,7 @@
+@@ -1008,7 +1008,7 @@
      function _bookFriction(uint256 friction) internal {
          if (friction == 0) return;
          uint256 free = _freeFloat();
@@ -357,7 +346,7 @@ the float pays its part of a venue loss and the books are charged the whole loss
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -1027,7 +1027,7 @@
+@@ -1010,7 +1010,7 @@
          uint256 free = _freeFloat();
          uint256 fromFloat = friction < free ? friction : free;
          aU -= fromFloat;
@@ -541,7 +530,7 @@ a raise cuts a closed currency's escrow and does not record what it cut. The pro
 ```diff
 --- a/src/lib/TerminationLib.sol
 +++ b/src/lib/TerminationLib.sol
-@@ -412,7 +412,7 @@
+@@ -438,7 +438,7 @@
              uint256 take = Math.min(Math.mulDiv(cut, c.sU, fiat, Math.Rounding.Ceil), remaining);
              if (take == 0) continue;
              c.sU -= take;
@@ -886,7 +875,7 @@ a rent claim is taken from the escrow, not from the rent book.
 ```diff
 --- a/src/lib/TerminationLib.sol
 +++ b/src/lib/TerminationLib.sol
-@@ -56,7 +56,7 @@
+@@ -57,7 +57,7 @@
          if (claim > owed) claim = owed;
          usdcOut = owed == 0 ? 0 : Math.mulDiv(claim, c.bU, owed);
          c.bLossU -= claim - usdcOut;
@@ -909,7 +898,7 @@ the vault's liquidity report gives the larger of the payable float and the reser
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -1087,7 +1087,7 @@
+@@ -1070,7 +1070,7 @@
          (uint256 residual,) = _impairmentResidual();
          uint256 pricedResidual = residual > AYC_ROUNDING_DUST ? residual : 0;
          uint256 payableFloat = pricedResidual >= aU ? 0 : aU - pricedResidual;
@@ -955,11 +944,11 @@ a raise closes every live currency, also once the vault's claim covers the loss 
 ```diff
 --- a/src/lib/TerminationLib.sol
 +++ b/src/lib/TerminationLib.sol
-@@ -547,7 +547,7 @@
-         if (currencies[id].terminated) return;
+@@ -599,7 +599,7 @@
  
          (uint256 residual, uint256 vaultClaim) = _impairmentResidual(currencies, currencyIds, ayc, aycMarked, ctx);
--        if (residual <= vaultClaim) return;
+         // What an earlier close or the pulls left within the allowance is dust, not a reason to close a live currency.
+-        if (residual <= vaultClaim + _roundingTolerance(currencyIds)) return;
 +        // MUTATION: the raise no longer stops once the claim covers the loss
  
          // The mark inside a forced close reports no loss past the claim: the raise reports once through Realized,
@@ -978,7 +967,7 @@ a contraction refuses to run while the vault's drawable float is below its reser
 ```diff
 --- a/src/MetaVifi.sol
 +++ b/src/MetaVifi.sol
-@@ -584,7 +584,7 @@
+@@ -606,7 +606,7 @@
          whenNotPaused(id)
          returns (uint256 ftIn, uint256 usdcOut)
      {
@@ -1093,7 +1082,7 @@ the core's theta sync answers the hook on a terminated currency, so a swap there
 ```diff
 --- a/src/lib/TerminationLib.sol
 +++ b/src/lib/TerminationLib.sol
-@@ -259,7 +259,7 @@
+@@ -291,7 +291,7 @@
          k = clocks[id];
          if (c.terminated) {
              // The ssAMM hook syncs inside every swap on its pool. Refusing its call also refuses the swap.

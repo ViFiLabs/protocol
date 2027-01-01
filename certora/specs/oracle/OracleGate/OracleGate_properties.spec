@@ -1077,7 +1077,7 @@ rule rvOgIsStaleOfTheCurrencyAlwaysAnswers(env e) {
 
 // --- access_control ---
 
-// OG-AC-01: a proof request reaches OracleZk only through a call the governance allows.
+// OG-AC-01: outside an upgrade, a proof request reaches OracleZk only through a call the governance allows.
 rule acOgOnlyTheGovernanceBindsAProofRequest(env e, method f, calldataarg args, bytes32 anyId)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -1094,7 +1094,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     assert(bindsAfter != bindsBefore => allowed, "only a caller the governance allows binds a proof request");
 }
 
-// OG-AC-02: no call the governance refuses can change a currency's guard.
+// OG-AC-02: outside an upgrade, no call the governance refuses can change a currency's guard.
 rule acOgOnlyTheGovernanceRetunesTheGuard(env e, method f, calldataarg args)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -1120,7 +1120,7 @@ filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     assert(retuned => allowed, "only a caller the governance allows retunes the guard");
 }
 
-// OG-AC-03: a currency can be registered only through a call the governance permits.
+// OG-AC-03: outside an upgrade, a currency can be registered only through a call the governance permits.
 rule acOgOnlyTheGovernanceRegistersACurrency(env e, method f, calldataarg args, bytes32 anyId)
 filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
     env eFunc;
@@ -1153,3 +1153,20 @@ rule hlOgAnUnregisteredCurrencyReadsAsStale(env e) {
 }
 
 // NOTE: eight rules here run in properties_pending_order.conf alone: this setup admits starts the gate never reaches.
+
+// --- variable_transitions, continued ---
+
+// OG-VT-20: no call on a deployed gate moves the pointer to its OracleZk.
+// NOTE: the pointer was an immutable before the gate sat behind a proxy. initialize and upgradeToAndCall are out of the
+// scene (OracleGate_base.spec), so this says nothing about them.
+rule vtOgTheOracleZkPointerNeverMoves(env e, method f, calldataarg args)
+filtered { f -> !EXCLUDED_FUNCTION_OG(f) } {
+    env eFunc;
+    SETUP_CORE_OG(e, eFunc);
+
+    address zkBefore = _OracleGate.zk();
+
+    f(eFunc, args);
+
+    assert(_OracleGate.zk() == zkBefore, "no call moves the gate to another OracleZk");
+}

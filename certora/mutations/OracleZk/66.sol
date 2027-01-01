@@ -3,13 +3,13 @@
  * @rules:  rvOzPublishRateRefusesOnlyForItsProvenanceTheSourceDateTheFloorOrTheEpoch
  * @conf:   certora/confs/oracle/OracleZk/properties_fixed_publish_dated.conf
  * @target: certora/munged/oracle/OracleZk.sol
- * Was:     uint256 rate = ReclaimProofUtils.parseRate(rawRate);   (:73)
+ * Was:     uint256 rate = ReclaimProofUtils.parseRate(rawRate);   (:90)
  * Now:     uint256 rate = ReclaimProofUtils.parseRate(rawRate); require(rate <= type(uint64).max, Errors.OracleZk__RateNotInProof());
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {OracleZkStorage} from "src/oracle/OracleZkStorage.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
@@ -17,6 +17,7 @@ import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {UUPSLogic} from "src/utils/UUPSLogic.sol";
 
 /*
   ___                 _      ______ _
@@ -25,7 +26,7 @@ import {Errors} from "src/utils/Errors.sol";
 | |_| | | | (_| | (__| |  __// /_ |   <
  \___/|_|  \__,_|\___|_|\___/____||_|\_\
 */
-contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
+contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuardTransient, UUPSLogic {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Modifiers Definition                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -35,17 +36,22 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     }
 
     function _onlyGate() internal view {
-        require(msg.sender == i_gate, Errors.OracleZk__OnlyGate(msg.sender));
+        require(msg.sender == s_gate, Errors.OracleZk__OnlyGate(msg.sender));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                               Constructor                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    constructor() OracleZkStorage() {}
+    constructor(address _core) UUPSLogic(_core, DataTypes.UpgradeKind.OracleZk) {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                            External functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /// @inheritdoc IOracleZk
+    function initialize() external initializer {
+        s_gate = msg.sender;
+    }
+
     /// @inheritdoc IOracleZk
     function registerProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request)
         external
@@ -61,7 +67,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
             Errors.OracleZk__SourceAgeOutOfRange(request.maxSourceAge)
         );
         s_proofRequests[currencyId] = request;
-        // A print proven under the replaced request must not be judged again or hold back the new source.
+        // The stored print was proven under the replaced request, so it must not be judged again.
         delete s_prints[currencyId];
         emit IOracleZk.ProofRequestBound(
             currencyId,
@@ -93,9 +99,9 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         uint64 publishedAt = proof.signedClaim.claim.timestampS;
         require(publishedAt != 0 && publishedAt <= block.timestamp, Errors.OracleZk__InvalidTimestamp());
         uint256 observedAt = _observedAt(proof.claimInfo.context, publishedAt, request);
-        // Proofs are ordered against the newest print the gate accepted, pending or live, not against the
-        // stored print. A stored print the gate rejected must not block an older proof it has not judged.
-        uint64 floor = IOracleGate(i_gate).lastAcceptedPublishedAt(currencyId);
+        // Proofs are ordered against the newest print the gate accepted, not against the stored print. A stored
+        // print the gate rejected must not block an older proof it has not judged.
+        uint64 floor = IOracleGate(s_gate).lastAcceptedPublishedAt(currencyId);
         require(publishedAt > floor, Errors.OracleZk__ProofNotNewer(publishedAt, floor));
         // The verifier takes its witnesses from whatever epoch the claim names, so a witness set it has
         // retired could still sign a fresh claim. Only its current epoch may authorize a print.
@@ -105,14 +111,19 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
             Errors.OracleZk__ClaimEpochNotCurrent(proof.signedClaim.claim.epoch, epoch)
         );
 
-        // A signed timestamp is part of the claim, so an accepted print can never be published again. A
-        // rejected one can, and the gate judges it again, as a poke would.
+        // A signed timestamp is part of the claim and the gate's floor never falls, so an accepted print can never be
+        // published again. A rejected one still above the floor can, and the gate judges it again, as a poke would.
         // forge-lint: disable-next-line(unsafe-typecast) , parseRate caps the rate at uint128 and the date parser caps the year at 9999, so both casts are exact
         s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt, epoch, uint32(observedAt / 1 days));
         _verify(request.verifier, proof);
         emit IOracleZk.RatePublished(currencyId, rate, publishedAt, observedAt, msg.sender);
         // A gate revert rolls back the publication. A policy rejection does not revert.
-        IOracleGate(i_gate).poke(currencyId);
+        IOracleGate(s_gate).poke(currencyId);
+    }
+
+    /// @dev Refused while publishRate runs, so the verifier call cannot change the logic part way through.
+    function upgradeToAndCall(address newImplementation, bytes memory data) public payable override nonReentrant {
+        super.upgradeToAndCall(newImplementation, data);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -155,7 +166,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
 
     /// @inheritdoc IOracleZk
     function gate() external view returns (address) {
-        return i_gate;
+        return s_gate;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
