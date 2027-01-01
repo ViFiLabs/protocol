@@ -198,6 +198,14 @@ class UpgradeCheckTest(unittest.TestCase):
                             ("governance events", "VifiGovernance")):
             self.assertRefused(errors, f"{label}: the RPC gave no role grant of {name} since genesis")
 
+    def test_events_without_a_role_grant_are_refused(self):
+        self.cast.timelock_events = [fixtures.timelock_revoke(fixtures.TIMELOCK_IDS["PROPOSER_ROLE"], fixtures.USDC)]
+        self.cast.events = [fixtures.revoke(0, fixtures.USDC)]
+        errors = self.check(self.both())
+        for label, name in (("planned operation", "TimelockController"), ("timelock events", "TimelockController"),
+                            ("governance events", "VifiGovernance")):
+            self.assertRefused(errors, f"{label}: the RPC gave no role grant of {name} since genesis")
+
     def test_each_call_of_the_plan_is_noted_with_its_data_decoded(self):
         gate, hook = NEW["OracleGate"], NEW["ssAMMHook"]
         self.check(f"OracleGate:{gate}:0x00001000ab,ssAMMHook:{hook}")

@@ -296,8 +296,10 @@ class FakeCast:
         self.events += [grant(role, HOLDERS[key]) for role, key in zip(ROLE_IDS.values(), HOLDERS)]
         self.events += [revoke(role, DEPLOYER) for role in ROLE_IDS.values()]
         self.receipt_events = {}
-        # ProofRequestBound events, and the verifier each currency's live request names.
-        self.zk_events = []
+        # The OracleZk events, ProofRequestBound among them, and the verifier each currency's live request names.
+        # Genesis: the creation of the proxy emits.
+        self.zk_events = [{"address": ZK, "topics": ["0x" + "22" * 32], "data": "0x",
+                           "transactionHash": tx_hash("OracleGate")}]
         self.verifiers = {}
 
     def set_pins(self, usdc=USDC, pm=PM, permit2=PERMIT2):
@@ -1325,9 +1327,18 @@ class DeploymentVerifierTest(unittest.TestCase):
             return "a264697066735822" + hash_byte * 34 + "64736f6c634300081e0033"
 
         built = self.cast.created_code
+        path = self.root / "out" / "MetaVifi.sol" / "MetaVifi.json"
+        build = json.loads(path.read_text(encoding="utf-8"))
+        build["deployedBytecode"]["object"] += tail("33")
+        path.write_text(json.dumps(build), encoding="utf-8")
         self.cast.codes[LOGIC] += tail("11")
         self.cast.created_code = lambda where, initcode: built(where, initcode) + (tail("22") if where == LOGIC else "")
         self.assertEqual(self.run_verify()[0], [])
+
+    def test_a_record_with_another_pool_manager_than_the_core_is_refused(self):
+        core = next(tx for tx in self.record["transactions"] if tx.get("contractName") == "MetaVifi")
+        core["arguments"][1] = addr(0xBAD)
+        self.assertRefused(self.run_verify()[0], f"core.poolManager() is {PM}, the record says {addr(0xBAD)}")
 
     def test_a_config_without_a_limit_key_is_an_error_not_a_pass(self):
         (self.root / "config.toml").write_text(CONFIG.replace("rr_max", "rr_maximum"), encoding="utf-8")
@@ -1344,6 +1355,10 @@ class DeploymentVerifierTest(unittest.TestCase):
     def test_a_genesis_with_no_proof_request_passes_and_says_none_is_bound(self):
         self.assertEqual(self.run_verify()[0], [])
         self.assertNoted("0 proof request(s) bound")
+
+    def test_an_empty_answer_for_the_oracle_events_is_refused(self):
+        self.cast.zk_events = []
+        self.assertRefused(self.run_verify()[0], "proof requests: the RPC gave no event of OracleZk since genesis")
 
     def test_a_proof_request_on_the_pinned_verifier_passes(self):
         self.bind()

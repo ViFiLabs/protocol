@@ -473,7 +473,7 @@ def core_arguments(config_text, usdc, pool_manager, governance, upgrader):
 
 def logic_arguments(record, config_text, names):
     """The constructor arguments of each upgradeable logic contract: the addresses of the genesis record and the
-    numbers of config.toml. Never a value that the live core answers."""
+    numbers of config.toml."""
     core, governance = names["MetaVifi"], names["VifiGovernance"]
     usdc = address(constructor_arguments(record, "VifiUSDC")[1])
     pool_manager = address(constructor_arguments(record, "MetaVifi")[1])
@@ -508,6 +508,9 @@ def check_logic(cast, root, name, where, arguments, libraries, errors):
     elif actual != expected:
         offset = next(i for i in range(2, len(actual), 2) if actual[i:i + 2] != expected[i:i + 2]) // 2 - 1
         errors.append(f"{name} {where}: code differs from the build at byte {offset}")
+    else:
+        # The call above proves the immutables. The artifact proves the other bytes with no call to the RPC.
+        check_code(cast, root, name, where, libraries, errors)
 
 
 # Wiring and roles -----------------------------------------------------------------------------------------
@@ -625,6 +628,7 @@ def check_wiring(cast, root, record, names, errors):
     pool_manager = cast.call(core, "poolManager()(address)")[0]
     check_pointer(errors, "keeper.poolManager()", cast.call(keeper, "poolManager()(address)")[0], pool_manager,
                   "the core's is")
+    check_pointer(errors, "core.poolManager()", pool_manager, constructor_arguments(record, "MetaVifi")[1])
     usdc = constructor_arguments(record, "VifiUSDC")[1]
     check_pointer(errors, "core.usdc()", cast.call(core, "usdc()(address)")[0], usdc)
     check_pointer(errors, "keeper.usdc()", cast.call(keeper, "usdc()(address)")[0], usdc)
@@ -850,6 +854,9 @@ def check_proof_requests(cast, root, record, chain, names, errors, notes):
     created = next(tx["hash"] for tx in record["transactions"]
                    if tx.get("contractName") == "OracleGate" and tx.get("transactionType") == "CREATE")
     logs = cast.logs(zk, int(cast.receipt(created, "blockNumber").split()[0], 0))
+    # Genesis creates the OracleZk proxy, and its creation emits.
+    if not any(log["address"] == zk for log in logs):
+        raise ValueError("the RPC gave no event of OracleZk since genesis: its answer is not complete")
     currencies = list(dict.fromkeys(log["topics"][1] for log in logs
                                     if log["address"] == zk and log["topics"][0] == PROOF_REQUEST_BOUND))
     for currency in currencies:

@@ -121,6 +121,7 @@ Source: `tooling/verify_deployment.py`. It exits non-zero and prints each `error
 | `error: governance changed in <hash>, which is not a genesis transaction or a Safe execution` | An account other than genesis or a configured Safe changed governance. | Treat the set as compromised. |
 | `error: <address> holds role <n>, and the config does not give it that role` | The events leave an account with a role the config does not give it. | Treat the set as compromised. |
 | `error: governance events: the RPC gave no role grant of VifiGovernance since genesis: its answer is not complete`, `error: timelock events: the RPC gave no role grant of TimelockController since genesis: its answer is not complete` | The provider returned no event history or a part of it. | Use a provider that serves the logs since the genesis block. |
+| `error: proof requests: the RPC gave no event of OracleZk since genesis: its answer is not complete` | The provider returned no event history of `OracleZk`. | Use a provider that serves the logs since the genesis block. |
 | `error: OracleZk proof request of <currency> is <address>, the pinned <CONSTANT> in script/helpers/Addresses.sol is <expected>` | A bound request names a verifier other than the pinned Reclaim verifier. | Rebind the request through the Curator. |
 
 ## `check-upgrade`
