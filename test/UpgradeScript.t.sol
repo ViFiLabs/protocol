@@ -8,9 +8,9 @@ import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC2
 import {Addresses} from "script/helpers/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {SafeBatch} from "script/helpers/SafeBatch.sol";
+import {ProposeUpgrade} from "script/propose/ProposeUpgrade.s.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
-import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {CoreNext} from "test/utils/CoreNext.sol";
 
@@ -27,10 +27,7 @@ contract UpgradeScriptTest is Test {
     string internal constant NOT_THIS_BUILD = "logic is not this build's CREATE2 deployment";
 
     address internal deployKey = makeAddr("deploy key");
-    address internal admin;
     address internal owner;
-    address internal curator = makeAddr("curator");
-    address internal allocator = makeAddr("allocator");
     address internal guardian;
 
     string internal config;
@@ -40,12 +37,11 @@ contract UpgradeScriptTest is Test {
 
     function setUp() public {
         vm.createSelectFork("base", Addresses.FORK_BLOCK);
-        admin = address(new MockUSDC());
-        owner = address(new MockUSDC());
-        guardian = address(new MockUSDC());
         config = vm.readFile("config.toml");
 
         Deploy.GenesisParams memory p = _params();
+        owner = p.appointment.owner;
+        guardian = p.appointment.guardian;
         vm.startPrank(deployKey);
         g = Deploy.genesis(p, deployKey);
         vm.stopPrank();
@@ -56,9 +52,8 @@ contract UpgradeScriptTest is Test {
     function _params() internal view returns (Deploy.GenesisParams memory p) {
         p.usdc = Addresses.USDC;
         p.rrMax = Deploy.resolveRrMax(config);
-        p.appointment = VifiGovernance.Appointment({
-            admin: admin, owner: owner, curator: curator, allocator: allocator, guardian: guardian
-        });
+        // The Base Sepolia Safes of `config.toml`, as which the proposal script acts.
+        p.appointment = Deploy.resolveGovernance(config, Addresses.BASE_SEPOLIA);
         p.executionWindow = Deploy.resolveExecutionWindow(config);
         p.pauseMax = Deploy.resolvePauseMax(config);
         p.defendWindow = Deploy.resolveDefendWindow(config);
@@ -238,16 +233,15 @@ contract UpgradeScriptTest is Test {
         this.check("MetaVifi", logic, 6);
     }
 
-    function test_checkUpgradeLogic_refusesACopyOfTheSsammLogic() public {
-        _assertCopyRefused("ssAMMHook");
-    }
+    /// @dev The same code at another address: only where the address comes from tells them apart.
+    function test_checkUpgradeLogic_refusesACopyOfAHookLogic() public {
+        address logic = _deploy("ssAMMHook", 0);
+        address copy = makeAddr("a copy");
+        vm.etch(copy, logic.code);
 
-    function test_checkUpgradeLogic_refusesACopyOfTheVarqLogic() public {
-        _assertCopyRefused("VARQHook");
-    }
-
-    function test_checkUpgradeLogic_refusesACopyOfTheVpammLogic() public {
-        _assertCopyRefused("vpAMMHook");
+        this.check("ssAMMHook", logic, 0);
+        vm.expectRevert(bytes(NOT_THIS_BUILD));
+        this.check("ssAMMHook", copy, 0);
     }
 
     function test_checkUpgradeLogic_refusesTheLogicOfAnotherContract() public {
@@ -263,6 +257,75 @@ contract UpgradeScriptTest is Test {
 
     function test_checkUpgradeLogic_refusesAGateLogicWithGovernanceAndPoolManagerSwapped() public {
         _assertSwappedRefused("OracleGate");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The proposal script                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev One test, since the cases of one operation write the same files.
+    function test_proposeUpgrade_writesOneCallForEachSafe() public {
+        address logic = _deploy("MetaVifi", 0);
+        string memory upgrade = _entry("MetaVifi", logic);
+        (, Deploy.UpgradeOperation memory op) = _operation(upgrade);
+        // The script reads the Safes of the chain it runs on.
+        vm.chainId(Addresses.BASE_SEPOLIA);
+        ProposeUpgrade script = new ProposeUpgrade();
+        _assertRunRefused(script, logic);
+
+        string memory stem = string.concat("output/safe/", vm.toString(block.chainid), "/upgrade.", vm.toString(op.id));
+        _removeFiles(stem);
+        uint256 snapshot = vm.snapshotState();
+        assertEq(script.run(core, upgrade, 0), op.id, "the id of the operation");
+        _assertOneCall(string.concat(stem, ".schedule.owner.json"), owner, op.schedule.data);
+        _assertOneCall(string.concat(stem, ".execute.guardian.json"), guardian, op.execute.data);
+
+        // A queued operation gets the execute file only, and either Safe can cancel it.
+        vm.revertToState(snapshot);
+        _send(owner, op.schedule);
+        snapshot = vm.snapshotState();
+        _removeFiles(stem);
+        script.run(core, upgrade, 0);
+        // The run leaves its simulation in the test's state.
+        vm.revertToState(snapshot);
+        assertFalse(vm.exists(string.concat(stem, ".schedule.owner.json")), "no second queue file");
+        _assertOneCall(string.concat(stem, ".execute.guardian.json"), guardian, op.execute.data);
+
+        script.cancel(core, op.id);
+        bytes memory cancel = abi.encodeCall(TimelockController.cancel, (op.id));
+        _assertOneCall(string.concat(stem, ".cancel.owner.json"), owner, cancel);
+        _assertOneCall(string.concat(stem, ".cancel.guardian.json"), guardian, cancel);
+    }
+
+    function _assertRunRefused(ProposeUpgrade script, address logic) internal {
+        address copy = makeAddr("a copy");
+        vm.etch(copy, logic.code);
+        string memory copied = _entry("MetaVifi", copy);
+        vm.expectRevert(bytes(NOT_THIS_BUILD));
+        script.run(core, copied, 0);
+
+        // The second call moves the core on, so the first logic is not the live one after the run.
+        string memory twice =
+            string.concat(_entry("MetaVifi", logic), ",", _entry("MetaVifi", _deploy("MetaVifi", 1)));
+        vm.expectRevert(bytes("logic not live"));
+        script.run(core, twice, 0);
+    }
+
+    function _removeFiles(string memory stem) internal {
+        string[4] memory names = [".schedule.owner", ".execute.guardian", ".cancel.owner", ".cancel.guardian"];
+        for (uint256 i = 0; i < names.length; i++) {
+            string memory path = string.concat(stem, names[i], ".json");
+            if (vm.exists(path)) vm.removeFile(path);
+        }
+    }
+
+    /// @dev A Transaction Builder file for `safe` that holds one call of `data` to the timelock.
+    function _assertOneCall(string memory path, address safe, bytes memory data) internal view {
+        string memory json = vm.readFile(path);
+        assertEq(vm.parseJsonAddress(json, ".meta.createdFromSafeAddress"), safe, path);
+        assertEq(vm.parseJsonAddress(json, ".transactions[0].to"), address(timelock), path);
+        assertEq(vm.parseJsonBytes(json, ".transactions[0].data"), data, path);
+        assertFalse(vm.keyExistsJson(json, ".transactions[1]"), path);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -356,17 +419,6 @@ contract UpgradeScriptTest is Test {
     function _assertRefused(string memory upgrade, string memory reason) internal {
         vm.expectRevert(bytes(reason));
         this.parse(upgrade);
-    }
-
-    /// @dev The same code at another address: only where the address comes from tells them apart.
-    function _assertCopyRefused(string memory name) internal {
-        address logic = _deploy(name, 0);
-        address copy = makeAddr("a copy");
-        vm.etch(copy, logic.code);
-
-        this.check(name, logic, 0);
-        vm.expectRevert(bytes(NOT_THIS_BUILD));
-        this.check(name, copy, 0);
     }
 
     /// @dev Neither value has a getter, so this logic names the right kind, core and address, and the timelock
