@@ -538,12 +538,20 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     }
 
     /// @inheritdoc IAYCRegistry
-    function listAdapter(address venue, DataTypes.AdmissionParams calldata params) external onlyGovernance {
+    function listAdapter(address venue, DataTypes.AdmissionParams calldata params)
+        external
+        nonReentrant
+        onlyGovernance
+    {
         AycLib.listAdapter(ayc, aycMarked, venue, params, i_pauseMax);
     }
 
     /// @inheritdoc IAYCRegistry
-    function stepAdapterCap(address venue, uint256 newCap, uint256 readGas, uint256 writeGas) external onlyGovernance {
+    function stepAdapterCap(address venue, uint256 newCap, uint256 readGas, uint256 writeGas)
+        external
+        nonReentrant
+        onlyGovernance
+    {
         AycLib.stepAdapterCap(ayc, aycMarked, venue, newCap, readGas, writeGas);
     }
 
@@ -564,12 +572,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     /// @inheritdoc IAYCRegistry
     /// @dev Guarded because the sweep raises the core's USDC. Inside a varqCallback it would count as the
     /// caller's own payment, and anyone can submit a call that the Curator has signed
-    function delistAdapter(address venue) external onlyGovernance nonReentrant {
+    function delistAdapter(address venue) external nonReentrant onlyGovernance {
         AycLib.delistAdapter(ayc, aycMarked, venue);
     }
 
     /// @inheritdoc IAYCRegistry
-    function forceDelistAdapter(address venue) external onlyGovernance {
+    function forceDelistAdapter(address venue) external nonReentrant onlyGovernance {
         AycLib.forceDelistAdapter(ayc, aycMarked, venue);
     }
 
@@ -664,13 +672,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     }
 
     /// @inheritdoc IAirlock
-    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
+    /// @dev Guarded, as every door that writes the float: drawFloat and collectManagerFee hold the float in memory
+    /// across a venue call, and would write over a change made during it
+    function pushToHub(bytes32 id, uint256 amount) external nonReentrant notTerminated(id) onlyGovernance {
         aU = AirlockLib.pushToHub(_currency(id), aU, deployableFloat(), amount);
         _checkDesk(id, type(uint256).max, amount);
     }
 
     /// @inheritdoc IAirlock
-    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
+    function pullFromHub(bytes32 id, uint256 amount) external nonReentrant notTerminated(id) onlyGovernance {
         aU = AirlockLib.pullFromHub(_currency(id), aU, amount);
     }
 
@@ -733,6 +743,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     /// @inheritdoc IAirlock
     function deployHubToHeadroom(bytes32 id, uint256 d)
         external
+        nonReentrant
         notTerminated(id)
         onlyAllocatorWithinCapOrCurator(id, d)
     {
@@ -776,6 +787,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient, Initializable, UUPSUpg
     /// @dev The genesis itself runs in AirlockLib.registerCurrency, which returns the new float
     function registerCurrency(bytes32 id, DataTypes.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin)
         external
+        nonReentrant
         onlyFactory
     {
         // The genesis draw is bounded by custody (maxDraw(), which refuses while an unbooked loss
