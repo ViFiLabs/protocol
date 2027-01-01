@@ -3,7 +3,7 @@
  * @rules:  hlVuAMintKeepsTheSharePriceByItsRoundings
  * @conf:   certora/confs/vault/VifiUSDC/VifiUSDC_fees/high_level_mint_price_kept_light.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (_grossForShares, :519) uint256 net = _toAssets(shares, netNav, Math.Rounding.Ceil);
+ * Was:     (_grossForShares, :515) uint256 net = _toAssets(shares, netNav, Math.Rounding.Ceil);
  * Now:     uint256 net = _toAssets(shares, netNav, Math.Rounding.Floor);
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

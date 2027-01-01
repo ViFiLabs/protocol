@@ -19,6 +19,11 @@ contract VARQHookHarness is VARQHook {
 
     constructor(MetaVifi _metaVifi) VARQHook(address(_metaVifi)) {}
 
+    // The USDC the hook expects on its key, for which the hook has no getter.
+    function usdc() external view returns (address) {
+        return address(i_usdc);
+    }
+
     // The exact-in contraction door: VARQHook._beforeSwap as BaseHook.beforeSwap runs it (external,
     // onlyPoolManager), its FT-in call running the core's exact-in contraction door; the USDC-in call is kept verbatim.
     function beforeSwapContractionExactInDoor(address sender, PoolKey calldata key, SwapParams calldata params,
@@ -29,8 +34,8 @@ contract VARQHookHarness is VARQHook {
     {
         V4Currency input = params.zeroForOne ? key.currency0 : key.currency1;
         (uint256 inAmount, uint256 outAmount) = V4Currency.unwrap(input) == address(i_usdc)
-            ? i_metaVifi.expansion(currencyId, params.amountSpecified, address(poolManager), "")
-            : MetaVifiHarness(address(i_metaVifi)).contractionExactInDoor(
+            ? MetaVifi(i_core).expansion(currencyId, params.amountSpecified, address(poolManager), "")
+            : MetaVifiHarness(i_core).contractionExactInDoor(
                 currencyId, params.amountSpecified, address(poolManager), ""
             );
 
@@ -58,8 +63,8 @@ contract VARQHookHarness is VARQHook {
     {
         V4Currency input = params.zeroForOne ? key.currency0 : key.currency1;
         (uint256 inAmount, uint256 outAmount) = V4Currency.unwrap(input) == address(i_usdc)
-            ? i_metaVifi.expansion(currencyId, params.amountSpecified, address(poolManager), "")
-            : MetaVifiHarness(address(i_metaVifi)).contractionExactOutDoor(
+            ? MetaVifi(i_core).expansion(currencyId, params.amountSpecified, address(poolManager), "")
+            : MetaVifiHarness(i_core).contractionExactOutDoor(
                 currencyId, params.amountSpecified, address(poolManager), ""
             );
 

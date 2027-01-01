@@ -3,7 +3,7 @@
  * @rules:  hlVuAClaimCostsTheStayersAtMostTwoUnitsPerVenuePull
  * @conf:   certora/confs/vault/VifiUSDC/VifiUSDC_high_level/claim_friction.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (_deliver, :573) outstandingObligation -= assets;
+ * Was:     (_deliver, :569) outstandingObligation -= assets;
  * Now:     (the line removed)
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

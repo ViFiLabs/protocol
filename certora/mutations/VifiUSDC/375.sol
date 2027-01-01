@@ -3,7 +3,7 @@
  * @rules:  hlVuTheVaultClaimsTheErc7575InterfaceId
  * @conf:   certora/confs/vault/VifiUSDC/VifiUSDC_high_level_calls/high_level_erc7575_interface.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (supportsInterface, :846) || interfaceId == type(IERC4626).interfaceId ^ IVifiUSDC.share.selector
+ * Was:     (supportsInterface, :842) || interfaceId == type(IERC4626).interfaceId ^ IVifiUSDC.share.selector
  * Now:     || interfaceId == type(IERC4626).interfaceId
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

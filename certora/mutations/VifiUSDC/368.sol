@@ -3,7 +3,7 @@
  * @rules:  hlVuAManagementAccrualChargesAtMostTheNav
  * @conf:   certora/confs/vault/VifiUSDC/VifiUSDC_fees/high_level_time_fee_cap.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (_accrueTimeFees, :421) mgmtOwed = Math.min(Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days), booked);
+ * Was:     (_accrueTimeFees, :417) mgmtOwed = Math.min(Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days), booked);
  * Now:     mgmtOwed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

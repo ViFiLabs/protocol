@@ -14,6 +14,11 @@ contract ssAMMHookHarness is ssAMMHook {
         commitmentLock = _commitmentLock;
     }
 
+    // The core fixed in the logic, for which the hook has no getter.
+    function metaVifi() external view returns (address) {
+        return i_core;
+    }
+
     // What a holder's active shares earned at index since their debt was last re based, as every rent path computes it.
     function earnedSinceExt(address holder, uint256 index) external view returns (uint256) {
         return _earnedSince(holder, index);

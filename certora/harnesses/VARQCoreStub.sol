@@ -15,7 +15,7 @@ interface IVARQCoreStubSync {
     function sync(Currency currency) external;
 }
 
-// Stands for the core at the hook's i_metaVifi. A swap door must call varqCallback back on its caller, which no CVL
+// Stands for the core at the hook's i_core. A swap door must call varqCallback back on its caller, which no CVL
 // summary can do. Its fields are free in the scene's initial state, so every answer inside the core's sizing is
 // explored: an exact input takes exactly abs(amount) and pays any output, an exact output delivers exactly amount
 // and charges any input. The output is minted to the recipient, as the core issues it, so no answer is dropped for a

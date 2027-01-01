@@ -3,7 +3,7 @@
  * @rules:  hlVuAFeeChangeBillsTheManagementFeeOnlyAfterAMark
  * @conf:   certora/confs/vault/VifiUSDC/VifiUSDC_high_level/high_level_fee_change_mark.conf
  * @target: src/vault/VifiUSDC.sol
- * Was:     (setFees, :148) if (totalSupply() != 0) _markBeforePricing();
+ * Was:     (setFees, :144) if (totalSupply() != 0) _markBeforePricing();
  * Now:     // MUTATION: a fee change no longer marks the yield before it bills the elapsed fees
  * ────────────────────────────────────────────────────────────────────*/
 // SPDX-License-Identifier: MIT
@@ -64,10 +64,6 @@ contract VifiUSDC is
     IERC7540Redeem
 {
     using SafeERC20 for IERC20;
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Errors (existing ABI)                    */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Modifiers Definition                    */

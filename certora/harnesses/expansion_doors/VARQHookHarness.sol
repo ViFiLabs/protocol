@@ -19,6 +19,11 @@ contract VARQHookHarness is VARQHook {
 
     constructor(MetaVifi _metaVifi) VARQHook(address(_metaVifi)) {}
 
+    // The USDC the hook expects on its key, for which the hook has no getter.
+    function usdc() external view returns (address) {
+        return address(i_usdc);
+    }
+
     // The exact-in expansion door: VARQHook._beforeSwap as BaseHook.beforeSwap runs it (external, onlyPoolManager),
     // its USDC-in call running the core's exact-in door; the FT-in call is kept verbatim.
     function beforeSwapExactInDoor(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
@@ -28,10 +33,10 @@ contract VARQHookHarness is VARQHook {
     {
         V4Currency input = params.zeroForOne ? key.currency0 : key.currency1;
         (uint256 inAmount, uint256 outAmount) = V4Currency.unwrap(input) == address(i_usdc)
-            ? MetaVifiHarness(address(i_metaVifi)).expansionExactInDoor(
+            ? MetaVifiHarness(i_core).expansionExactInDoor(
                 currencyId, params.amountSpecified, address(poolManager), ""
             )
-            : i_metaVifi.contraction(currencyId, params.amountSpecified, address(poolManager), "");
+            : MetaVifi(i_core).contraction(currencyId, params.amountSpecified, address(poolManager), "");
 
         poolManager.settle();
 
@@ -56,10 +61,10 @@ contract VARQHookHarness is VARQHook {
     {
         V4Currency input = params.zeroForOne ? key.currency0 : key.currency1;
         (uint256 inAmount, uint256 outAmount) = V4Currency.unwrap(input) == address(i_usdc)
-            ? MetaVifiHarness(address(i_metaVifi)).expansionExactOutDoor(
+            ? MetaVifiHarness(i_core).expansionExactOutDoor(
                 currencyId, params.amountSpecified, address(poolManager), ""
             )
-            : i_metaVifi.contraction(currencyId, params.amountSpecified, address(poolManager), "");
+            : MetaVifi(i_core).contraction(currencyId, params.amountSpecified, address(poolManager), "");
 
         poolManager.settle();
 
