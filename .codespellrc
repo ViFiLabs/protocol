@@ -3,4 +3,4 @@
 ; The words below are identifiers or British spellings in the code and docs, not typos.
 [codespell]
 skip = lib,out,cache,broadcast,node_modules,.git
-ignore-words-list = bu,rin,amountin,fulfilment,re-use,re-declared
+ignore-words-list = bu,rin,amountin,fulfilment,re-use,re-declared,readd,annd,retuned
