@@ -6,7 +6,7 @@
 
 A venue loss that the pools cannot raise and that the live currencies' equity covers stays pending. The vault refuses `deposit`, `mint`, `fulfillEpoch` and `setFees` with `Vault__LossNotMarked`, and no redemption epoch is priced. When the loss has stood for longer than `pendingLossWindow` (7 days), the next `markYield` or `realizeForLoss` terminates live currencies in registry order until the loss is booked. A termination is final. Until then, sending the missing dollars to the core ends the loss and nothing is terminated.
 
-Claims can wait too. While more than one raw USDC unit is unbooked and the free float (`aU()` less the reservations) is below it, `VifiUSDC` reports nothing claimable to every redeemer. Call `VifiKeeper.markYield()` first, which anyone can do. If `lossMarked` is still false, send `aU() - maxDraw()` raw USDC units to the core.
+Claims can wait too. While more than one raw USDC unit is unbooked and the free float (`aU()` less the reservations) is below it, `VifiUSDC` reports nothing claimable to every redeemer. Call `VifiKeeper.markYield()` first, which anyone can do. If `lossMarked` is still false, send `aU() - maxDraw()` raw USDC units to the core, as Step 3, item 2 says.
 
 A caller can also make such a loss: expand a currency, call the permissionless `markYield`, then contract. The raise spends the parked fiat that the pool's capacity is sized from, so the remainder outlives the unwind. On the 100,000 USDC test fixture that round trip cost the caller 2,760.67 USDC and left a remainder of 770.05 USDC [T, audit of #416].
 
@@ -41,7 +41,11 @@ The raise also emits `Realized(residual, realized, unmet)`. A nonzero `unmet` af
 ## Step 3: Respond before the deadline
 
 1. If the venue is expected to recover inside the window, do nothing. The next mark after the recovery ends the record.
-2. Otherwise send the remainder, in USDC, to the core address from any account. It counts as backing at once and books nothing. Then call `VifiKeeper.markYield()` at once, which anyone can do. The record ends at the next mark, not at the transfer. Read `pendingLossSince` again. It is zero once the books show at most the allowance unplaced.
+2. Otherwise send the remainder, in USDC, to the core address. It counts as backing at once and books nothing. `VifiKeeper.markYield()` must follow at once, because the record ends at the next mark, not at the transfer. The sender decides how:
+   - **From a Safe:** put `USDC.transfer(<MetaVifi>, <amount>)` and `VifiKeeper.markYield()` in one batch, in that order ([Step 2b](prepare-a-safe-transaction.md#step-2b-hand-built-batch)). **Never send the transfer as a Safe transaction of its own.** Anyone who sees the signatures can submit it inside their own `expansion` callback. The core then takes the transfer as their payment: they get the fiat tokens, the Safe pays, and the loss stays. `markYield` opens its own PoolManager lock, so the batch reverts there and the Safe keeps its USDC. The same rule holds for any account whose signed call another party can submit, such as a smart account behind a relayer.
+   - **From an ordinary account that sends its own transaction:** send the transfer, then call `VifiKeeper.markYield()`, which anyone can do.
+
+   Read `pendingLossSince` again. It is zero once the books show at most the allowance unplaced.
 3. If the remainder is large, tell the Curator and Guardian before the deadline. They can terminate a currency on their own terms with the steps in [Terminate a currency](terminate-a-currency.md) (pause, co-sign, `declareTermination`, release), which spends that currency's vault take on the loss and avoids a forced termination of the first currency in the registry.
 4. If the venue that carries the loss keeps going silent at marks (Step 2), waiting ends nothing, because each silent mark restarts the record. A keeper that marks the venue when it answers does not stop this. Send the remainder as in item 2 once the venue answers and the remainder shows. Or terminate a currency: the Guardian pauses it and then co-signs with `cosignTermination(bytes32)`, and the Curator calls `VifiKeeper.declareTermination(bytes32)` within seven days, while the pause stands. [Terminate a currency](terminate-a-currency.md) lists the steps. A termination is final.
 
