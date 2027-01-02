@@ -2,7 +2,7 @@
 
 **Status**: Not ready for an audit. Facts checked against `main` at commit `ba7913f` on 2026-10-27. Every High item in section 15 is closed. The protocol is ready when every Medium and Low item is closed or waived in writing to the auditors.
 
-**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3, the scope table and the `MetaVifi` size in section 5, and the measured figures in sections 4 and 12 describe commit `14338399` (2027-01-02), unless a row names another commit. The release that section 5 proposes for the next audit is not tagged yet.
+**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3, the scope table and the `MetaVifi` size in section 5, and the measured figures in sections 4 and 12 describe commit `14338399` (2027-01-02), unless a row names another commit. The release that section 5 proposes for the next audit is tagged at `33f6de79`, and `src/` is the same there.
 
 It follows the [Cyfrin audit readiness list](https://github.com/Cyfrin/security-and-auditing-full-course-s23?tab=readme-ov-file#audit-readiness): the [Simple Security Checklist](https://github.com/nascentxyz/simple-security-toolkit/blob/main/audit-readiness-checklist.md) and [The Rekt Test](https://blog.trailofbits.com/2023/08/14/can-you-pass-the-rekt-test/). It supersedes the old-design document in vfe-internal-dev-docs.
 
@@ -103,7 +103,7 @@ nSLOC by directory at `14338399`, largest first.
 
 ## 5. Security Review Scope
 
-**Commit:** release `v0.8.0`, proposed for the next audit. The tag is not cut yet. Its commit is filled in here when it is. The measured figures are taken again if `src/` changes before it. The code is not frozen yet. The scope table below and the counts in section 3 describe commit `14338399`.
+**Commit:** release `v0.8.0`, tag commit `33f6de79fa26f8dd0fa995241ccb864c48201a8a`, proposed for the next audit. The code is not frozen yet: if a later commit changes `src/`, name that commit here and take the measured figures again. The scope table below and the counts in section 3 describe commit `14338399`. `src/` is the same at the tag.
 
 **Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04. The report is [audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf](./audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf), and the remediation is [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,428 in 28 files at `ba7913f` to 6,401 in 30 files at `v0.6.0`, 6,492 in 31 files at `b731b208` (before the upgrade paths of the hooks, the oracle and the vault), and 6,618 in 35 files at `14338399`. Seven files are new since `ba7913f`: `CoreStateLib`, `MintLib`, `vpAMMMath`, `HookBeacon`, `CoreUpgradeGuard`, `LogicId` and `UUPSLogic`. Before 2027-01-01 this document also counted `OracleGateStorage`, `VifiUSDCStorage` and `SplitLeg`, so its older totals are higher (6,545 in 33 files at `v0.6.0`).
 
@@ -494,7 +494,7 @@ Tool results on 2027-01-02 at `14338399` (Foundry `1.8.1`).
 |---|----------|--------|
 | 1 | Actors, roles and privileges documented? | **Yes.** Section 6. |
 | 2 | External services, contracts and oracles documented? | **Yes.** Section 10. |
-| 3 | A written and tested incident response plan? | **No.** The Guardian pause exists and `test/Pause.t.sol` covers it. There is no runbook. |
+| 3 | A written and tested incident response plan? | **No.** The Guardian pause exists and `test/Pause.t.sol` covers it. [docs/runbooks/](./docs/runbooks) has written runbooks for the pause, a termination, a silent venue, a pending loss and an upgrade. They are not one complete response plan, and they are not all rehearsed on a live chain ([#346](https://github.com/ViFiLabs/protocol/issues/346)). |
 | 4 | The best ways to attack the system documented? | **Partly.** The design docs record attack paths. There is no single threat model. |
 | 5 | Identity and background checks on employees? | **Yes.** |
 | 6 | A team member with security in their role? | **Yes.** 0xumarkhatab. |
@@ -519,7 +519,7 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 
 | Priority | Item | Issue |
 |----------|------|-------|
-| Before the audit starts | When the `v0.8.0` tag is cut, fill in its commit in section 5. If `src/` changed after `14338399`, measure sections 3, 4 and 12 again at the tag | no issue |
+| Before the audit starts | If `src/` changes after the `v0.8.0` tag (`33f6de79`), name the new commit in section 5 and measure sections 3, 4 and 12 again there | no issue |
 | Before mainnet deploy | Create the mainnet Safes and fill in the five role holders in `[governance.8453]`. After genesis the Owner Safe sets the Curator delay and the Admin Safe sets the role grant delay, both ruled at 1 day for mainnet and Base Sepolia, with `make propose-set-role-delays` (section 6) | issue #307 (Safes) |
 | Before the first upgrade and before mainnet deploy | Rehearse an upgrade of the core, the hook beacons, the oracle proxies and the vault proxy on Base Sepolia, with `deploy-upgrade` and `propose-upgrade` (section 8) | no issue |
 | Before mainnet deploy | Run the ported Certora specs on the prover (sections 8 and 11) | issue #583 |
