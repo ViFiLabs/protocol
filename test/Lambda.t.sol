@@ -584,8 +584,8 @@ contract LambdaTest is LambdaFixture {
         lens.lambda(id);
     }
 
-    /// @notice A rate source that starts to read zero stops every entry by name, exact-in and exact-out, and does not
-    /// stop a holder leaving: the exit is sized off the protocol rate, not the oracle
+    /// @notice A rate source that starts to read zero stops every entry by name, exact-in and exact-out. With no desk
+    /// price posted a holder can still leave: the VARQ exit is sized off the protocol rate, not the oracle
     function test_expansion_revertsWhileTheReferenceRateReadsZeroAndHoldersStillExit() public {
         bytes32 id = _genesis();
         _expansion(id, EXPAND_IN, address(router));
