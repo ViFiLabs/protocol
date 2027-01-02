@@ -451,7 +451,10 @@ library AirlockLib {
             // cover the holdback. Without them none of the pool leg is taken, since the exercise could fall short.
             rStar = sRes;
         }
-        return (zStar + rStar) / USDC_TO_WAD;
+        // Every redemption token is pooled or parked, so zR + xR is the supply. One whole unit always stays: a live
+        // currency's rate divides by its supply, and a few wei left would round the rate away from its value.
+        uint256 units = (zR + xR) / USDC_TO_WAD;
+        return Math.min((zStar + rStar) / USDC_TO_WAD, units == 0 ? 0 : units - 1);
     }
 
     /// @dev The body of removeDepth. Private, so the balanced pull is an internal jump rather than a

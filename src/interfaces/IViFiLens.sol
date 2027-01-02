@@ -107,9 +107,10 @@ interface IViFiLens {
     function rr(bytes32 id) external view returns (uint256 ratio);
 
     /// @notice Returns the dollars a single uncapped removal can raise from id now
-    /// @dev Zero for a terminated currency. Reads the vpAMM reserves, which a swap moves. Forced loss
-    /// realization can remove this amount, multiplied by 1e12 rather than recomputed in WAD, at the same
-    /// state. removeDepth is also bounded by the NAV cap and the cooldown, so it may take less
+    /// @dev Zero for a terminated currency. Always leaves at least one whole unit, 1e12 wei, of the redemption
+    /// supply, so it is zero while the supply is under two units. Reads the vpAMM reserves, which a swap moves.
+    /// Forced loss realization can remove this amount, multiplied by 1e12 rather than recomputed in WAD, at the
+    /// same state. removeDepth is also bounded by the NAV cap and the cooldown, so it may take less
     /// @param id The currency id
     /// @return capacity The amount, in USDC 6 dp, rounded down
     function liquidCapacity(bytes32 id) external view returns (uint256 capacity);

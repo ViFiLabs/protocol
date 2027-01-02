@@ -79,4 +79,50 @@ contract AirlockLibArithmeticTest is Test {
         uint256 yF = xR + 1e6 + 3;
         assertEq(harness.capacityOf(1e18, 1e18 + 1, 1e18 + 1, xR, xR, yF), 1_000_000);
     }
+
+    /// @dev Everything parked and payable, supply a whole 5 units: one unit stays, so the capacity is 4.
+    function test_capacityOf_leavesOneUnitOfAWholeSupply() public view {
+        assertEq(harness.capacityOf(5e12, 1e30, 1e18, 0, 0, 0), 4);
+    }
+
+    /// @dev Supply 5 units and 1 wei, or one wei under 6 units: a capacity of 5 would leave 1 wei in the first
+    /// state, so both give 4.
+    function test_capacityOf_leavesOneUnitBesidesAFraction() public view {
+        assertEq(harness.capacityOf(5e12 + 1, 1e30, 1e18, 0, 0, 0), 4);
+        assertEq(harness.capacityOf(6e12 - 1, 1e30, 1e18, 0, 0, 0), 4);
+    }
+
+    /// @dev Supply split between the pool and the parked books: 2 parked units and 3 pooled units, all of them
+    /// reachable, give 4.
+    function test_capacityOf_countsThePooledSupply() public view {
+        assertEq(harness.capacityOf(2e12, 1e30, 1e18, 3e12, 3e12, 3e12), 4);
+    }
+
+    /// @dev Supplies under two units have no capacity, and a zero supply does not underflow.
+    function test_capacityOf_isZeroUnderTwoUnits() public view {
+        assertEq(harness.capacityOf(2e12, 1e30, 1e18, 0, 0, 0), 1);
+        assertEq(harness.capacityOf(2e12 - 1, 1e30, 1e18, 0, 0, 0), 0);
+        assertEq(harness.capacityOf(1e12, 1e30, 1e18, 0, 0, 0), 0);
+        assertEq(harness.capacityOf(1e12 - 1, 1e30, 1e18, 0, 0, 0), 0);
+        assertEq(harness.capacityOf(0, 1e30, 1e18, 0, 0, 0), 0);
+    }
+
+    /// @dev Whatever the books, a removal of the capacity leaves at least one whole unit, or takes nothing.
+    function test_fuzz_capacityOf_leavesAWholeUnit(
+        uint256 zR,
+        uint256 zF,
+        uint256 rate,
+        uint256 sRes,
+        uint256 xR,
+        uint256 yF
+    ) public view {
+        zR = bound(zR, 0, 1e32);
+        xR = bound(xR, 0, 1e32);
+        zF = bound(zF, 0, 1e36);
+        yF = bound(yF, 0, 1e36);
+        rate = bound(rate, 1e12, 1e24);
+        sRes = bound(sRes, 0, xR);
+        uint256 taken = harness.capacityOf(zR, zF, rate, sRes, xR, yF) * 1e12;
+        if (taken != 0) assertGe(zR + xR - taken, 1e12);
+    }
 }
