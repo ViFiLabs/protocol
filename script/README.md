@@ -82,6 +82,15 @@ read, not a fault found in the deployment, but nothing is verified until the rec
 block since genesis, so it takes longer as the deployment gets older: about six minutes for 5,000 blocks through two
 public endpoints.
 
+**These checks are slow on a public endpoint, and they print nothing while they run.** Each recipe that takes `CORE`,
+`KEEPER`, `LP_VAULT` or `ADAPTER` reads the whole deployment again first. That took from three to ten minutes in the
+`v0.8.0` rehearsal. Do not stop the recipe: a broadcast recipe sends nothing until the checks pass.
+
+One failed read stops the recipe with `chain read failed`. If the failed reads are different on each run, the endpoint
+or the connection is the cause, not the deployment. Run the recipe again, or use a paid provider. For a recipe that
+sends nothing, `CAST=` can name a wrapper that repeats a failed `cast` read. The wrapper must pass
+`cast rpc --raw eth_call`, which the check of each logic contract uses, and must never repeat a command that sends.
+
 Signing recipes hand the keystore password to forge by file (`tooling/with_password_file.py`). Only the short
 sender lookup takes it inline, because make before 4.4 does not pass exported variables to `$(shell)`. make
 reads `.env` as code before any check runs, so a hostile `.env` is outside what these checks can stop.
