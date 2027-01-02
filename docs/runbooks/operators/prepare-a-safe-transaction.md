@@ -173,7 +173,7 @@ Write amounts in raw units and in words, as above (250,000 USDC is `250000000000
 
 ## Step 7: After execution
 
-1. Check that the transaction succeeded on the explorer. Then read the state the action should have changed. The runbook for the action lists the reads, for example `MetaVifi.navLP(id)` after an admission.
+1. Check that the Safe executed the batch: its nonce went up by one (`cast call <Safe> "nonce()(uint256)"`), and the transaction emits `ExecutionSuccess`. A transaction that only emits `ApproveHash` is a signature, and the batch still waits in the queue. Then read the state the action should have changed. The runbook for the action lists the reads, for example `MetaVifi.navLP(id)` after an admission.
 2. Record it in `deployments/<chainId>.md`: the Safe, the Safe transaction hash, the on-chain transaction hash, the chain ID, the target of each call, any address it created, and the result you observed. For a delayed action, record both the schedule and the execute transactions. Open a PR for the record.
 3. Reply to the request with the on-chain transaction hash and the result.
 
