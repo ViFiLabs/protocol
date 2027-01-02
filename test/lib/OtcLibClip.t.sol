@@ -26,6 +26,8 @@ contract OtcLibClipTest is Test {
     uint256 internal constant ONE_USDC = 1e6;
     /// @dev The states the bound test walks, a fixed set of seeds
     uint256 internal constant BOUND_SEEDS = 4_000;
+    /// @dev A nav() of a million dollars, USDC 6 dp, which puts the cap at 500 USDC
+    uint256 internal constant ROOM_NAV = 1_000_000e6;
 
     /// @dev The state Cyfrin's reverse sale reached: a second currency with no desk effect, the first at the top of
     /// the sum's room, and the whole fiat balance of a seller offered at the block's price
@@ -442,6 +444,174 @@ contract OtcLibClipTest is Test {
         uint256 filled = harness.clipReverse(s, CY_RATE, CY_OFFER);
         assertLt(filled, CY_OFFER, "one unit under the bottom, the offer is cut");
         assertGe(_measure(s, CY_RATE, filled), s.lo, "to a fill at or above it");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             The bottom edge, small circulation             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A holder sells while the block's price leads the live street price, and the other currencies have left
+    /// this one `room` raw USDC units above the bottom of the sum's room. The desk has no fill of its own yet
+    function _roomAboveTheBottom(uint256 circ, uint256 xR, uint256 yF, uint256 rate, int256 room)
+        internal
+        returns (OtcLib.Standing memory s)
+    {
+        int256 cap = _capOf(ROOM_NAV);
+        s = _state(circ, xR, yF, rate, 0, 0, ROOM_NAV, room - cap);
+        assertEq(s.effect, 0, "no desk fill yet");
+        assertEq(s.lo, -room, "the bottom is the room the others left");
+    }
+
+    function _capOf(uint256 navUsdc) internal pure returns (int256) {
+        // forge-lint: disable-next-line(unsafe-typecast) , the test's nav is far inside int256
+        return int256(Math.mulDiv(navUsdc, OtcLib.NAV_CAP_BPS, BPS));
+    }
+
+    /// @dev The largest fill under the first point where the effect leaves the band's bottom. `top` is past it
+    function _bisectBottom(OtcLib.Standing memory s, uint256 p, uint256 top) internal view returns (uint256 best) {
+        uint256 up = top;
+        while (up - best > 1) {
+            uint256 mid = (best + up) / 2;
+            if (_measure(s, p, mid) >= s.lo) best = mid;
+            else up = mid;
+        }
+    }
+
+    /// @dev The circulation is small enough that selling all of it would end back inside the band, so the fills
+    /// that fall below the bottom are a span in the middle. About 1,490 dollars of fiat out and 1.03 USDC of room:
+    /// the fill where the effect first reaches the bottom is the one the clip returns
+    function test_clipReverse_aSaleThatDipsAndRecoversStopsAtTheFirstCrossing() public {
+        uint256 rate = 1_400e18;
+        uint256 xR = 50_000e18;
+        uint256 yF = xR * 66;
+        uint256 p = 1_467.1728e18; // 8 bps over the live street price of 1,466
+        uint256 circ = 2_184_340e18;
+        uint256 offer = 1_508_186.916327129514682081e18;
+        OtcLib.Standing memory s = _roomAboveTheBottom(circ, xR, yF, rate, 1_033_373);
+        assertGe(_measure(s, p, circ), s.lo, "not vacuous: selling everything ends inside the band");
+        assertLt(_measure(s, p, offer), s.lo, "not vacuous: the offer ends below the bottom");
+
+        uint256 filled = harness.clipReverse(s, p, offer);
+        uint256 first = _bisectBottom(s, p, offer);
+        assertGt(filled, 0, "the desk fills a part");
+        assertGe(_measure(s, p, filled), s.lo, "the effect is at or above the bottom");
+        assertApproxEqAbs(filled, first, first / BPS, "and the fill is the one at the first crossing");
+    }
+
+    /// @dev A currency at 3.6725 fiat per dollar with a premium of a quarter: its live street price is 3.9225. The
+    /// other currencies have left `room` raw USDC units above the bottom
+    function _weakPremium(uint256 circ, int256 room) internal returns (OtcLib.Standing memory s) {
+        uint256 xR = 50_000e18;
+        s = _roomAboveTheBottom(circ, xR, xR / 4, 3.6725e18, room);
+    }
+
+    /// @dev Where the root's product form has no usable denominator the clip gives no fill, and does not revert.
+    /// 84 dollars of fiat out, 0.000034 USDC of room, and a block price 1 bp over the live one
+    function test_clipReverse_aRootWithNoUsableDenominatorFillsNothing() public {
+        OtcLib.Standing memory s = _weakPremium(308.606095368784500003e18, 34);
+        uint256 p = 3.92289225e18;
+        uint256 offer = 294.988202775641801959e18;
+        assertLt(_measure(s, p, offer), s.lo, "not vacuous: the offer ends below the bottom");
+        assertEq(harness.clipReverse(s, p, offer), 0, "no fill");
+    }
+
+    /// @dev Where the root lands past the exit value the edge puts at a zero fill there is no fill to size, and the
+    /// clip gives none. 1,460 dollars of fiat out, 1.07 USDC of room, and a block price 10 bps over the live one
+    function test_clipReverse_aRootPastTheStartFillsNothing() public {
+        OtcLib.Standing memory s = _weakPremium(5_361.638387245140000007e18, 1_074_196);
+        uint256 p = 3.9264225e18;
+        uint256 offer = 2_360.926219693369226944e18;
+        assertLt(_measure(s, p, offer), s.lo, "not vacuous: the offer ends below the bottom");
+        assertEq(harness.clipReverse(s, p, offer), 0, "no fill");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  The top edge, a dust sale                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The smallest circulation whose exit value is one raw USDC unit over that of 1,000 fiat, and the state
+    /// with `above` wei more than that in circulation and no room above the effect: another currency has used the
+    /// whole sum's room. A holder sets such a circulation with an exact-out buy
+    function _atAnExitValueStep(uint256 above) internal returns (OtcLib.Standing memory s, uint256 p) {
+        uint256 rate = 1_400e18;
+        uint256 xR = 50_000e18;
+        uint256 yF = xR * 66;
+        uint256 lo = 1_000e18;
+        uint256 unit = _exitValue(lo, xR, yF, rate);
+        uint256 hi = lo + 2 * rate;
+        assertGt(_exitValue(hi, xR, yF, rate), unit, "not vacuous: a step lies in the range");
+        while (hi - lo > 1) {
+            uint256 mid = (lo + hi) / 2;
+            if (_exitValue(mid, xR, yF, rate) > unit) hi = mid;
+            else lo = mid;
+        }
+        s = _state(hi + above, xR, yF, rate, 0, 0, ROOM_NAV, _capOf(ROOM_NAV));
+        assertEq(s.hi, s.effect, "no room above the effect");
+        p = rate + 66e18;
+    }
+
+    /// @dev A sale of 200 wei from 100 wei above the step crosses it and would put the effect one unit over the
+    /// top; the desk keeps the 100 wei that do not cross
+    function test_clipReverse_aDustSaleAcrossOneUnitOfExitValueKeepsThePartThatDoesNotCross() public {
+        (OtcLib.Standing memory s, uint256 p) = _atAnExitValueStep(100);
+        assertEq(_measure(s, p, 200), s.hi + 1, "not vacuous: the whole sale ends one unit over the top");
+
+        uint256 filled = harness.clipReverse(s, p, 200);
+        assertEq(filled, 100, "the largest fill that does not cross the step");
+        assertEq(_measure(s, p, filled), s.hi, "it leaves the effect on the top");
+        assertEq(_measure(s, p, filled + 1), s.hi + 1, "and one wei more would cross");
+    }
+
+    /// @dev The same at any distance from the step and any sale of up to 200 wei across it
+    function test_fuzz_clipReverse_aDustSaleAcrossOneUnitOfExitValue(uint256 above, uint256 offer) public {
+        above = bound(above, 1, 199);
+        offer = bound(offer, above + 1, 200);
+        (OtcLib.Standing memory s, uint256 p) = _atAnExitValueStep(above);
+        assertEq(harness.clipReverse(s, p, offer), above, "the part that does not cross the step");
+    }
+
+    /// @dev Around the sale that dips and recovers: any small circulation, any price lead of the block over the
+    /// live street price up to the door's 10 bps, and any room up to a few dollars
+    function test_fuzz_clipReverse_aSmallCirculationAboveTheBottom(
+        uint256 circ,
+        uint256 leadBps,
+        int256 room,
+        uint256 offer
+    ) public {
+        uint256 street = 1_466e18;
+        circ = bound(circ, 1e12, 5_000_000e18);
+        leadBps = bound(leadBps, 0, 10);
+        room = bound(room, 0, 5_000_000);
+        offer = bound(offer, 1, circ);
+        OtcLib.Standing memory s = _roomAboveTheBottom(circ, 50_000e18, 3_300_000e18, 1_400e18, room);
+        uint256 p = street * (BPS + leadBps) / BPS;
+
+        uint256 filled = harness.clipReverse(s, p, offer);
+        assertLe(filled, offer, "never more than offered");
+        if (filled != 0) {
+            assertGe(_measure(s, p, filled), s.lo, "the effect is at or above the bottom");
+            assertLe(_measure(s, p, filled), s.hi, "and at or below the top");
+        }
+    }
+
+    /// @dev Around the two states with no fill: under 8,000 dollars of fiat out and at most 2 USDC of room. The
+    /// clip never reverts, and a fill it returns is in band
+    function test_fuzz_clipReverse_aHairOfRoomAboveTheBottom(uint256 circ, uint256 leadBps, int256 room, uint256 offer)
+        public
+    {
+        circ = bound(circ, 1e18, 30_000e18);
+        leadBps = bound(leadBps, 0, 10);
+        room = bound(room, 0, 2_000_000);
+        offer = bound(offer, 1, circ);
+        OtcLib.Standing memory s = _weakPremium(circ, room);
+        uint256 p = 3.9225e18 * (BPS + leadBps) / BPS;
+
+        uint256 filled = harness.clipReverse(s, p, offer);
+        assertLe(filled, offer, "never more than offered");
+        if (filled != 0) {
+            assertGe(_measure(s, p, filled), s.lo, "the effect is at or above the bottom");
+            assertLe(_measure(s, p, filled), s.hi, "and at or below the top");
+        }
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
