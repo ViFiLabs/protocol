@@ -85,8 +85,8 @@ contract AirlockLibArithmeticTest is Test {
         assertEq(harness.capacityOf(5e12, 1e30, 1e18, 0, 0, 0), 4);
     }
 
-    /// @dev Supply 5 units and 1 wei, or one wei under 6 units: a capacity of 5 would leave 1 wei in the first
-    /// state, so both give 4.
+    /// @dev Supply 5 units and 1 wei, or one wei under 6 units: both keep a whole unit
+    /// besides the fraction and give 4.
     function test_capacityOf_leavesOneUnitBesidesAFraction() public view {
         assertEq(harness.capacityOf(5e12 + 1, 1e30, 1e18, 0, 0, 0), 4);
         assertEq(harness.capacityOf(6e12 - 1, 1e30, 1e18, 0, 0, 0), 4);
@@ -96,6 +96,8 @@ contract AirlockLibArithmeticTest is Test {
     /// reachable, give 4.
     function test_capacityOf_countsThePooledSupply() public view {
         assertEq(harness.capacityOf(2e12, 1e30, 1e18, 3e12, 3e12, 3e12), 4);
+        // 5 pooled units of which 2 may leave: the supply, not the residual, decides what stays
+        assertEq(harness.capacityOf(0, 1e30, 1e18, 2e12, 5e12, 5e12), 2);
     }
 
     /// @dev Supplies under two units have no capacity, and a zero supply does not underflow.

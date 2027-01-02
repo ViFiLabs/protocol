@@ -314,9 +314,11 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   USDC and left 770.05 USDC [T, audit of #416]). Seven days later the first currency in the registry is terminated,
   unless USDC for the remainder reaches the core inside the window; section 14 names the monitor and the
   runbook the response. The smallest remainder measured is 1 raw unit (0.000001
-  USDC): a fully drained currency that is alone in the registry, after a total venue loss. The pool gives its
-  whole reserve exactly, so the remainder is inside the rounding dust the vault tolerates and nothing freezes
-  (`test/Termination.t.sol`). The vault tolerates 1 raw unit while
+  USDC): a fully drained currency that is alone in the registry, after a total venue loss. A raise always keeps one
+  whole unit of a live currency's redemption supply, so the remainder is inside the rounding dust the vault
+  tolerates and nothing freezes (`test/Termination.t.sol`). Several fully drained currencies leave one unit each,
+  and the struck claims then wait until the excess is covered or a drained currency closes
+  (`test/RealizationSupplyFloor.t.sol`). The vault tolerates 1 raw unit while
   the record and the claim gates tolerate 2 for each registered currency, so a remainder of 2 up to that many
   units refuses the vault, opens no record and escalates to nothing. Allocator
   depth operations may still move exit value by up to 10 bps per call, spaced at least seven days

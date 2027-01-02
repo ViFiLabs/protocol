@@ -117,7 +117,7 @@ library Errors {
     error Core__ReferenceRateZero();
     /// @notice The unbooked loss is within what the vault's books can absorb, so no depth may be realized
     error Core__ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
-    /// @notice The loss passes what the vault's books can absorb, and no live currency has depth left to realize
+    /// @notice The loss passes what the vault's books can absorb, and no live currency has liquid capacity
     error Core__NoLiquidCapacity(uint256 unmet);
     /// @notice A holder's claim would be paid ahead of a loss that is past the rent and not written off yet; the
     /// raise has to close the live currencies and write it off first

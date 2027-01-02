@@ -127,7 +127,7 @@ interface IViFiLens {
     /// Loops over the whole registry, so the cost grows with it. When the registry cannot cover the loss
     /// every share reads above its own capacity, and the driver stops at the loss
     /// @dev Reverts with Core__ForcedRealizationNotRequired while the vault claim still covers the loss,
-    /// with Core__NoLiquidCapacity when no live currency has depth left, and with Core__UnknownCurrency
+    /// with Core__NoLiquidCapacity when no live currency has liquid capacity, and with Core__UnknownCurrency
     /// for an unregistered id
     /// @param id The currency id
     /// @return share The amount, in USDC 6 dp

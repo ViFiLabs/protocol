@@ -451,8 +451,8 @@ library AirlockLib {
             // cover the holdback. Without them none of the pool leg is taken, since the exercise could fall short.
             rStar = sRes;
         }
-        // Every redemption token is pooled or parked, so zR + xR is the supply. One whole unit always stays: a live
-        // currency's rate divides by its supply, and a few wei left would round the rate away from its value.
+        // Every redemption token is pooled or parked, so zR + xR is the supply. One whole unit always stays, so
+        // a live currency keeps its rate.
         uint256 units = (zR + xR) / USDC_TO_WAD;
         return Math.min((zStar + rStar) / USDC_TO_WAD, units == 0 ? 0 : units - 1);
     }

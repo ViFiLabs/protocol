@@ -4447,7 +4447,7 @@ contract TerminationTest is ForkFixture {
     /// the dev note above explains, but the close is decided on exit-value equity. The circulating fiat
     /// of a drained VFE has no exit value, so its equity is its whole escrow, hub and vault fee book,
     /// and with the float it covers the loss to the raw unit: nothing closes. The first mark raises
-    /// what the pool gives, which is exact, and leaves one raw unit unbooked: inside the rounding dust, so
+    /// all but the one whole unit a raise always keeps, and leaves one raw unit unbooked: inside the rounding dust, so
     /// the vault already reopens. The next mark leaves the same one raw unit.
     function test_markYield_leavesADrainedLoneVfeLiveWithAPendingRemainderAfterATotalVenueLoss() public {
         hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
