@@ -8,6 +8,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
@@ -30,6 +33,9 @@ using CoreStateLib for MetaVifi;
 /// of the circulating fiat that the net fiat they sold caused. After a fill, each currency's effect and their sum
 /// over the live currencies must sit in the cap's band or between their value before the fill and zero
 contract OtcNavCapTest is OtcDeskFixture {
+    /// @dev The buy made while the first currency's fiat is borrowed, and the USDC that pays for the whole trip
+    uint256 internal constant LOCKED_BUY = 500e6; // 6d
+    uint256 internal constant LOCKED_FUNDS = 200_000e6; // 6d
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
@@ -1441,5 +1447,87 @@ contract OtcNavCapTest is OtcDeskFixture {
         router.contraction(id, _held(id) / 20, address(router));
         Vm.Gas memory g = vm.lastCallGas();
         emit log_named_uint("GAS|reverse fill inside the band", g.gasTotalUsed);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             Fiat borrowed out of the PoolManager           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A trader borrows the first currency's fiat from the PoolManager and exits more than circulates, so the
+    /// total supply drops under the pooled and parked fiat until the trader puts it back. A desk buy of a second
+    /// currency inside that lock cannot value the first one: the desk fills none of it and VARQ serves it
+    function test_forward_fiatBorrowedOutOfTheFirstCurrencyShutsTheDeskForTheSecond() public {
+        bytes32 id2 = _second();
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
+        _buy(id2, LOCKED_BUY);
+        (uint256 control,,) = _readFill(true);
+        assertGt(control, 0, "not vacuous: the desk fills this buy outside the lock");
+        vm.revertToState(snap);
+
+        DataTypes.Currency memory c = meta.currency(id);
+        (, uint256 yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        uint256 circ = c.ft.totalSupply() - yF - c.zF;
+        uint256 navBefore = meta.nav();
+        uint256 borrow = circ + (c.ft.balanceOf(Addresses.POOL_MANAGER) - circ) / 2;
+        LockedExit trader = new LockedExit(IPoolManager(Addresses.POOL_MANAGER), meta);
+        fundUSDC(address(trader), LOCKED_FUNDS);
+
+        vm.recordLogs();
+        trader.run(id, borrow, id2, LOCKED_BUY);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
+                assertTrue(logs[i].topics[1] != id2, "the desk takes none of the second currency's buy");
+            }
+        }
+        assertGt(trader.supplyShort(), 0, "not vacuous: the supply was under the pooled and parked fiat");
+        assertGt(meta.currency(id2).ft.balanceOf(address(trader)), 0, "VARQ served the buy");
+        assertEq(c.ft.balanceOf(address(trader)), 0, "the borrowed fiat is repaid");
+        assertLt(IERC20(Addresses.USDC).balanceOf(address(trader)), LOCKED_FUNDS, "the trader paid for the trip");
+        assertGe(meta.nav(), navBefore, "and the shareholders lost nothing to it");
+    }
+}
+
+/// @notice In one lock: borrows fiat from the PoolManager, exits it, buys a second currency, then buys the fiat back
+/// exact-out and repays
+contract LockedExit is IUnlockCallback, IVARQCallback {
+    IPoolManager internal immutable pm;
+    MetaVifi internal immutable meta;
+
+    /// @dev How far the first currency's supply was under its pooled and parked fiat inside the lock
+    uint256 public supplyShort;
+
+    constructor(IPoolManager pm_, MetaVifi meta_) {
+        pm = pm_;
+        meta = meta_;
+    }
+
+    function run(bytes32 a, uint256 borrow, bytes32 b, uint256 usdcB) external {
+        pm.unlock(abi.encode(a, borrow, b, usdcB));
+    }
+
+    function unlockCallback(bytes calldata payload) external returns (bytes memory) {
+        (bytes32 a, uint256 borrow, bytes32 b, uint256 usdcB) =
+            abi.decode(payload, (bytes32, uint256, bytes32, uint256));
+        DataTypes.Currency memory c = meta.currency(a);
+        address ft = address(c.ft);
+        pm.take(V4Currency.wrap(ft), address(this), borrow);
+        meta.contraction(a, -int256(borrow), address(this), "");
+        (, uint256 yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        supplyShort = yF + meta.currency(a).zF - c.ft.totalSupply();
+        meta.expansion(b, -int256(usdcB), address(this), "");
+        meta.expansion(a, int256(borrow), address(this), "");
+        pm.sync(V4Currency.wrap(ft));
+        IERC20(ft).transfer(address(pm), borrow);
+        pm.settle();
+        return "";
+    }
+
+    function varqCallback(bytes32, address token, uint256 owed, bytes calldata) external {
+        require(msg.sender == address(meta), "LockedExit: not the core");
+        IERC20(token).transfer(address(meta), owed);
     }
 }
