@@ -74,6 +74,12 @@ contract OtcNavCapTest is OtcDeskFixture {
     /// @dev A genesis provision, and what a holder then buys, far past any real currency's size, USDC 6 dp
     uint256 internal constant HUGE_PROVISION = 10_000_000_000e6;
     uint256 internal constant HUGE_BUY = 5_000_000_000e6;
+    /// @dev A rate near 1.35 fiat per USD, WAD
+    uint256 internal constant LOW_RATE = 1.35e18;
+    /// @dev The fiat kept of the Issuer's, wei, beside the few hundred the ssAMM locks
+    uint256 internal constant ISSUER_FIAT_KEPT = 100;
+    /// @dev A buy far larger than one raw unit of room allows, USDC 6 dp
+    uint256 internal constant SMALL_BUY = 100e6;
 
     bytes32[] internal live;
 
@@ -796,14 +802,7 @@ contract OtcNavCapTest is OtcDeskFixture {
     /// which its exit value rounds up to. A second currency then takes the whole sum's room, and the vault draws a
     /// little float, so the cap shrinks under that currency's effect and the first has no room at all
     function _drainedWithNoRoom() internal returns (bytes32 id2) {
-        DataTypes.Currency memory c = meta.currency(id);
-        _exitGenesisBook(meta, id);
-        uint256 held = c.ft.balanceOf(issuer);
-        TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
-        vm.prank(issuer);
-        c.ft.transfer(address(holder), held);
-        holder.contraction(id, held - DUST_KEPT, address(holder));
-
+        _drain(id, DUST_KEPT);
         id2 = _second();
         _fillForward(id2, LARGE);
         vm.prank(lp);
@@ -812,6 +811,17 @@ contract OtcNavCapTest is OtcDeskFixture {
         assertGt(_effect(id2), _cap(), "the second currency's effect is past the cap");
         assertLt(_circulationUsd(id), 1, "the first currency's circulation is dust");
         _open(id);
+    }
+
+    /// @dev The Issuer leaves the pool and a holder sells all of the Issuer's fiat but `kept` wei back
+    function _drain(bytes32 ccy, uint256 kept) internal {
+        DataTypes.Currency memory c = meta.currency(ccy);
+        _exitGenesisBook(meta, ccy);
+        uint256 held = c.ft.balanceOf(issuer);
+        TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        vm.prank(issuer);
+        c.ft.transfer(address(holder), held);
+        holder.contraction(ccy, held - kept, address(holder));
     }
 
     /// @dev Buys the drained currency with its forward door open and checks that the desk takes none of the buy
@@ -864,25 +874,79 @@ contract OtcNavCapTest is OtcDeskFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             A first answer past the band's edge            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The band's edge is solved in wei and the exit value is booked in whole raw units, so the solver's first
+    /// fill is measured again and cut when it lands past the edge. Here a currency near 1.35 per dollar with a
+    /// premium of 5 bps is drained to 600 wei of fiat, the other currencies leave it one raw USDC unit of room, and
+    /// the oracle reads a few wei under the protocol rate. The first fill measures past the edge; the desk still
+    /// fills the part the cut leaves, inside the room
+    function test_forward_aFirstFillPastTheRoomIsCutBackIntoIt() public {
+        bytes32 low = _currencyAt("LOW", LOW_RATE, LOW_RATE / 2_000, PROVISION);
+        _drain(low, ISSUER_FIAT_KEPT);
+        bytes32 id2 = _second();
+        _fillForward(id2, LARGE);
+        _nextBlock();
+        _setCapTo(_sumEffect() + 1);
+        _nextBlock();
+        assertEq(_cap() - _sumEffect(), 1, "one raw unit of room");
+        _open(low);
+
+        uint256 checkpoint = vm.snapshotState();
+        uint256[3] memory under = [uint256(1), 10, 30];
+        for (uint256 i = 0; i < under.length; i++) {
+            _mockOracleRate(address(oracleGate), low, _pR(meta, low) - under[i]);
+            assertGt(_afterForward(low, SMALL_BUY), 1, "not vacuous: the whole buy does not fit in the room");
+            Fill memory f = _fillForward(low, SMALL_BUY);
+            assertGt(f.filled, 0, "the desk fills a part");
+            assertLt(f.filled, SMALL_BUY, "not all of it");
+            assertLe(f.dAfter, 1, "and stays inside the room");
+            vm.revertToState(checkpoint);
+        }
+    }
+
+    /// @dev Moves the float so nav() puts the cap at `cap` raw USDC units
+    function _setCapTo(int256 cap) internal {
+        // forge-lint: disable-next-line(unsafe-typecast) , the cap asked for is positive
+        uint256 want = uint256(cap) * BPS / CAP_BPS + 1_000;
+        uint256 nav_ = _navUsd();
+        if (nav_ > want) {
+            vm.prank(lp);
+            meta.drawFloat(nav_ - want);
+        } else {
+            _fillFloat(want - nav_);
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              A currency past the solver's size             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev A currency near the gate's highest rate, 99,000 fiat per dollar, with a premium of half the rate and
     /// ten billion dollars of genesis provision
     function _hugeCurrency() internal returns (bytes32 big) {
-        big = keccak256(bytes("BIG"));
-        oracleGate.registerCurrency(big, HUGE_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days));
+        big = _currencyAt("BIG", HUGE_RATE, HUGE_RATE / 2, HUGE_PROVISION);
+        meta.pushToHub(big, HUGE_PROVISION / 4);
+    }
+
+    /// @dev Registers a rate with the gate and creates a currency at it
+    function _currencyAt(string memory name, uint256 rate, uint256 premium, uint256 provision)
+        internal
+        returns (bytes32 ccy)
+    {
+        ccy = keccak256(bytes(name));
+        oracleGate.registerCurrency(ccy, rate, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days));
         oracleGate.bindProofRequest(
-            big,
+            ccy,
             DataTypes.RateProofRequestParams(
-                address(this), DataTypes.SourceDateFormat.MonthNameDayYear, 7 days, "https://test.example/", big
+                address(this), DataTypes.SourceDateFormat.MonthNameDayYear, 7 days, "https://test.example/", ccy
             )
         );
-        _fillFloat(2 * HUGE_PROVISION);
-        fundUSDC(issuer, HUGE_PROVISION);
-        assertEq(_createCurrency("BIG", HUGE_PROVISION, GAMMA_20BPS, ALPHA_BPS, HUGE_RATE / 2), big, "the gate's id");
-        meta.pushToHub(big, HUGE_PROVISION / 4);
-        live.push(big);
+        _fillFloat(2 * provision);
+        fundUSDC(issuer, provision);
+        assertEq(_createCurrency(name, provision, GAMMA_20BPS, ALPHA_BPS, premium), ccy, "the gate's id");
+        live.push(ccy);
     }
 
     /// @dev The band's edge is the root of a quadratic in the currency's own amounts. Past the size the solver
