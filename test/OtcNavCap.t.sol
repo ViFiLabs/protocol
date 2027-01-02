@@ -69,6 +69,11 @@ contract OtcNavCapTest is OtcDeskFixture {
     uint256 internal constant DUST_KEPT = 1e12;
     /// @dev The float the vault draws to shrink the cap, USDC 6 dp
     uint256 internal constant CAP_SHRINKING_DRAW = 10_000e6;
+    /// @dev A rate near the gate's ceiling, fiat per USD, WAD
+    uint256 internal constant HUGE_RATE = 99_000e18;
+    /// @dev A genesis provision, and what a holder then buys, far past any real currency's size, USDC 6 dp
+    uint256 internal constant HUGE_PROVISION = 10_000_000_000e6;
+    uint256 internal constant HUGE_BUY = 5_000_000_000e6;
 
     bytes32[] internal live;
 
@@ -856,6 +861,52 @@ contract OtcNavCapTest is OtcDeskFixture {
     /// @dev The price a forward fill clears at in a new block: the lower of the street and mint prices
     function _forwardPrice(bytes32 ccy) internal view returns (uint256) {
         return Math.min(_street(ccy), _mintPrice(ccy));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              A currency past the solver's size             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A currency near the gate's highest rate, 99,000 fiat per dollar, with a premium of half the rate and
+    /// ten billion dollars of genesis provision
+    function _hugeCurrency() internal returns (bytes32 big) {
+        big = keccak256(bytes("BIG"));
+        oracleGate.registerCurrency(big, HUGE_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days));
+        oracleGate.bindProofRequest(
+            big,
+            DataTypes.RateProofRequestParams(
+                address(this), DataTypes.SourceDateFormat.MonthNameDayYear, 7 days, "https://test.example/", big
+            )
+        );
+        _fillFloat(2 * HUGE_PROVISION);
+        fundUSDC(issuer, HUGE_PROVISION);
+        assertEq(_createCurrency("BIG", HUGE_PROVISION, GAMMA_20BPS, ALPHA_BPS, HUGE_RATE / 2), big, "the gate's id");
+        meta.pushToHub(big, HUGE_PROVISION / 4);
+        live.push(big);
+    }
+
+    /// @dev The band's edge is the root of a quadratic in the currency's own amounts. Past the size the solver
+    /// accepts, the desk does not size a clipped fill: it takes none of the sale, and VARQ serves all of it. A sale
+    /// that needs no clipping is still filled whole
+    function test_reverse_aCurrencyPastTheSolversSizeIsServedByVarq() public {
+        bytes32 big = _hugeCurrency();
+        _holderWithFiat(big, HUGE_BUY);
+        uint256 held = _held(big);
+
+        uint256 checkpoint = vm.snapshotState();
+        Fill memory small = _fillReverse(big, held / 1_000_000);
+        assertEq(small.filled, small.requested, "a sale inside the band is filled whole");
+        vm.revertToState(checkpoint);
+
+        uint256 hubPays = Math.mulDiv(_street(big), _hU(big), 1e6);
+        assertLt(_afterReverse(big, Math.min(held, hubPays)), -_cap(), "not vacuous: the sale needs clipping");
+        (int256 fiat0, int256 usdc0) = _net(big);
+        Fill memory f = _fillReverse(big, held);
+        assertEq(f.filled, 0, "the desk fills nothing");
+        (int256 fiat1, int256 usdc1) = _net(big);
+        assertEq(fiat1, fiat0, "the desk bought no fiat");
+        assertEq(usdc1, usdc0, "and paid no USDC");
+        assertLt(_held(big), held, "the sale is served through VARQ");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
