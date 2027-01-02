@@ -3742,6 +3742,46 @@ contract TerminationTest is ForkFixture {
         _implementationWithThetaBounds(gov, THETA_MIN, THETA_MIN_FLOOR);
     }
 
+    /// @notice A deployer who drops the grace floor from the config, or swaps the two bounds, gets no core: a zero
+    /// floor would let the window be zero, and swapped bounds admit no window at all
+    function test_constructor_refusesGraceBoundsThatAreNotARange() public {
+        address gov = address(_deployGovernance(address(this)));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__GraceWindowBoundsOutOfRange.selector, uint256(0), GRACE_WINDOW_CEILING)
+        );
+        _implementationWithGraceWindow(gov, GRACE_WINDOW, 0, GRACE_WINDOW_CEILING);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.Core__GraceWindowBoundsOutOfRange.selector, GRACE_WINDOW_CEILING, GRACE_WINDOW_FLOOR
+            )
+        );
+        _implementationWithGraceWindow(gov, GRACE_WINDOW, GRACE_WINDOW_CEILING, GRACE_WINDOW_FLOOR);
+    }
+
+    /// @notice A deployer whose grace window is outside the bounds deployed with it gets no core, one second past
+    /// either end
+    function test_constructor_refusesAGraceWindowOutsideItsBounds() public {
+        address gov = address(_deployGovernance(address(this)));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__GraceWindowOutOfRange.selector, GRACE_WINDOW_FLOOR - 1));
+        _implementationWithGraceWindow(gov, GRACE_WINDOW_FLOOR - 1, GRACE_WINDOW_FLOOR, GRACE_WINDOW_CEILING);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__GraceWindowOutOfRange.selector, GRACE_WINDOW_CEILING + 1));
+        _implementationWithGraceWindow(gov, GRACE_WINDOW_CEILING + 1, GRACE_WINDOW_FLOOR, GRACE_WINDOW_CEILING);
+    }
+
+    /// @notice Both ends of the range deploy, and a range of one value admits that value
+    function test_constructor_admitsAGraceWindowOnEitherBound() public {
+        address gov = address(_deployGovernance(address(this)));
+
+        _implementationWithGraceWindow(gov, GRACE_WINDOW_FLOOR, GRACE_WINDOW_FLOOR, GRACE_WINDOW_CEILING);
+        _implementationWithGraceWindow(gov, GRACE_WINDOW_CEILING, GRACE_WINDOW_FLOOR, GRACE_WINDOW_CEILING);
+        MetaVifi pinned = _implementationWithGraceWindow(gov, GRACE_WINDOW, GRACE_WINDOW, GRACE_WINDOW);
+        assertGt(address(pinned).code.length, 0, "a floor equal to the ceiling is a range");
+    }
+
     /*  the rate lock  */
 
     /// @dev The lock is `D = P_R + rho` (Definition 4, `:170`), not the oracle print. Canon's
@@ -5262,6 +5302,27 @@ contract TerminationTest is ForkFixture {
                 graceWindowCeiling: GRACE_WINDOW_CEILING,
                 pendingLossWindow: 7 days
             }),
+            address(this)
+        );
+    }
+
+    function _implementationWithGraceWindow(address gov, uint256 window, uint256 floor, uint256 ceiling)
+        internal
+        returns (MetaVifi)
+    {
+        MetaVifi.TerminationParams memory params = _terminationParams();
+        params.graceWindow = window;
+        params.graceWindowFloor = floor;
+        params.graceWindowCeiling = ceiling;
+        return new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            params,
             address(this)
         );
     }
