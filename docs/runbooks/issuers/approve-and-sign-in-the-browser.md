@@ -48,7 +48,7 @@ On Base mainnet the page shows a red banner. These steps then move real funds.
 
 The page unlocks call 2 only when the allowance for call 1 equals its amount. When an allowance already equals the amount, the page says so, and you do not need to send that call again.
 
-One USDC allowance serves every currency of an Issuer. Approve the next currency only after the first is admitted.
+One USDC allowance serves every currency of an Issuer. Approve the next currency only after the first is admitted. If the operator admits two of your currencies together, the USDC call in the files is the sum of both stakes. Check that sum against the operator's message. Send these approvals before you load a permit in part 3, or reload the page first: the page compares the approvals with the loaded permit, and one permit covers one stake.
 
 ## Step 4: Sign the permit
 
@@ -75,6 +75,7 @@ The page refuses to send or sign in these cases. It states the reason on the pag
 | Not an ERC-20 `approve`, spender not Permit2, value not 0, zero or unlimited amount, not exactly two calls | The file is not the one `make approve-issuer` writes. | Do not send. Ask the operator for a new file. |
 | The type table differs, an unknown field, a bad value, or a wrong domain | The typed data is not the one `make sign-issuer-permit` writes. | Do not sign. Ask the operator for a new file. |
 | The permit differs from the typed data, or the two files name different chains, Issuers or tokens | The files come from different runs. | Ask the operator for a matching pair. |
+| An approval is above the permit's cap for that token | The approval is the sum for two currencies, and a permit for one of them is loaded. | Check the sum with the operator. Reload the page, then load only the approval file. For any other amount, do not send. |
 | The deadline has passed | The permit is too old. | Ask the operator to run `make sign-issuer-permit` with a later `PERMIT_DEADLINE`. |
 | The token details are not read | The wallet's chain has no such token, or the call failed. | Check the chain and the token address. |
 

@@ -213,6 +213,10 @@ Run this after step 0 and before step 4 (the float) and step 5 (the Issuer's app
 ordinary ERC-20 `transfer` signed by the deploy key's keystore account. These are commands for the
 operator to run by hand: no recipe wraps them, and nothing here broadcasts for you.
 
+**Run one `cast send` at a time.** Each one asks for the keystore password. When you paste several together, the
+password prompt takes the next command as its input, and that transfer is never sent. Wait for `status 1 (success)`,
+then run the next one. At the end, read every balance: a command that did not run leaves no error.
+
 | To | Token | Raw amount | What it is for |
 |---|---|---|---|
 | LP account | mock USDC | `580000000000` (580,000) | `FLOAT_AMOUNT` in step 4 |
@@ -690,6 +694,16 @@ not add to it, so approving a second currency before the first is admitted lower
 allowance to the second's stake. Admit a currency before running `approve-issuer` for the next one
 of the same Issuer, or approve the sum yourself. `propose-currency-admission` checks the allowance
 at proposal time only.
+
+To admit two currencies of one Issuer together, approve the sum of their USDC stakes. No recipe writes that file:
+
+1. Run `approve-issuer` for each currency.
+2. Encode the sum, for example 20,000 USDC for NGN and ARS:
+   `cast calldata "approve(address,uint256)" 0x000000000022D473030F116dDEE9F6B43aC78BA3 20000000000`.
+3. Put that `data` in the first call, the USDC one, of each currency's file. Leave the second call as it is.
+4. The Issuer sends the calls. Read the USDC allowance after the last one: it must be the sum.
+
+Until both currencies are admitted, the Issuer must not move the tokens or send another approval.
 
 **The approvals alone move nothing** (#235). `VifiKeeper.createCurrency` pulls the stake and the
 seed only through Permit2, against the Issuer's own signature over the exact currency (step 6b). A
