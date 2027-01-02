@@ -269,6 +269,24 @@ contract FactoryTest is ForkFixture {
         new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), codelessGate, beacon, varqs, vpamms);
     }
 
+    /// @dev A deployer writes a fee ceiling of zero, or one digit too many, in the config. Either factory is
+    /// refused before it can admit a currency.
+    function test_constructor_refusesAFeeCeilingOutOfRange() public {
+        address gate = factory.oracleGate();
+        address ssamms = factory.ssammBeacon();
+        address varqs = factory.varqBeacon();
+        address vpamms = address(_vpammBeaconFor(address(meta)));
+        uint256[3] memory ceilings = [uint256(0), MAX_GAMMA + 1, MAX_GAMMA * 10];
+
+        for (uint256 i = 0; i < ceilings.length; i++) {
+            vm.expectRevert(abi.encodeWithSelector(Errors.Factory__FeeCeilingOutOfRange.selector, ceilings[i]));
+            new ViFiFactory(meta, ceilings[i], address(vpammDoor), gate, ssamms, varqs, vpamms);
+        }
+
+        // The compiled ceiling itself is admitted with the same wiring.
+        new ViFiFactory(meta, MAX_GAMMA, address(vpammDoor), gate, ssamms, varqs, vpamms);
+    }
+
     /// @dev A beacon built for another core would deploy hooks that answer to that core.
     function test_constructor_refusesAnssammBeaconOfAnotherCore() public {
         address stub = address(_rentStub());
