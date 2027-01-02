@@ -773,6 +773,26 @@ contract GovernanceGatesTest is ForkFixture {
         governance.bindVault(address(vault));
     }
 
+    /// @dev The Admin mistypes the vault address. The refusal leaves the one-shot bind unspent, so the real
+    /// vault still takes its two rows.
+    function test_bindVault_refusesATargetWithNoCode() public {
+        VifiGovernance fresh = _deployGovernance(admin);
+        address notAContract = makeAddr("notAContract");
+
+        vm.prank(admin);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Governance__TargetHasNoCode.selector, notAContract));
+        fresh.bindVault(notAContract);
+
+        vm.prank(admin);
+        fresh.bindVault(address(vault));
+        assertEq(fresh.getTargetFunctionRole(address(vault), VifiUSDC.setFees.selector), fresh.OWNER_ROLE(), "fees row");
+        assertEq(
+            fresh.getTargetFunctionRole(address(vault), VifiUSDC.setEpochTiming.selector),
+            fresh.CURATOR_ROLE(),
+            "timing row"
+        );
+    }
+
     function test_bindKeeper_refusesASecondBind() public {
         vm.prank(admin);
         vm.expectRevert(Errors.Governance__AlreadyBound.selector);
