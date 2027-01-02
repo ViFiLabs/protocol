@@ -6,6 +6,7 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {ForkFixture} from "./ForkFixture.sol";
+import {ReentrantCoreCaller} from "test/TestSwapper.sol";
 
 import {Addresses} from "script/helpers/Addresses.sol";
 
@@ -51,6 +52,8 @@ contract ViFiLensTest is ForkFixture {
     uint256 internal constant FLOAT_SIZE = 102_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
+    /// @dev USDC in for a mint whose whole exit is larger than the genesis headroom
+    uint256 internal constant ROUND_TRIP_IN = 100_000e6;
 
     // I_R, derived off-chain and NOT from the core:
     // O_R = NGN_GENESIS_RATE = 1333013410114905755951 (the fixture gate's genesis rate) and
@@ -183,6 +186,33 @@ contract ViFiLensTest is ForkFixture {
         assertEq(lens.cU(ccy), PROVISION / 2, "which at this genesis is zeta*Delta^gen_U");
     }
 
+    /// @dev An integrator redeems more than the headroom through the core and reads the lens from its callback,
+    /// after the escrow fell and before the redemption tokens burn. The lens refuses by name rather than answer,
+    /// and answers again once the exit has settled.
+    function test_cU_refusesInsideAContractionCallbackThatOutsizesTheHeadroom() public {
+        ReentrantCoreCaller caller = new ReentrantCoreCaller(Addresses.POOL_MANAGER, address(metaVifi));
+        fundUSDC(address(caller), ROUND_TRIP_IN);
+        uint256 ftHeld = caller.expand(ccy, -int256(ROUND_TRIP_IN), address(caller));
+        DataTypes.Currency memory before = metaVifi.currency(ccy);
+        uint256 supplyBeforeBurn = before.rt.totalSupply() / 1e12;
+        uint256 headroomBefore = lens.cU(ccy);
+
+        caller.arm(address(lens), abi.encodeCall(IViFiLens.cU, (ccy)));
+        uint256 usdcOut = caller.contract_(ccy, -int256(ftHeld), address(caller));
+
+        DataTypes.Currency memory settled = metaVifi.currency(ccy);
+        assertGt(before.sU - settled.sU, headroomBefore, "the exit is larger than the headroom");
+        assertTrue(caller.reentered(), "the callback made the read");
+        assertFalse(caller.succeeded(), "the read is refused inside the callback");
+        assertEq(
+            caller.returned(),
+            abi.encodeWithSelector(Errors.Core__HeadroomNegative.selector, settled.sU, supplyBeforeBurn),
+            "the escrow is booked down and the tokens are not burned yet"
+        );
+        assertGt(usdcOut, 0, "the exit itself pays");
+        assertEq(lens.cU(ccy), settled.sU - settled.rt.totalSupply() / 1e12, "and the lens answers after it");
+    }
+
     function test_oR_isTheBoundSource() public view {
         assertEq(lens.oR(ccy), metaVifi.currency(ccy).rateSource.rate(ccy), "O_R is the entry's own source");
     }
@@ -303,6 +333,16 @@ contract ViFiLensTest is ForkFixture {
         lens.pR(ccy);
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, ccy));
         lens.lambda(ccy);
+    }
+
+    /// @dev A front end keeps polling the OTC desk after governance closes the currency. The desk is shut for
+    /// good, so the lens refuses by name and shows no doors.
+    function test_otcDesk_refusesAClosedCurrency() public {
+        lens.otcDesk(ccy);
+        _closeTheCurrency();
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__CurrencyTerminated.selector, ccy));
+        lens.otcDesk(ccy);
     }
 
     function test_lens_zeroCoreRefusesAtConstruction() public {
