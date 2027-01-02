@@ -317,7 +317,7 @@ The code also has these caveats (`VifiGovernance.sol` header, venue adapters):
   USDC): a fully drained currency that is alone in the registry, after a total venue loss. A raise always keeps one
   whole unit of a live currency's redemption supply, so the remainder is inside the rounding dust the vault
   tolerates and nothing freezes (`test/Termination.t.sol`). Several fully drained currencies leave one unit each,
-  and the struck claims then wait until the excess is covered or a drained currency closes
+  and the struck claims then wait until the excess over 1 raw unit is covered, or enough of those currencies close
   (`test/RealizationSupplyFloor.t.sol`). The vault tolerates 1 raw unit while
   the record and the claim gates tolerate 2 for each registered currency, so a remainder of 2 up to that many
   units refuses the vault, opens no record and escalates to nothing. Allocator
