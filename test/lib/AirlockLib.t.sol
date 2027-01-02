@@ -140,7 +140,8 @@ contract AirlockLibCapacityTest is Test {
         } else {
             rStar = sRes;
         }
-        return (zStar + rStar) / USDC_TO_WAD;
+        uint256 units = (b.zR + xR) / USDC_TO_WAD; // one whole unit of the supply always stays
+        return Math.min((zStar + rStar) / USDC_TO_WAD, units == 0 ? 0 : units - 1);
     }
 
     /// @dev A state on the `pullFiat <= yF` side: the protocol rate at, or a few wei under, the position's

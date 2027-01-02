@@ -1,5 +1,5 @@
 {
-  "ViFiLens bytecode size": "12926",
+  "ViFiLens bytecode size": "12985",
   "ViFiLens.books": "83900",
   "ViFiLens.cU": "89296",
   "ViFiLens.dMark": "111432",
@@ -9,8 +9,8 @@
   "ViFiLens.isPaused": "15955",
   "ViFiLens.isPausedGlobal": "12071",
   "ViFiLens.lambda": "108101",
-  "ViFiLens.liquidCapacity": "113538",
-  "ViFiLens.liquidCapacityTotal": "121383",
+  "ViFiLens.liquidCapacity": "113700",
+  "ViFiLens.liquidCapacityTotal": "121545",
   "ViFiLens.oR": "97116",
   "ViFiLens.pR": "94431",
   "ViFiLens.rho": "100748",
