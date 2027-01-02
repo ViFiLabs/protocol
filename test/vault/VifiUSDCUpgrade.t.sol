@@ -231,6 +231,16 @@ contract VifiUSDCUpgradeTest is ForkFixture {
         new VaultBuilder(address(meta), Addresses.USDC, address(governance), 2 days, 1 days);
     }
 
+    /// @dev A deployer builds new vault logic with one address left unset. The deployment fails, so logic bound
+    /// to no core or no asset can never be queued for an upgrade.
+    function test_constructor_refusesAZeroCoreOrAsset() public {
+        vm.expectRevert(Errors.Vault__ZeroMetaVifi.selector);
+        new VifiUSDC(address(0), Addresses.USDC, address(governance));
+
+        vm.expectRevert(Errors.Vault__ZeroAsset.selector);
+        new VifiUSDC(address(meta), address(0), address(governance));
+    }
+
     function test_upgradeToAndCall_refusesOtherLogic() public {
         address coreLogic = CoreProxy.implementationOf(address(meta));
         address otherKind = address(new PlainLogic(address(meta), DataTypes.UpgradeKind.OracleZk));

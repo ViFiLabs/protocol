@@ -8,6 +8,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
@@ -30,6 +33,9 @@ using CoreStateLib for MetaVifi;
 /// of the circulating fiat that the net fiat they sold caused. After a fill, each currency's effect and their sum
 /// over the live currencies must sit in the cap's band or between their value before the fill and zero
 contract OtcNavCapTest is OtcDeskFixture {
+    /// @dev The buy made while the first currency's fiat is borrowed, and the USDC that pays for the whole trip
+    uint256 internal constant LOCKED_BUY = 500e6; // 6d
+    uint256 internal constant LOCKED_FUNDS = 200_000e6; // 6d
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
@@ -65,6 +71,21 @@ contract OtcNavCapTest is OtcDeskFixture {
     uint256 internal constant SELLER_SHORTFALL_BPS = 1;
     /// @dev How close the clip must stay to the largest in-band fill, in parts of it per ten thousand
     uint256 internal constant CLIP_TOLERANCE_BPS = 1;
+    /// @dev The fiat a holder keeps when it drains a currency, WAD, worth less than one raw USDC unit
+    uint256 internal constant DUST_KEPT = 1e12;
+    /// @dev The float the vault draws to shrink the cap, USDC 6 dp
+    uint256 internal constant CAP_SHRINKING_DRAW = 10_000e6;
+    /// @dev A rate near the gate's ceiling, fiat per USD, WAD
+    uint256 internal constant HUGE_RATE = 99_000e18;
+    /// @dev A genesis provision, and what a holder then buys, far past any real currency's size, USDC 6 dp
+    uint256 internal constant HUGE_PROVISION = 10_000_000_000e6;
+    uint256 internal constant HUGE_BUY = 5_000_000_000e6;
+    /// @dev A rate near 1.35 fiat per USD, WAD
+    uint256 internal constant LOW_RATE = 1.35e18;
+    /// @dev The fiat kept of the Issuer's, wei, beside the few hundred the ssAMM locks
+    uint256 internal constant ISSUER_FIAT_KEPT = 100;
+    /// @dev A buy far larger than one raw unit of room allows, USDC 6 dp
+    uint256 internal constant SMALL_BUY = 100e6;
 
     bytes32[] internal live;
 
@@ -780,6 +801,233 @@ contract OtcNavCapTest is OtcDeskFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             A forward buy of a drained currency            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The first currency's holders leave until the fiat in circulation is worth less than one raw USDC unit,
+    /// which its exit value rounds up to. A second currency then takes the whole sum's room, and the vault draws a
+    /// little float, so the cap shrinks under that currency's effect and the first has no room at all
+    function _drainedWithNoRoom() internal returns (bytes32 id2) {
+        _drain(id, DUST_KEPT);
+        id2 = _second();
+        _fillForward(id2, LARGE);
+        vm.prank(lp);
+        meta.drawFloat(CAP_SHRINKING_DRAW);
+        _nextBlock();
+        assertGt(_effect(id2), _cap(), "the second currency's effect is past the cap");
+        assertLt(_circulationUsd(id), 1, "the first currency's circulation is dust");
+        _open(id);
+    }
+
+    /// @dev The Issuer leaves the pool and a holder sells all of the Issuer's fiat but `kept` wei back
+    function _drain(bytes32 ccy, uint256 kept) internal {
+        DataTypes.Currency memory c = meta.currency(ccy);
+        _exitGenesisBook(meta, ccy);
+        uint256 held = c.ft.balanceOf(issuer);
+        TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        vm.prank(issuer);
+        c.ft.transfer(address(holder), held);
+        holder.contraction(ccy, held - kept, address(holder));
+    }
+
+    /// @dev Buys the drained currency with its forward door open and checks that the desk takes none of the buy
+    function _assertTheDeskStaysOut() internal {
+        (int256 fiat0, int256 usdc0) = _net(id);
+        uint256 held0 = _held(id);
+        Fill memory f = _fillForward(id, LARGE);
+        assertEq(f.filled, 0, "the desk fills nothing");
+        (int256 fiat1, int256 usdc1) = _net(id);
+        assertEq(fiat1, fiat0, "the desk sold no fiat");
+        assertEq(usdc1, usdc0, "and booked no USDC");
+        assertGt(_held(id), held0, "the buy is served through VARQ");
+    }
+
+    /// @dev The same buy while the currency has room, to show the door is open and the desk would fill
+    function _assertTheDeskFillsWithRoom() internal {
+        uint256 checkpoint = vm.snapshotState();
+        vm.prank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), CAP_SHRINKING_DRAW);
+        vm.prank(lp);
+        meta.putFloat(CAP_SHRINKING_DRAW);
+        _fillFloat(TOP_EDGE_DEPTH);
+        Fill memory f = _fillForward(id, LARGE);
+        assertGt(f.filled, 0, "not vacuous: with room the desk fills this buy");
+        vm.revertToState(checkpoint);
+    }
+
+    /// @dev With the oracle at the protocol rate the forward price is the live street price, and the quadratic for
+    /// the band's edge has no real root: the desk takes nothing, and the buy does not revert
+    function test_forward_aDrainedCurrencyWithNoRoomAndNoRootIsServedByVarq() public {
+        _drainedWithNoRoom();
+        assertGt(_forwardPrice(id), _pR(meta, id), "the price is over the protocol rate");
+        _assertTheDeskFillsWithRoom();
+        _assertTheDeskStaysOut();
+    }
+
+    /// @dev With the oracle a tenth under the protocol rate the mint price, and so the forward price, is under the
+    /// protocol rate, and the root's other form does not apply: the desk takes nothing, and the buy does not revert
+    function test_forward_aDrainedCurrencyWithNoRoomPricedUnderTheProtocolRateIsServedByVarq() public {
+        _drainedWithNoRoom();
+        _mockOracleRate(address(oracleGate), id, _pR(meta, id) * 9 / 10);
+        assertLt(_forwardPrice(id), _pR(meta, id), "the price is under the protocol rate");
+        _assertTheDeskFillsWithRoom();
+        _assertTheDeskStaysOut();
+    }
+
+    /// @dev Around the two states above: any oracle from a tenth under the protocol rate up to it, and any buy. The
+    /// desk never passes the room, which is none
+    /// forge-config: default.fuzz.runs = 8
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 2000
+    function test_fuzz_forward_aDrainedCurrencyWithNoRoomNeverPassesIt(uint256 rateBps, uint256 usdc) public {
+        rateBps = bound(rateBps, 9_000, BPS);
+        usdc = bound(usdc, 1, LARGE);
+        _drainedWithNoRoom();
+        _mockOracleRate(address(oracleGate), id, _pR(meta, id) * rateBps / BPS);
+        Fill memory f = _fillForward(id, usdc);
+        assertLe(f.dAfter, 0, "no room, and none taken");
+    }
+
+    /// @dev The price a forward fill clears at in a new block: the lower of the street and mint prices
+    function _forwardPrice(bytes32 ccy) internal view returns (uint256) {
+        return Math.min(_street(ccy), _mintPrice(ccy));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             A first answer past the band's edge            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A currency near 1.35 per dollar with a premium of 5 bps, drained to 600 wei of fiat, and one raw USDC
+    /// unit of room left to it by the others
+    function _drainedWithOneUnitOfRoom() internal returns (bytes32 low) {
+        low = _currencyAt("LOW", LOW_RATE, LOW_RATE / 2_000, PROVISION);
+        _drain(low, ISSUER_FIAT_KEPT);
+        bytes32 id2 = _second();
+        _fillForward(id2, LARGE);
+        _nextBlock();
+        _setCapTo(_sumEffect() + 1);
+        _nextBlock();
+        assertEq(_cap() - _sumEffect(), 1, "one raw unit of room");
+        _open(low);
+    }
+
+    /// @dev The band's edge is solved in wei and the exit value is booked in whole raw units, so the solver's first
+    /// fill is measured again and cut when it lands past the edge. With the oracle a few wei under the protocol rate
+    /// the first fill measures past one raw unit of room; the desk still fills the part the cut leaves
+    function test_forward_aFirstFillPastTheRoomIsCutBackIntoIt() public {
+        bytes32 low = _drainedWithOneUnitOfRoom();
+
+        uint256 checkpoint = vm.snapshotState();
+        uint256[3] memory under = [uint256(1), 10, 30];
+        for (uint256 i = 0; i < under.length; i++) {
+            _mockOracleRate(address(oracleGate), low, _pR(meta, low) - under[i]);
+            assertGt(_afterForward(low, SMALL_BUY), 1, "not vacuous: the whole buy does not fit in the room");
+            Fill memory f = _fillForward(low, SMALL_BUY);
+            assertGt(f.filled, 0, "the desk fills a part");
+            assertLt(f.filled, SMALL_BUY, "not all of it");
+            assertLe(f.dAfter, 1, "and stays inside the room");
+            vm.revertToState(checkpoint);
+        }
+    }
+
+    /// @dev Around that state: any oracle up to 1,000 wei under the protocol rate and any buy up to 1,000 USDC. The
+    /// buy never reverts and never passes the room. Each case creates two currencies, so the run counts are capped
+    /// forge-config: default.fuzz.runs = 8
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 2000
+    function test_fuzz_forward_aRoomOfOneUnitIsNeverPassed(uint256 under, uint256 usdc) public {
+        under = bound(under, 1, 1_000);
+        usdc = bound(usdc, 1, 10 * SMALL_BUY);
+        bytes32 low = _drainedWithOneUnitOfRoom();
+        _mockOracleRate(address(oracleGate), low, _pR(meta, low) - under);
+        Fill memory f = _fillForward(low, usdc);
+        assertLe(f.dAfter, 1, "inside the room");
+    }
+
+    /// @dev Moves the float so nav() puts the cap at `cap` raw USDC units
+    function _setCapTo(int256 cap) internal {
+        // forge-lint: disable-next-line(unsafe-typecast) , the cap asked for is positive
+        uint256 want = uint256(cap) * BPS / CAP_BPS + 1_000;
+        uint256 nav_ = _navUsd();
+        if (nav_ > want) {
+            vm.prank(lp);
+            meta.drawFloat(nav_ - want);
+        } else {
+            _fillFloat(want - nav_);
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              A currency past the solver's size             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A currency near the gate's highest rate, 99,000 fiat per dollar, with a premium of half the rate and
+    /// ten billion dollars of genesis provision
+    function _hugeCurrency() internal returns (bytes32 big) {
+        big = _currencyAt("BIG", HUGE_RATE, HUGE_RATE / 2, HUGE_PROVISION);
+        meta.pushToHub(big, HUGE_PROVISION / 4);
+    }
+
+    /// @dev Registers a rate with the gate and creates a currency at it
+    function _currencyAt(string memory name, uint256 rate, uint256 premium, uint256 provision)
+        internal
+        returns (bytes32 ccy)
+    {
+        ccy = keccak256(bytes(name));
+        oracleGate.registerCurrency(ccy, rate, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days));
+        oracleGate.bindProofRequest(
+            ccy,
+            DataTypes.RateProofRequestParams(
+                address(this), DataTypes.SourceDateFormat.MonthNameDayYear, 7 days, "https://test.example/", ccy
+            )
+        );
+        _fillFloat(2 * provision);
+        fundUSDC(issuer, provision);
+        assertEq(_createCurrency(name, provision, GAMMA_20BPS, ALPHA_BPS, premium), ccy, "the gate's id");
+        live.push(ccy);
+    }
+
+    /// @dev The band's edge is the root of a quadratic in the currency's own amounts. Past the size the solver
+    /// accepts, the desk does not size a clipped fill: it takes none of the sale, and VARQ serves all of it. A sale
+    /// that needs no clipping is still filled whole
+    function test_reverse_aCurrencyPastTheSolversSizeIsServedByVarq() public {
+        bytes32 big = _hugeCurrency();
+        _holderWithFiat(big, HUGE_BUY);
+        uint256 held = _held(big);
+
+        uint256 checkpoint = vm.snapshotState();
+        Fill memory small = _fillReverse(big, held / 1_000_000);
+        assertEq(small.filled, small.requested, "a sale inside the band is filled whole");
+        vm.revertToState(checkpoint);
+
+        uint256 hubPays = Math.mulDiv(_street(big), _hU(big), 1e6);
+        assertLt(_afterReverse(big, Math.min(held, hubPays)), -_cap(), "not vacuous: the sale needs clipping");
+        (int256 fiat0, int256 usdc0) = _net(big);
+        Fill memory f = _fillReverse(big, held);
+        assertEq(f.filled, 0, "the desk fills nothing");
+        (int256 fiat1, int256 usdc1) = _net(big);
+        assertEq(fiat1, fiat0, "the desk bought no fiat");
+        assertEq(usdc1, usdc0, "and paid no USDC");
+        assertLt(_held(big), held, "the sale is served through VARQ");
+    }
+
+    /// @dev Around that sale: any part of the holder's fiat. The sale never reverts, and the currency's effect never
+    /// falls under the bottom of its room
+    /// forge-config: default.fuzz.runs = 8
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 2000
+    function test_fuzz_reverse_aCurrencyPastTheSolversSizeStaysInBand(uint256 fiat) public {
+        bytes32 big = _hugeCurrency();
+        _holderWithFiat(big, HUGE_BUY);
+        fiat = bound(fiat, 1e18, _held(big));
+        Fill memory f = _fillReverse(big, fiat);
+        assertGe(f.dAfter, -f.cap - UNITS, "at or above the bottom");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        Token orders                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -1199,5 +1447,87 @@ contract OtcNavCapTest is OtcDeskFixture {
         router.contraction(id, _held(id) / 20, address(router));
         Vm.Gas memory g = vm.lastCallGas();
         emit log_named_uint("GAS|reverse fill inside the band", g.gasTotalUsed);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             Fiat borrowed out of the PoolManager           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A trader borrows the first currency's fiat from the PoolManager and exits more than circulates, so the
+    /// total supply drops under the pooled and parked fiat until the trader puts it back. A desk buy of a second
+    /// currency inside that lock cannot value the first one: the desk fills none of it and VARQ serves it
+    function test_forward_fiatBorrowedOutOfTheFirstCurrencyShutsTheDeskForTheSecond() public {
+        bytes32 id2 = _second();
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
+        _buy(id2, LOCKED_BUY);
+        (uint256 control,,) = _readFill(true);
+        assertGt(control, 0, "not vacuous: the desk fills this buy outside the lock");
+        vm.revertToState(snap);
+
+        DataTypes.Currency memory c = meta.currency(id);
+        (, uint256 yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        uint256 circ = c.ft.totalSupply() - yF - c.zF;
+        uint256 navBefore = meta.nav();
+        uint256 borrow = circ + (c.ft.balanceOf(Addresses.POOL_MANAGER) - circ) / 2;
+        LockedExit trader = new LockedExit(IPoolManager(Addresses.POOL_MANAGER), meta);
+        fundUSDC(address(trader), LOCKED_FUNDS);
+
+        vm.recordLogs();
+        trader.run(id, borrow, id2, LOCKED_BUY);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
+                assertTrue(logs[i].topics[1] != id2, "the desk takes none of the second currency's buy");
+            }
+        }
+        assertGt(trader.supplyShort(), 0, "not vacuous: the supply was under the pooled and parked fiat");
+        assertGt(meta.currency(id2).ft.balanceOf(address(trader)), 0, "VARQ served the buy");
+        assertEq(c.ft.balanceOf(address(trader)), 0, "the borrowed fiat is repaid");
+        assertLt(IERC20(Addresses.USDC).balanceOf(address(trader)), LOCKED_FUNDS, "the trader paid for the trip");
+        assertGe(meta.nav(), navBefore, "and the shareholders lost nothing to it");
+    }
+}
+
+/// @notice In one lock: borrows fiat from the PoolManager, exits it, buys a second currency, then buys the fiat back
+/// exact-out and repays
+contract LockedExit is IUnlockCallback, IVARQCallback {
+    IPoolManager internal immutable pm;
+    MetaVifi internal immutable meta;
+
+    /// @dev How far the first currency's supply was under its pooled and parked fiat inside the lock
+    uint256 public supplyShort;
+
+    constructor(IPoolManager pm_, MetaVifi meta_) {
+        pm = pm_;
+        meta = meta_;
+    }
+
+    function run(bytes32 a, uint256 borrow, bytes32 b, uint256 usdcB) external {
+        pm.unlock(abi.encode(a, borrow, b, usdcB));
+    }
+
+    function unlockCallback(bytes calldata payload) external returns (bytes memory) {
+        (bytes32 a, uint256 borrow, bytes32 b, uint256 usdcB) =
+            abi.decode(payload, (bytes32, uint256, bytes32, uint256));
+        DataTypes.Currency memory c = meta.currency(a);
+        address ft = address(c.ft);
+        pm.take(V4Currency.wrap(ft), address(this), borrow);
+        meta.contraction(a, -int256(borrow), address(this), "");
+        (, uint256 yF) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+        supplyShort = yF + meta.currency(a).zF - c.ft.totalSupply();
+        meta.expansion(b, -int256(usdcB), address(this), "");
+        meta.expansion(a, int256(borrow), address(this), "");
+        pm.sync(V4Currency.wrap(ft));
+        IERC20(ft).transfer(address(pm), borrow);
+        pm.settle();
+        return "";
+    }
+
+    function varqCallback(bytes32, address token, uint256 owed, bytes calldata) external {
+        require(msg.sender == address(meta), "LockedExit: not the core");
+        IERC20(token).transfer(address(meta), owed);
     }
 }

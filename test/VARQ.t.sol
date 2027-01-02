@@ -290,6 +290,13 @@ contract VARQTest is ForkFixture {
         caller.expand(id, 0, alice);
     }
 
+    /// @notice A contract that asks for a contraction of nothing, as an integrator does when its own quote rounds to
+    /// zero, is refused by name rather than running an empty exit
+    function test_contraction_zeroAmountReverts() public {
+        vm.expectRevert(Errors.Core__ZeroAmount.selector);
+        caller.contract_(id, 0, alice);
+    }
+
     function test_rtNeverLeavesTheCoreOrThePool() public {
         caller.expand(id, -int256(1_000e6), alice);
         DataTypes.Currency memory c = metaVifi.currency(id);

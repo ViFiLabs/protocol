@@ -132,6 +132,13 @@ contract MoneyFlowHandler is Test {
         bool repriced; // the oracle rate stood above the protocol rate
     }
 
+    /// @dev What a mark that closes a currency is measured against, read before the call
+    struct Standing {
+        uint256 live; // `liveCount()`
+        uint256 books; // `booked()`, USDC 6 dp
+        uint256[] gaps; // `_closeGaps()`
+    }
+
     MetaVifi internal immutable i_metaVifi;
     VifiUSDC internal immutable i_vault;
     VifiKeeper internal immutable i_keeper;
@@ -1080,8 +1087,9 @@ contract MoneyFlowHandler is Test {
     }
 
     /// @dev Right after a mark the booked dollars are held, but for the loss the core itself reports as standing past
-    /// the vault's books. Replaces the level with what this mark's logs report
-    function _checkBackedAfterMark() internal {
+    /// the vault's books. Replaces the level with what this mark's logs report. Returns what those logs cut from the
+    /// Guarantors' rent and the closed currencies' claims, USDC 6 dp
+    function _checkBackedAfterMark() internal returns (uint256 cut) {
         uint256 level;
         uint256 unmetSeen;
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -1093,6 +1101,11 @@ contract MoneyFlowHandler is Test {
                 (,, uint256 unmet) = abi.decode(logs[i].data, (uint256, uint256, uint256));
                 unmetSeen = unmet;
                 level = Math.max(level, unmet);
+            } else if (
+                logs[i].topics[0] == IRealizer.RentWrittenDown.selector
+                    || logs[i].topics[0] == IRealizer.ClaimsWrittenDown.selector
+            ) {
+                cut += abi.decode(logs[i].data, (uint256));
             }
         }
         shortfallLevel = level;
@@ -1114,6 +1127,34 @@ contract MoneyFlowHandler is Test {
         if (excess > maxUnbackedAfterMark) maxUnbackedAfterMark = excess;
     }
 
+    /// @dev What a close at spot takes from the vault past what `nav()` counts, for each live currency, USDC 6 dp, and
+    /// zero for a closed one. A close locks the circulating fiat at `pR + rho` and leaves that claim in the escrow, no
+    /// more than the escrow holds, while `nav()` subtracts the fiat's exit value, which is lower
+    function _closeGaps() internal view returns (uint256[] memory gaps) {
+        gaps = new uint256[](ids.length);
+        for (uint256 i = 0; i < ids.length; i++) {
+            DataTypes.Currency memory c = i_metaVifi.currency(ids[i]);
+            if (c.terminated || c.rt.totalSupply() == 0) continue;
+            (, uint256 poolFiat) = VpammReads.reserves(c.vpammKey, c.ftIsCurrency0);
+            (uint256 priceR, uint256 priceF) = VpammReads.priceReserves(c.vpammKey, c.ftIsCurrency0);
+            uint256 fiatSupply = c.ft.totalSupply();
+            uint256 lockedD = Math.mulDiv(fiatSupply, 1e18, c.rt.totalSupply())
+                + Math.mulDiv(priceF, 1e18, priceR, Math.Rounding.Ceil);
+            uint256 claim = Math.mulDiv(fiatSupply - poolFiat - c.zF, 1e6, lockedD, Math.Rounding.Ceil);
+            (uint256 exitR,) = fullExit(ids[i]);
+            uint256 paid = Math.min(claim, c.sU);
+            uint256 exitValue = Math.ceilDiv(exitR, USDC_TO_WAD);
+            if (paid > exitValue) gaps[i] = paid - exitValue;
+        }
+    }
+
+    /// @dev The gaps of the currencies that have closed since `_closeGaps` read them, USDC 6 dp
+    function _closedGaps(uint256[] memory gaps) internal view returns (uint256 total) {
+        for (uint256 i = 0; i < gaps.length; i++) {
+            if (i_metaVifi.currency(ids[i]).terminated) total += gaps[i];
+        }
+    }
+
     function _mark(bytes4 action, Snap memory s) internal {
         uint256 loss = pendingLoss + carriedLoss;
         uint256 markedBefore = _marked();
@@ -1123,13 +1164,14 @@ contract MoneyFlowHandler is Test {
             bookable += _bookable(second);
             overhang += _overhang(second);
         }
+        Standing memory before = Standing(liveCount(), booked(), _closeGaps());
         vm.recordLogs();
         try i_keeper.markYield() returns (uint256 y) {
             landed[action]++;
             yieldMarked += y;
             dirty = false;
             pendingLoss = 0;
-            _checkBackedAfterMark();
+            uint256 cut = _checkBackedAfterMark();
             uint256 marked = _marked();
             uint256 advanced = marked > markedBefore ? marked - markedBefore : 0;
             // A gain is credited to the live currencies, up to the room between what is held and what is booked, so a
@@ -1140,7 +1182,17 @@ contract MoneyFlowHandler is Test {
             if (gainCreditable && bookable > accounted && bookable - accounted > maxUnrecognizedAfterMark) {
                 maxUnrecognizedAfterMark = bookable - accounted;
             }
-            settle(action, s, 0, loss, 0);
+            uint256 closeGap;
+            // A mark that closes a currency may also lower the price by the spot gap of that close. Its loss is then at
+            // most what it took off the books: not what it left unbooked, nor what it cut from rent or closed claims
+            if (liveCount() < before.live) {
+                closeGap = _closedGaps(before.gaps);
+                uint256 left = booked() + cut;
+                loss = Math.min(loss, before.books > left ? before.books - left : 0);
+                // The venue marks fall by each dollar of loss the call books, so books lost any other way stay counted
+                loss = Math.min(loss, markedBefore > marked + cut ? markedBefore - marked - cut : 0);
+            }
+            settle(action, s, closeGap, loss, 0);
         } catch (bytes memory reason) {
             _refusal(action, reason);
             settle(action, s, 0, 0, 0);
@@ -2057,8 +2109,8 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
     }
 
     /// @dev Across every call, the vault's price falls by no more than the fees its holders bore, the venue loss the
-    /// call marked, the headroom an expansion spent and rounding, but for an expansion at an oracle rate above the
-    /// protocol rate. A user's own entry or
+    /// call marked, the headroom an expansion spent, the spot gap of a currency a mark closed and rounding, but for an
+    /// expansion at an oracle rate above the protocol rate. A user's own entry or
     /// exit fee is not the holders'
     function invariant_nav() public view {
         assertEq(
@@ -2241,6 +2293,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         handler.claimFiat(1, 1);
         assertGt(handler.landed(MoneyFlowHandler.claimFiat.selector), claimsBefore, "a claim pays on a cut escrow");
         this.invariant_closedCurrencies();
+        this.invariant_nav();
     }
 
     /// @dev A loss the live currencies cannot raise stays pending and the books stay short by it. Past the window the
@@ -2271,6 +2324,7 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(handler.maxUnbackedAfterMark(), 0, "the books but the vault's are held");
         this.invariant_custody();
         this.invariant_closedCurrencies();
+        this.invariant_nav();
     }
 
     /// @dev A per-run count would fail on runs that never draw an action, so the script drives each once and the
@@ -3151,5 +3205,60 @@ contract MoneyFlowInvariantTest is MoneyFlowFixture {
         assertEq(handler.census(ids[0]), held, "the census still counts the held leg");
         assertEq(_circulatingFt(ids[0]), counted, "and so do the books");
         this.invariant_partition();
+    }
+}
+
+/// @notice A forced close inside a mark, replayed from the opening state of a campaign with no theta band, so the
+/// opening script's theta door closes nothing
+contract MoneyFlowForcedCloseNavTest is MoneyFlowFixture {
+    uint256 internal constant SECOND_VENUE_CAP = 10_000e6;
+
+    MoneyFlowHandler internal handler;
+
+    function setUp() public override {
+        super.setUp();
+        address[3] memory holders = [lp, makeAddr("moneyFlowHolderA"), makeAddr("moneyFlowHolderB")];
+        handler = new MoneyFlowHandler(meta, vault, keeper, adapter, router, lens, gate, ids, holders);
+        handler.setGenesisKit(_genesisKit());
+        ERC4626Adapter second = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(
+            address(second),
+            DataTypes.AdmissionParams(
+                SECOND_VENUE_CAP, 2_000, TEST_GAIN_RATE_BPS, 21 days, 7 days, TEST_READ_GAS, TEST_WRITE_GAS
+            )
+        );
+        handler.setSecond(second);
+        governance.grantRole(governance.ALLOCATOR_ROLE(), address(handler), 0);
+        governance.grantRole(governance.CURATOR_ROLE(), address(handler), 0);
+        governance.grantRole(governance.GUARDIAN_ROLE(), address(handler), 0);
+        handler.prelude();
+    }
+
+    /// @dev A large venue loss leaves part of itself pending. Past the window the next mark closes a currency and
+    /// locks its fiat at spot, above the exit value `nav()` counted it at
+    function test_mark_aForcedCloseLowersThePriceByNoMoreThanItsSpotGap() public {
+        handler.post(1327569686, 86400, 10430);
+        handler.print(14223, 101011662, false);
+        handler.loseOnly(18808);
+        handler.requestRedeem(5029, 9000);
+        handler.loseOnly(14394);
+        handler.loseOnly(18446744073709551615);
+        handler.requestRedeem(
+            15299039035129380061914973834454227460337409489645257075065160889493164810505, 64328614475064468706917027
+        );
+        handler.mark();
+        handler.convertExcessHeadroom(2224400148079341606113240202247441453194099);
+        handler.addDepth(48245128341838383838113, 330);
+        handler.bigLossAndMark(24990369126000000000000);
+        handler.warp(100000000);
+        assertGt(meta.pendingLossSince(), 0, "a loss is on record as pending");
+        assertGt(handler.carriedLoss(), 0, "and part of it stands unbooked");
+        assertEq(handler.navBreaches(), 0, "no call has broken the price rule yet");
+        uint256 closed = handler.closedList().length;
+
+        handler.mark();
+
+        assertEq(handler.navBreaches(), 0, "the price fell past the spot gap of the close");
+        assertEq(handler.closedList().length, closed + 1, "the mark closes a currency");
     }
 }

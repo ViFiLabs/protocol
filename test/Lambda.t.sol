@@ -584,6 +584,33 @@ contract LambdaTest is LambdaFixture {
         lens.lambda(id);
     }
 
+    /// @notice A rate source that starts to read zero stops every entry by name, exact-in and exact-out. With no desk
+    /// price posted a holder can still leave: the VARQ exit is sized off the protocol rate, not the oracle
+    function test_expansion_revertsWhileTheReferenceRateReadsZeroAndHoldersStillExit() public {
+        bytes32 id = _genesis();
+        _expansion(id, EXPAND_IN, address(router));
+        DataTypes.Currency memory c = meta.currency(id);
+        uint256 held = c.ft.balanceOf(address(router));
+        address alice = makeAddr("alice");
+
+        src.setRate(0);
+
+        fundUSDC(address(router), EXPAND_IN);
+        bytes memory refusal = _viaVARQ(meta, id, abi.encodeWithSelector(Errors.Core__ReferenceRateZero.selector));
+        vm.expectRevert(refusal);
+        router.expansion(id, EXPAND_IN, alice);
+
+        vm.expectRevert(refusal);
+        router.expand(id, int256(1_000e18), alice);
+
+        uint256 sR = c.rt.totalSupply();
+        uint256 usdcOut = router.contraction(id, held / 2, alice);
+        assertGt(usdcOut, 0, "the exit pays");
+        assertEq(IERC20(Addresses.USDC).balanceOf(alice), usdcOut, "to the recipient");
+        assertEq(c.ft.balanceOf(address(router)), held - held / 2, "for exactly the fiat it took");
+        assertLt(c.rt.totalSupply(), sR, "and it exercised redemption tokens");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              I2: the budget and the split                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

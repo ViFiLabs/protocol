@@ -211,6 +211,32 @@ contract OracleZkTest is OracleFixture {
         oracle.publishRate(CCY, abi.encode(proof));
     }
 
+    /// @dev The Curator binds the hash of a request that names a look-alike host, with the bank's prefix still
+    /// trusted. A witness-signed proof of that exact request is refused on its URL and stores nothing.
+    function test_publishRate_refusesTheBoundRequestWhoseUrlIsOutsideThePrefix() public {
+        string memory lookAlike = '{"url":"https://www.centralbank.go.ke.attacker.example/fx","method":"GET"}';
+        DataTypes.RateProofRequestParams memory src = source(address(verifier));
+        src.parametersHash = keccak256(bytes(lookAlike));
+        gate.bindProofRequest(CCY, src);
+
+        bytes memory proof = abi.encode(
+            signedProof(
+                "http",
+                lookAlike,
+                proofContext("141.90", DateText.format(vm.getBlockTimestamp())),
+                uint32(vm.getBlockTimestamp())
+            )
+        );
+        vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
+        oracle.publishRate(CCY, proof);
+
+        (uint256 rate, uint64 publishedAt) = oracle.latestPrint(CCY);
+        assertEq(rate, 0, "nothing was stored");
+        assertEq(publishedAt, 0);
+        assertEq(gate.rate(CCY), genesisRate, "the live rate did not move");
+        assertEq(gate.currencyState(CCY).pendingRate, 0, "and nothing waits");
+    }
+
     /// @dev The only rate is the proof's own extractedParameters.rate; a top-level sibling is ignored.
     function test_publishRate_ignoresSiblingRateDecoyAndRejectsMissingRate() public {
         Reclaim.Proof memory proof = signedProof(

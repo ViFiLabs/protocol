@@ -25,13 +25,32 @@ import {GasScriptedVenue} from "test/utils/GasScriptedVenue.sol";
 
 import {IBaseAYCAdapter} from "src/interfaces/IBaseAYCAdapter.sol";
 
+/// @dev Two venues over one market: while the later one pays, the market moves under the earlier one. The later
+/// venue's `_withdraw` calls back here, and the armed venue then stops answering or is left worth nothing
+contract SharedMarketHarness is AycLibHarness {
+    FaultyAYCAdapter internal starved;
+    bool internal empties;
+
+    constructor(IERC20 _usdc, DataTypes.RampParams memory _ramp) AycLibHarness(_usdc, _ramp) {}
+
+    function arm(FaultyAYCAdapter venue, bool leaveItEmpty) external {
+        starved = venue;
+        empties = leaveItEmpty;
+    }
+
+    function reenter() external {
+        if (empties) starved.lose(i_usdc.balanceOf(address(starved)));
+        else starved.setUnreadable(true);
+    }
+}
+
 /// @notice `AycLib.fund` asks a venue that refused its pull once more, after the later venues have paid
 /// @dev Both venues hold 100 USDC unless a test says otherwise, and nothing is idle, so every payout comes
 /// from the venues. A venue that reports zero while its real liquidity is below its value is the Morpho
 /// Vaults V2 shape.
 contract AycLibRetryTest is Test {
     AdapterAssetMock internal asset;
-    AycLibHarness internal metaVifi;
+    SharedMarketHarness internal metaVifi;
     FaultyAYCAdapter internal first;
     FaultyAYCAdapter internal second;
     uint256 internal constant CAP = 100e6;
@@ -41,7 +60,7 @@ contract AycLibRetryTest is Test {
 
     function setUp() public {
         asset = new AdapterAssetMock();
-        metaVifi = new AycLibHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
+        metaVifi = new SharedMarketHarness(IERC20(address(asset)), DataTypes.RampParams(10_000, 10_000, 10_000, 0));
         first = new FaultyAYCAdapter(address(metaVifi), address(asset));
         second = new FaultyAYCAdapter(address(metaVifi), address(asset));
         asset.mint(address(metaVifi), 2 * CAP);
@@ -166,6 +185,31 @@ contract AycLibRetryTest is Test {
         _partlyLiquid(60e6, 30e6);
 
         _expectWithdrawals(first, 2);
+        _expectWithdrawals(second, 1);
+        _expectCannotPay(30e6, CAP, EXCEEDS_LIQUIDITY);
+        metaVifi.fund(CAP);
+    }
+
+    /// @dev The first venue refuses, and by the time the second has paid the first no longer answers. It is not
+    /// asked to pay again, and the payout fails with the reason of its one real refusal
+    function test_fund_aRefusedVenueThatGoesSilentBeforeTheRetryKeepsItsRefusalReason() public {
+        _partlyLiquid(60e6, 30e6);
+        second.setReentry(false, true);
+        metaVifi.arm(first, false);
+
+        _expectWithdrawals(first, 1);
+        _expectWithdrawals(second, 1);
+        _expectCannotPay(30e6, CAP, EXCEEDS_LIQUIDITY);
+        metaVifi.fund(CAP);
+    }
+
+    /// @dev The same, with the first venue left worth nothing: there is nothing to ask it for
+    function test_fund_aRefusedVenueLeftEmptyBeforeTheRetryKeepsItsRefusalReason() public {
+        _partlyLiquid(60e6, 30e6);
+        second.setReentry(false, true);
+        metaVifi.arm(first, true);
+
+        _expectWithdrawals(first, 1);
         _expectWithdrawals(second, 1);
         _expectCannotPay(30e6, CAP, EXCEEDS_LIQUIDITY);
         metaVifi.fund(CAP);

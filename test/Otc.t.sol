@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Vm} from "@forge-std/Vm.sol";
 import {OtcDeskFixture} from "test/utils/OtcDeskFixture.sol";
 import {OtcRawPost} from "test/utils/OtcRawPost.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
-import {Vm} from "@forge-std/Vm.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IOTCDesk} from "src/interfaces/core/IOTCDesk.sol";
@@ -46,6 +46,8 @@ contract OtcTest is OtcDeskFixture {
     function test_setOtcFloors_refusesPastTheCapAndRecords() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.Core__OtcFloorTooHigh.selector, 1e18 + 1, 1e18));
         meta.setOtcFloors(id, 1e18 + 1, 0);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__OtcFloorTooHigh.selector, 1e18 + 1, 1e18));
+        meta.setOtcFloors(id, 0, 1e18 + 1);
 
         vm.expectEmit(address(meta));
         emit IOTCDesk.OtcFloorsSet(id, FLOOR_F25, FLOOR_F25);
@@ -247,6 +249,31 @@ contract OtcTest is OtcDeskFixture {
         assertEq(meta.currency(id).zF, zFBefore + fiatIn, "the parked book took the fiat");
         assertEq(meta.currency(id).hU, hUBefore - gross, "the Hub paid the gross");
         assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "the supply is unmoved");
+    }
+
+    /// @dev The Hub's dollars bound a reverse fill. With the Hub emptied the open door has nothing to pay with: the
+    /// desk takes none of the sale and VARQ serves it
+    function test_contraction_fallsThroughWithAnEmptyHub() public {
+        _post(0, _street(id) / 2);
+        uint256 fiatIn = 1_000e18;
+        uint256 snapshot = vm.snapshotState();
+        uint256 zFBefore = meta.currency(id).zF;
+        _asRouter(id, fiatIn, user, false);
+        assertEq(meta.currency(id).zF, zFBefore + fiatIn, "control: with a funded Hub the desk takes the whole sale");
+        vm.revertToState(snapshot);
+
+        meta.pullFromHub(id, meta.currency(id).hU);
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        vm.recordLogs();
+        uint256 out = _asRouter(id, fiatIn, user, false);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            assertTrue(logs[i].topics[0] != IOTCDesk.OtcFilled.selector, "and the desk logs no fill");
+        }
+        assertGt(out, 0, "the sale is served");
+        assertEq(meta.currency(id).hU, 0, "the Hub paid nothing");
+        assertLt(meta.currency(id).zF - zFBefore, fiatIn, "the parked book took no fill, only the leftover");
+        assertLt(meta.currency(id).ft.totalSupply(), supplyBefore + fiatIn, "and the normal path burned");
     }
 
     /// @dev The mirror of the stale forward case: the open reverse book stands aside and the normal contraction

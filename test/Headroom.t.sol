@@ -803,6 +803,27 @@ contract HeadroomTest is ForkFixture {
         _implementationWith(gov, RR_MAX, tooLarge);
     }
 
+    /// @notice A deployer who submits a defend window under one day, such as one given in hours or left at zero,
+    /// gets no core: the Allocator's cap would refill faster than a day
+    function test_constructor_refusesADefendWindowUnderADay() public {
+        address gov = address(_deployGovernance(address(this)));
+        uint256[3] memory windows = [uint256(0), 24, 1 days - 1];
+        for (uint256 i = 0; i < windows.length; i++) {
+            vm.expectRevert(abi.encodeWithSelector(Errors.Core__DefendWindowTooShort.selector, windows[i]));
+            new MetaVifi(
+                Addresses.USDC,
+                Addresses.POOL_MANAGER,
+                RR_MAX,
+                gov,
+                PAUSE_MAX,
+                windows[i],
+                DEFEND_CAP_BPS,
+                _terminationParams(),
+                address(this)
+            );
+        }
+    }
+
     /// @dev The ceiling itself is admitted, so canon's own 25% is a legal deployment and not one
     /// wei under it.
     function test_constructor_admitsTheCompiledCeiling() public {

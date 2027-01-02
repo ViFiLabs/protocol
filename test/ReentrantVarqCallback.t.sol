@@ -2,7 +2,10 @@
 pragma solidity 0.8.30;
 
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {ReentryFixture} from "test/utils/ReentryFixture.sol";
 import {DoorProbe, SsammSeller} from "test/utils/HostileFiat.sol";
 import {ReentrantCoreCaller} from "test/TestSwapper.sol";
@@ -18,6 +21,8 @@ import {Addresses} from "script/helpers/Addresses.sol";
 abstract contract ReentrantVarqCallbackSuite is ReentryFixture {
     uint256 internal constant EXPAND_IN = 10_000e6; // 6d
     uint256 internal constant SELL_IN = 5e6; // 6d
+    /// @dev USDC in for a mint whose whole exit is larger than the genesis headroom
+    uint256 internal constant LARGE_IN = 100_000e6; // 6d
 
     ReentrantCoreCaller internal caller;
     address internal recipient = makeAddr("recipient");
@@ -228,6 +233,39 @@ abstract contract ReentrantVarqCallbackSuite is ReentryFixture {
         (uint256 before, uint256 inside, uint256 after_) = _readAround(false, abi.encodeCall(MetaVifi.navL, ()));
         assertLt(inside, before, "below the value from before");
         assertLt(inside, after_, "below the final value");
+    }
+
+    /// @dev An integrator redeems more than the headroom and reads the float figures from its callback: the escrow
+    /// is booked down and the redemption tokens are not burned yet, so each read refuses by name, not with a figure
+    function test_contraction_theFloatReadsRefuseInsideAnExitLargerThanTheHeadroom() public {
+        _prepare();
+        fundUSDC(address(caller), LARGE_IN);
+        caller.expand(id, -int256(LARGE_IN), address(caller));
+        contractIn = IERC20(address(metaVifi.currency(id).ft)).balanceOf(address(caller));
+        DataTypes.Currency memory before = metaVifi.currency(id);
+        uint256 unburned = before.rt.totalSupply() / 1e12;
+
+        bytes[3] memory reads = [
+            abi.encodeCall(MetaVifi.navL, ()),
+            abi.encodeCall(MetaVifi.maxDraw, ()),
+            abi.encodeCall(MetaVifi.deployableFloat, ())
+        ];
+        for (uint256 i = 0; i < reads.length; i++) {
+            uint256 snap = vm.snapshotState();
+            caller.arm(address(metaVifi), reads[i]);
+            assertGt(_run(false), 0, "the exit itself pays");
+            DataTypes.Currency memory settled = metaVifi.currency(id);
+            assertLt(settled.sU, unburned, "the exit is larger than the headroom");
+            assertTrue(caller.reentered(), "the callback made the read");
+            assertFalse(caller.succeeded(), "the read is refused inside the callback");
+            assertEq(
+                caller.returned(),
+                abi.encodeWithSelector(Errors.Core__HeadroomNegative.selector, settled.sU, unburned),
+                "with the escrow and the unburned supply"
+            );
+            _readNow(reads[i]);
+            vm.revertToState(snap);
+        }
     }
 }
 

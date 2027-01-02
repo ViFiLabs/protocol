@@ -86,6 +86,22 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
         vault.deposit(1000 * ONE_USDC, alice);
     }
 
+    /// @dev A router works out a share amount of zero and calls mint with it. Nothing is pulled or minted.
+    function test_mint_refusesZeroShares() public {
+        _deposit(bob, 1_000 * ONE_USDC);
+        uint256 supplyBefore = vault.totalSupply();
+        uint256 usdcBefore = usdc.balanceOf(alice);
+        uint256 floatBefore = metaVifi.aU();
+
+        vm.prank(alice);
+        vm.expectRevert(Errors.Vault__ZeroShares.selector);
+        vault.mint(0, alice);
+
+        assertEq(vault.totalSupply(), supplyBefore, "no shares were minted");
+        assertEq(usdc.balanceOf(alice), usdcBefore, "nothing was pulled");
+        assertEq(metaVifi.aU(), floatBefore, "the float did not move");
+    }
+
     function test_deposit_revertsOnZero() public {
         vm.prank(alice);
         vm.expectRevert(Errors.Vault__ZeroAssets.selector);
@@ -278,6 +294,14 @@ contract VifiUSDCEpochTest is VifiUSDCFixture {
         _fulfilNext();
         vm.prank(carol);
         assertEq(vault.redeem(40e18, carol, carol), 40e6);
+    }
+
+    /// @dev An owner always controls their own shares, so naming themselves as operator is refused.
+    function test_setOperator_refusesTheCallerItself() public {
+        vm.prank(alice);
+        vm.expectRevert(Errors.Vault__SelfOperator.selector);
+        vault.setOperator(alice, true);
+        assertFalse(vault.isOperator(alice, alice), "no operator flag was written");
     }
 
     function test_operator_mayRequestOnBehalf() public {
@@ -655,6 +679,26 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
         // This fixture has no depth operation, so it reports a zero depth cap.
         vault.setFees(100, 100, 200, 2000);
         vault.setFees(0, 0, 0, 0);
+    }
+
+    /// @dev The Owner submits a fee one step over the exit cap or the management cap. The call is refused whole,
+    /// so the rates already in force stay.
+    function test_setFees_refusesAnExitOrManagementFeeOverItsCap() public {
+        vault.setFees(50, 60, 100, 1_000);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__FeeAboveCap.selector, uint16(101), uint16(100)));
+        vault.setFees(10, 101, 10, 10);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Vault__FeeAboveCap.selector, uint16(201), uint16(200)));
+        vault.setFees(10, 10, 201, 10);
+
+        (uint16 entry, uint16 exitFee, uint16 mgmt, uint16 perf) = vault.fees();
+        assertEq(entry, 50, "the entry fee stays");
+        assertEq(exitFee, 60, "the exit fee stays");
+        assertEq(mgmt, 100, "the management fee stays");
+        assertEq(perf, 1_000, "the performance fee stays");
+
+        // The caps themselves are admitted.
+        vault.setFees(100, 100, 200, 2_000);
     }
 
     function test_feeSetters_areGated() public {

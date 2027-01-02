@@ -379,7 +379,7 @@ contract SsammMixInvariantTest is MoneyFlowFixture {
     }
 
     /// @dev Across every call, swaps included, the vault's price falls by no more than the fees, the marked loss, the
-    /// headroom an expansion spent and rounding explain
+    /// headroom an expansion spent, the spot gap of a currency a mark closed and rounding explain
     function invariant_nav() public view {
         assertEq(
             handler.navBreaches(),

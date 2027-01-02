@@ -2282,6 +2282,42 @@ contract TerminationTest is ForkFixture {
         assertApproxEqAbs(_mU(ids), _valueAum(), 2, "and nothing is left unbooked");
     }
 
+    /// @dev A first cut takes the last unit a closed currency's escrow kept after its holders left. The next cut finds
+    /// that currency with nothing to give and moves on to the next one.
+    /// @dev Killed by: announcing a write-down of zero for the empty escrow.
+    function test_markYield_cutsNoClaimFromAClosedCurrencyThatHoldsNothing() public {
+        hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
+        bytes32 emptied = _openCurrency(ZETA_HALF, "WFX");
+        _exitGenesisBook(meta, emptied);
+        _contraction(emptied, issuer, meta.currency(emptied).ft.balanceOf(issuer), issuer);
+        bytes32 held = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(meta.adapters(0), deployableIdleOf(meta));
+        bytes32[] memory ids = _ids(emptied, held);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
+        keeper.markYield();
+
+        DataTypes.Currency memory e1 = meta.currency(emptied);
+        DataTypes.Currency memory h1 = meta.currency(held);
+        assertTrue(e1.terminated && h1.terminated, "not vacuous: both are closed");
+        assertEq(e1.sU, 0, "not vacuous: the first cut left the emptied escrow with nothing");
+        assertEq(e1.sLossU, 1, "the one unit it kept");
+
+        uint256 second = h1.sU / 4;
+        _repriceVenue(aycValueOf(meta) - second);
+        vm.recordLogs();
+        keeper.markYield();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        DataTypes.Currency memory e2 = meta.currency(emptied);
+        DataTypes.Currency memory h2 = meta.currency(held);
+        (uint256 atEmptied,) = _firstEvent(logs, CLAIMS_WRITTEN_DOWN_TOPIC, emptied);
+        assertEq(atEmptied, type(uint256).max, "no write-down is announced for the empty escrow");
+        assertEq(e2.sLossU, e1.sLossU, "and nothing more is booked against it");
+        assertGt(h2.sLossU, h1.sLossU, "the holders of the other currency bear the second cut");
+        (, uint256 amount) = _firstEvent(logs, CLAIMS_WRITTEN_DOWN_TOPIC, held);
+        assertEq(amount, h2.sLossU - h1.sLossU, "all of it, in one event");
+    }
+
     /// @dev A second loss after a cut is cut over the closed currencies in proportion to what each still holds, `sU`,
     /// and not to `sU + sLossU`. The weights are over the sum of the standing escrows, so a weight that counts the cut
     /// as well asks the first currency for more than its share and leaves the second less.
@@ -3740,6 +3776,46 @@ contract TerminationTest is ForkFixture {
             abi.encodeWithSelector(Errors.Core__ThetaMinBoundsOutOfRange.selector, THETA_MIN, THETA_MIN_FLOOR)
         );
         _implementationWithThetaBounds(gov, THETA_MIN, THETA_MIN_FLOOR);
+    }
+
+    /// @notice A deployer who drops the grace floor from the config, or swaps the two bounds, gets no core: a zero
+    /// floor would let the window be zero, and swapped bounds admit no window at all
+    function test_constructor_refusesGraceBoundsThatAreNotARange() public {
+        address gov = address(_deployGovernance(address(this)));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.Core__GraceWindowBoundsOutOfRange.selector, uint256(0), GRACE_WINDOW_CEILING)
+        );
+        _implementationWithGraceWindow(gov, GRACE_WINDOW, 0, GRACE_WINDOW_CEILING);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.Core__GraceWindowBoundsOutOfRange.selector, GRACE_WINDOW_CEILING, GRACE_WINDOW_FLOOR
+            )
+        );
+        _implementationWithGraceWindow(gov, GRACE_WINDOW, GRACE_WINDOW_CEILING, GRACE_WINDOW_FLOOR);
+    }
+
+    /// @notice A deployer whose grace window is outside the bounds deployed with it gets no core, one second past
+    /// either end
+    function test_constructor_refusesAGraceWindowOutsideItsBounds() public {
+        address gov = address(_deployGovernance(address(this)));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__GraceWindowOutOfRange.selector, GRACE_WINDOW_FLOOR - 1));
+        _implementationWithGraceWindow(gov, GRACE_WINDOW_FLOOR - 1, GRACE_WINDOW_FLOOR, GRACE_WINDOW_CEILING);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__GraceWindowOutOfRange.selector, GRACE_WINDOW_CEILING + 1));
+        _implementationWithGraceWindow(gov, GRACE_WINDOW_CEILING + 1, GRACE_WINDOW_FLOOR, GRACE_WINDOW_CEILING);
+    }
+
+    /// @notice Both ends of the range deploy, and a range of one value admits that value
+    function test_constructor_admitsAGraceWindowOnEitherBound() public {
+        address gov = address(_deployGovernance(address(this)));
+
+        _implementationWithGraceWindow(gov, GRACE_WINDOW_FLOOR, GRACE_WINDOW_FLOOR, GRACE_WINDOW_CEILING);
+        _implementationWithGraceWindow(gov, GRACE_WINDOW_CEILING, GRACE_WINDOW_FLOOR, GRACE_WINDOW_CEILING);
+        MetaVifi pinned = _implementationWithGraceWindow(gov, GRACE_WINDOW, GRACE_WINDOW, GRACE_WINDOW);
+        assertGt(address(pinned).code.length, 0, "a floor equal to the ceiling is a range");
     }
 
     /*  the rate lock  */
@@ -5262,6 +5338,27 @@ contract TerminationTest is ForkFixture {
                 graceWindowCeiling: GRACE_WINDOW_CEILING,
                 pendingLossWindow: 7 days
             }),
+            address(this)
+        );
+    }
+
+    function _implementationWithGraceWindow(address gov, uint256 window, uint256 floor, uint256 ceiling)
+        internal
+        returns (MetaVifi)
+    {
+        MetaVifi.TerminationParams memory params = _terminationParams();
+        params.graceWindow = window;
+        params.graceWindowFloor = floor;
+        params.graceWindowCeiling = ceiling;
+        return new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            gov,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            params,
             address(this)
         );
     }
