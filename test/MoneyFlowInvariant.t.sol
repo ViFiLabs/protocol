@@ -1183,12 +1183,14 @@ contract MoneyFlowHandler is Test {
                 maxUnrecognizedAfterMark = bookable - accounted;
             }
             uint256 closeGap;
-            // A mark that closes a currency may also lower the price by the spot gap of that close. Its loss is then
-            // only what it took off the books: not what it left unbooked, nor what it cut from rent or closed claims
+            // A mark that closes a currency may also lower the price by the spot gap of that close. Its loss is then at
+            // most what it took off the books: not what it left unbooked, nor what it cut from rent or closed claims
             if (liveCount() < before.live) {
                 closeGap = _closedGaps(before.gaps);
                 uint256 left = booked() + cut;
                 loss = Math.min(loss, before.books > left ? before.books - left : 0);
+                // The venue marks fall by each dollar of loss the call books, so books lost any other way stay counted
+                loss = Math.min(loss, markedBefore > marked + cut ? markedBefore - marked - cut : 0);
             }
             settle(action, s, closeGap, loss, 0);
         } catch (bytes memory reason) {
