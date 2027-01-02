@@ -2,7 +2,7 @@
 
 **Status**: Not ready for an audit. Facts checked against `main` at commit `ba7913f` on 2026-10-27. Every High item in section 15 is closed. The protocol is ready when every Medium and Low item is closed or waived in writing to the auditors.
 
-**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3, the scope table and the `MetaVifi` size in section 5, and the measured figures in sections 4 and 12 describe commit `5fc53233` (2027-01-01), unless a row names another commit. The release that section 5 proposes for the next audit is not tagged yet.
+**Keeping it current**: a PR that changes a claim in this document updates it in the same PR (see the Audit readiness section of `AGENTS.md`). The nSLOC counts in section 3, the scope table and the `MetaVifi` size in section 5, and the measured figures in sections 4 and 12 describe commit `14338399` (2027-01-02), unless a row names another commit. The release that section 5 proposes for the next audit is not tagged yet.
 
 It follows the [Cyfrin audit readiness list](https://github.com/Cyfrin/security-and-auditing-full-course-s23?tab=readme-ov-file#audit-readiness): the [Simple Security Checklist](https://github.com/nascentxyz/simple-security-toolkit/blob/main/audit-readiness-checklist.md) and [The Rekt Test](https://blog.trailofbits.com/2023/08/14/can-you-pass-the-rekt-test/). It supersedes the old-design document in vfe-internal-dev-docs.
 
@@ -31,11 +31,11 @@ Each currency lives in one Virtual Fiat Environment (VFE). All VFEs sit in one c
 
 | Metric | Value |
 |--------|-------|
-| nSLOC | **6,618** in the 35 in-scope files, at commit `5fc53233` |
-| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` at commit `5fc53233`: the scope in section 5. It leaves out `src/mocks/`, `src/interfaces/`, `src/tokens/`, every `*Storage.sol` file, `src/utils/Errors.sol` and `src/utils/DataTypes.sol`. `script/` is out of scope and not counted. nSLOC counts code lines only: no comments, no blank lines. Largest: `MetaVifi` 687, `AycLib` 642, `VifiUSDC` 559. |
+| nSLOC | **6,618** in the 35 in-scope files, at commit `14338399` |
+| Method | `solidity-code-metrics` 0.0.28 on a copy of `src/` at commit `14338399`: the scope in section 5. It leaves out `src/mocks/`, `src/interfaces/`, `src/tokens/`, every `*Storage.sol` file, `src/utils/Errors.sol` and `src/utils/DataTypes.sol`. `script/` is out of scope and not counted. nSLOC counts code lines only: no comments, no blank lines. Largest: `MetaVifi` 687, `AycLib` 642, `VifiUSDC` 559. |
 | Security review timeline | Not set. See section 11. |
 
-nSLOC by directory at `5fc53233`, largest first.
+nSLOC by directory at `14338399`, largest first.
 
 | Directory | Files | nSLOC |
 |-----------|------:|------:|
@@ -50,7 +50,7 @@ nSLOC by directory at `5fc53233`, largest first.
 | **Total** | **35** | **6,618** |
 
 <details>
-<summary>nSLOC by file at `5fc53233`</summary>
+<summary>nSLOC by file at `14338399`</summary>
 
 | File | nSLOC |
 |------|------:|
@@ -97,15 +97,15 @@ nSLOC by directory at `5fc53233`, largest first.
 | Item | State |
 |------|-------|
 | Toolchain | Foundry `v1.8.1` (the CI pin), git submodules, Python 3 with `mpmath==1.3.0` (differential tests), `RPC_BASE` (archive Base mainnet URL for fork tests) and `RPC_BASE_SEPOLIA` (Base Sepolia URL, CI uses `https://sepolia.base.org`). The `DeployGenesis`, `CurrencyAdmission` and `Sepolia` suites read `RPC_BASE_SEPOLIA` in `setUp`, so they fail without it. They fork the chain head with no block pin, so they need no archive node and their results can change with the chain. Commands: [README.md](./README.md) (build, test) and [script/README.md](./script/README.md) (deploy). |
-| Tests | 3,650 `test*` functions, 266 of them fuzzed. Fuzz runs: 1,000 default, 10,000 on PR, 25,000 on merge, all on one fixed seed, and 100,000 nightly on a fresh seed per night. A few fork-heavy tests carry lower per-profile caps. 134 invariant tests in 25 files. 11 Python differential models. Fork tests pin a Base block. Committed gas and size snapshots fail CI on drift (this also gates EIP-170). |
-| Last full run | 2027-01-01, `c04eb41e`, which has the same `src/` as `5fc53233`: 3,820 tests in 336 suites (`FOUNDRY_PROFILE=pr FORGE_SNAPSHOT_CHECK=true forge test --isolate`, in ten batches). All passed, none skipped, no snapshot drift. `5fc53233` adds one test file, `test/UpgradeScript.t.sol`. |
-| Coverage | At `5fc53233`: **99.3% lines** (4046 of 4076), **93.2% branches** (867 of 930), 99.4% functions (688 of 692), over `src/` without mocks. The test files ran in 12 batches with the exclusions of `buildspecs/coverage.yml`, and the reports were merged: 3,824 tests in 335 suites, all passed. Lowest branch coverage: `CoreLib` 60%, `VifiUSDCStorage` 67%, `OtcLib` 69%. `RT` reports 0% because its code is the same as `FT` except for the name, so the report credits the shared bytecode to `FT`. The Makefile and `buildspecs/coverage.yml` both enforce a 95% line floor over `src/` without `src/mocks/`. |
+| Tests | 3,655 `test*` functions, 266 of them fuzzed. Fuzz runs: 1,000 default, 10,000 on PR, 25,000 on merge, all on one fixed seed, and 100,000 nightly on a fresh seed per night. A few fork-heavy tests carry lower per-profile caps. 134 invariant tests in 25 files. 11 Python differential models. Fork tests pin a Base block. Committed gas and size snapshots fail CI on drift (this also gates EIP-170). |
+| Last full run | 2027-01-01 and 2027-01-02, on the `src/`, `test/` and `snapshots/` of `14338399`: 3,844 tests in 339 suites (`FOUNDRY_PROFILE=pr FORGE_SNAPSHOT_CHECK=true forge test --isolate`, in ten batches). All passed, none skipped, no snapshot drift. Two batches first failed because the fork RPC host could not be resolved, and passed when run again. |
+| Coverage | At `14338399`: **99.2% lines** (4044 of 4076), **93.1% branches** (866 of 930), 99.4% functions (688 of 692), over `src/` without mocks. The test files ran in 12 batches with the exclusions of `buildspecs/coverage.yml`, and the reports were merged: 3,829 tests in 337 suites, all passed. Lowest branch coverage: `CoreLib` 60%, `VifiUSDCStorage` 67%, `OtcLib` 68%. One branch of `OtcLib._root` (lines 822 and 823) has no test of its own: only a random fuzz input reaches it, and this run did not. `RT` reports 0% because its code is the same as `FT` except for the name, so the report credits the shared bytecode to `FT`. The Makefile and `buildspecs/coverage.yml` both enforce a 95% line floor over `src/` without `src/mocks/`. |
 
 ## 5. Security Review Scope
 
-**Commit:** release `v0.8.0`, proposed for the next audit. The tag is not cut yet. Its commit is filled in here when it is. The measured figures are taken again if `src/` changes before it. The code is not frozen yet. The scope table below and the counts in section 3 describe commit `5fc53233`.
+**Commit:** release `v0.8.0`, proposed for the next audit. The tag is not cut yet. Its commit is filled in here when it is. The measured figures are taken again if `src/` changes before it. The code is not frozen yet. The scope table below and the counts in section 3 describe commit `14338399`.
 
-**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04. The report is [audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf](./audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf), and the remediation is [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,428 in 28 files at `ba7913f` to 6,401 in 30 files at `v0.6.0`, 6,492 in 31 files at `b731b208` (before the upgrade paths of the hooks, the oracle and the vault), and 6,618 in 35 files at `5fc53233`. Seven files are new since `ba7913f`: `CoreStateLib`, `MintLib`, `vpAMMMath`, `HookBeacon`, `CoreUpgradeGuard`, `LogicId` and `UUPSLogic`. Before 2027-01-01 this document also counted `OracleGateStorage`, `VifiUSDCStorage` and `SplitLeg`, so its older totals are higher (6,545 in 33 files at `v0.6.0`).
+**Previous audit:** Cyfrin reviewed `ba7913f145e9967e7a9e6b409f799cd2058e46e8` (pinned at code freeze, issue #305) and its fixes up to 2026-12-04. The report is [audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf](./audit/cyfrin-2026-10/2026-12-04-cyfrin-vifi-v2.0-full.pdf), and the remediation is [audit/cyfrin-2026-10/REMEDIATION.md](./audit/cyfrin-2026-10/REMEDIATION.md). [audit/POST_CYFRIN_CHANGES.md](./audit/POST_CYFRIN_CHANGES.md) lists the later changes to Cyfrin's findings. Under the same scope rule, nSLOC went from 4,428 in 28 files at `ba7913f` to 6,401 in 30 files at `v0.6.0`, 6,492 in 31 files at `b731b208` (before the upgrade paths of the hooks, the oracle and the vault), and 6,618 in 35 files at `14338399`. Seven files are new since `ba7913f`: `CoreStateLib`, `MintLib`, `vpAMMMath`, `HookBeacon`, `CoreUpgradeGuard`, `LogicId` and `UUPSLogic`. Before 2027-01-01 this document also counted `OracleGateStorage`, `VifiUSDCStorage` and `SplitLeg`, so its older totals are higher (6,545 in 33 files at `v0.6.0`).
 
 | Path | Scope | Note |
 |------|-------|------|
@@ -123,7 +123,7 @@ nSLOC by directory at `5fc53233`, largest first.
 | Chains | Base mainnet (8453) is the target ([script/README.md](./script/README.md)). Base Sepolia (84532) has a rehearsal deployment: [deployments/84532.md](./deployments/84532.md). Other chains are refused (`UnsupportedChain`). |
 | Upgradeability, libraries | The core (`MetaVifi`) runs behind an `ERC1967Proxy` with OpenZeppelin UUPS upgrades through a `TimelockController` (sections 6 and 7). Each hook is a `BeaconProxy` of one of three `HookBeacon` contracts, one for each kind of hook, and the same timelock upgrades each beacon (sections 6 and 7). `OracleGate`, `OracleZk` and the vault (`VifiUSDC`) each run behind an `ERC1967Proxy` with UUPS upgrades through the same timelock. The factory, the keeper, the lens and the adapters are not upgradeable. Storage of the core, of each hook, of both oracle contracts and of the vault is append-only. Eight libraries are reached by DELEGATECALL: `AycLib`, `AirlockLib`, `WaterfallLib`, `TerminationLib`, `OtcLib`, `GuarantorLib`, `VARQLib`, `MintLib` (`Deploy.checkLibraryLinks`). |
 | Tokens | USDC (6 decimals) is the only asset in the vault and the AYC venues. Each currency also has one Issuer-supplied rwaFiat ERC-20 (section 7). FT and RT are 18-decimal ERC-20. vifiUSDC is ERC-4626 with ERC-2612. The vpAMM has no v4 position: its hook keeps one reserve ledger per pool, backed by the hook's ERC-6909 claims in the PoolManager, and only the core adds, removes or swaps. The ssAMM has no v4 position either: its hook keeps an internal reserve ledger and a `shares` row for each Guarantor. Core maths uses 18 decimals and rounds in favour of the protocol. |
-| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 23,528 B of 24,576 B: 1,048 B spare. A fix that adds more than that breaks deployability. |
+| Compiler, size | Solc `0.8.30` (v4-core pins `0.8.26`), EVM `cancun`, `via_ir`, optimizer runs 200. `MetaVifi` runtime is 23,884 B of 24,576 B: 692 B spare. A fix that adds more than that breaks deployability. |
 
 ## 6. Actors & Roles
 
@@ -470,16 +470,16 @@ Resources: [protocol_design_docs](https://github.com/ViFiLabs/protocol_design_do
 | Check | State |
 |-------|-------|
 | Latest Solidity, libraries, tests, fuzz | Solc `0.8.30`. OpenZeppelin and Uniswap v4. Tests, fuzz and invariants: section 4. |
-| Static analysis (Slither) | Run on 2027-01-01 at `5fc53233` with Slither 0.11.6: 295 results over `src/` without mocks (2 High, 114 Medium, 135 Low, 43 Informational, 1 Optimization). All are triaged in [docs/slither-triage.md](./docs/slither-triage.md): 294 accepted and 1 fixed. An earlier count of 186 used a path filter that also left out `src/lib/`. Slither could not analyse 11 functions, which were read by hand, and the run skipped one type step for the call at `WaterfallLib.sol:469`. It was not run again after the fixes. Slither is not a CI gate. |
+| Static analysis (Slither) | Run on 2027-01-02 at `14338399` with Slither 0.11.6: 298 results over `src/` without mocks (2 High, 114 Medium, 138 Low, 43 Informational, 1 Optimization). All are triaged in [docs/slither-triage.md](./docs/slither-triage.md): 297 accepted and 1 fixed. An earlier count of 186 used a path filter that also left out `src/lib/`. Slither could not analyse 3 functions of ours, which were read by hand. The run needs two workarounds for Slither, which the triage describes: without the first one it skips far more functions and still looks complete. Slither is not a CI gate. |
 | Other automated checks | `forge fmt --check`, event-surface, error-surface, contract-layout and storage-layout checks, size and gas snapshot gates, and a `forge lint` step that cannot fail (see below). |
 | NatSpec | The core, lens, vault, governance, keeper, factory, oracle and AYC have interfaces with NatSpec. `vpAMMHook` has `IvpAMMHook`; `ssAMMHook` and `VARQHook` have none. A scan of the 533 external and public function declarations in `src/`, interfaces included and mocks not, finds 6 with no NatSpec: `vpAMMHook.getHookPermissions`, and five in the small interfaces declared inline in `MetaVifi.sol` and `VifiUSDC.sol`. |
 | Compiler warnings | 8: none in `src/`, three in `script/` (out of scope), five in vendored code (below). |
-| Assembly, `unchecked`, `public` | Eight assembly blocks: `OtcLib` lines 544, 844 and 852, `AycLib` lines 569, 1004 and 1045, `MetaVifi` line 1272 and `OracleZk` line 194. Four carry the `memory-safe` mark: `MetaVifi` line 1272, `OracleZk` line 194, and `AycLib` lines 569 and 1045. Two `unchecked` blocks: `OtcLib` line 529 and `ViFiLens` line 294. Eleven public non-view functions: nine override inherited ones, and `TerminationLib.runTermination` and `terminate` are library functions. |
+| Assembly, `unchecked`, `public` | Eight assembly blocks: `OtcLib` lines 544, 844 and 852, `AycLib` lines 569, 1004 and 1045, `MetaVifi` line 1286 and `OracleZk` line 194. Four carry the `memory-safe` mark: `MetaVifi` line 1286, `OracleZk` line 194, and `AycLib` lines 569 and 1045. Two `unchecked` blocks: `OtcLib` line 529 and `ViFiLens` line 294. Eleven public non-view functions: nine override inherited ones, and `TerminationLib.runTermination` and `terminate` are library functions. |
 | CEI and reentrancy review of the direct doors | Done (issue #56, section 8). The review ranks every external-call site and confirmed no High or Medium site at `bc3fd31`; its text is not in the repository. Issue #498 put its hostile-token tests on `main`: `test/ReentrantRwaFiat.t.sol` (a hostile rwaFiat inside `addLiquidity`, `claimBook`, `removeLiquidity` and `sweepssAMM`) and `test/ReentrantVarqCallback.t.sol` (a direct caller inside `varqCallback`). They found no exploitable bug, and they are not a guarantee. The FRE-PI pattern is a rule in `AGENTS.md`. |
 | Deploy scripts, areas of uncertainty | Deploy scripts are out of scope by decision (section 5, issue #313). The checklist lists them as bare minimum, so the team tells the auditors in writing that this is an exception. The team names no areas of uncertainty. |
 | Spellcheck, outside sanity check | `codespell` finds no typo in `src/`, `docs/` and the READMEs (`.codespellrc` lists the identifiers and British spellings it skips). It is not a CI step. ZerodriftSec and Cyfrin audited the code (section 11). |
 
-Tool results on 2027-01-01 at `5fc53233` (Foundry `1.8.1`).
+Tool results on 2027-01-02 at `14338399` (Foundry `1.8.1`).
 
 | Tool | Result |
 |------|--------|
@@ -501,7 +501,7 @@ Tool results on 2027-01-01 at `5fc53233` (Foundry `1.8.1`).
 | 7 | Hardware security keys for production systems? | **No.** The testnet uses a multisig setup. The team will replicate it on mainnet. |
 | 8 | Key management needs multiple humans and physical steps? | **Partly.** The testnet roles are multisigs (Safes). No mainnet deployment exists yet. |
 | 9 | Key invariants defined and tested on every commit? | **Yes.** Section 9. The PR gate runs the `pr` profile. |
-| 10 | The best automated tools used? | **Partly.** Fuzz, invariant, differential and fork tests run in CI. Slither ran twice, both runs are triaged, and it is not a CI gate. |
+| 10 | The best automated tools used? | **Partly.** Fuzz, invariant, differential and fork tests run in CI. Slither is run by hand and its results are triaged, and it is not a CI gate. |
 | 11 | External audits and a bug bounty? | **Partly.** One paid audit (ZerodriftSec). No bug bounty yet. |
 | 12 | Avenues for abusing users considered? | **Partly.** Section 8. |
 
@@ -519,7 +519,7 @@ Each row links the issue that tracks it. The PR that closes the issue removes th
 
 | Priority | Item | Issue |
 |----------|------|-------|
-| Before the audit starts | When the `v0.8.0` tag is cut, fill in its commit in section 5. If `src/` changed after `5fc53233`, measure sections 3, 4 and 12 again at the tag | no issue |
+| Before the audit starts | When the `v0.8.0` tag is cut, fill in its commit in section 5. If `src/` changed after `14338399`, measure sections 3, 4 and 12 again at the tag | no issue |
 | Before mainnet deploy | Create the mainnet Safes and fill in the five role holders in `[governance.8453]`. After genesis the Owner Safe sets the Curator delay and the Admin Safe sets the role grant delay, both ruled at 1 day for mainnet and Base Sepolia, with `make propose-set-role-delays` (section 6) | issue #307 (Safes) |
 | Before the first upgrade and before mainnet deploy | Rehearse an upgrade of the core, the hook beacons, the oracle proxies and the vault proxy on Base Sepolia, with `deploy-upgrade` and `propose-upgrade` (section 8) | no issue |
 | Before mainnet deploy | Run the ported Certora specs on the prover (sections 8 and 11) | issue #583 |
