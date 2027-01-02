@@ -4,6 +4,8 @@ pragma solidity 0.8.30;
 import {VpammCoreFixture} from "test/utils/VpammCoreFixture.sol";
 import {VpammReads} from "test/utils/VpammReads.sol";
 import {vpAMMMath} from "src/math/vpAMMMath.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The vpAMM through the real core when its reserves run down to dust or to nothing: what prices the
 /// pool, what the core can still read and do, and how a refill lands. A currency reaches that state only once its
@@ -115,6 +117,27 @@ contract vpAMMDustPoolTest is VpammCoreFixture {
 
     function test_readers_seeThePriceOfAPoolLeftWithOneWei() public {
         _readersAfterLeaving(1);
+    }
+
+    /// @notice Under one raw unit of redemption tokens there is nothing for the headroom cap to keep: anyone moves
+    /// the whole escrow to the hub, and the next call reports a reserve ratio with no upper value
+    function test_convertExcessHeadroom_movesTheWholeEscrowOfADustSupplyAndThenRefuses() public {
+        bytes32 id = _drained();
+        _removeAllBut(id, 1);
+        DataTypes.Currency memory before = meta.currency(id);
+        assertLt(before.rt.totalSupply(), 1e12, "not vacuous: under one raw unit");
+        assertGt(before.sU, 0, "not vacuous: the escrow still holds dollars");
+
+        vm.prank(makeAddr("anyone"));
+        uint256 moved = meta.convertExcessHeadroom(id);
+
+        DataTypes.Currency memory c = meta.currency(id);
+        assertEq(moved, before.sU, "the whole escrow");
+        assertEq(c.sU, 0, "leaves nothing behind");
+        assertEq(c.hU, before.hU + moved, "and lands in the hub");
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.Core__HeadroomWithinCap.selector, type(uint256).max, RR_MAX));
+        meta.convertExcessHeadroom(id);
     }
 
     /// @notice Closing a currency pulls its whole pool: the pool is then empty, and the lens and the core still
