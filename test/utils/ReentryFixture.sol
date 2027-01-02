@@ -39,8 +39,8 @@ abstract contract ReentryFixture is ForkFixture {
 
     /// @dev The core's doors that carry nonReentrant, the other external writes it has, and the keeper's.
     /// `_doors` fills exactly this many rows, and a miscount reverts.
-    uint256 internal constant CORE_GUARDED_DOORS = 24;
-    uint256 internal constant CORE_OTHER_DOORS = 19;
+    uint256 internal constant CORE_GUARDED_DOORS = 32;
+    uint256 internal constant CORE_OTHER_DOORS = 11;
     uint256 internal constant KEEPER_DOORS = 15;
     uint256 internal constant LEDGER_CAPACITY = 64;
     uint256 internal constant READ_CAPACITY = 40;
@@ -269,6 +269,15 @@ abstract contract ReentryFixture is ForkFixture {
         ds[n++] = _door("writeDown", m, abi.encodeCall(MetaVifi.writeDown, (address(1), 1, bytes32(0))), guard);
         ds[n++] = _door("expansion", m, abi.encodeCall(MetaVifi.expansion, (id, -1, actor, "")), guard);
         ds[n++] = _door("contraction", m, abi.encodeCall(MetaVifi.contraction, (id, -1, actor, "")), guard);
+        d = abi.encodeCall(MetaVifi.listAdapter, (address(1), DataTypes.AdmissionParams(0, 0, 0, 0, 0, 0, 0)));
+        ds[n++] = _door("listAdapter", m, d, guard);
+        ds[n++] = _door("stepAdapterCap", m, abi.encodeCall(MetaVifi.stepAdapterCap, (address(1), 1, 1, 1)), guard);
+        ds[n++] = _door("delistAdapter", m, abi.encodeCall(MetaVifi.delistAdapter, (address(1))), guard);
+        ds[n++] = _door("forceDelistAdapter", m, abi.encodeCall(MetaVifi.forceDelistAdapter, (address(1))), guard);
+        ds[n++] = _door("pushToHub", m, abi.encodeCall(MetaVifi.pushToHub, (id, 1)), guard);
+        ds[n++] = _door("pullFromHub", m, abi.encodeCall(MetaVifi.pullFromHub, (id, 1)), guard);
+        ds[n++] = _door("deployHubToHeadroom", m, abi.encodeCall(MetaVifi.deployHubToHeadroom, (id, 1)), guard);
+        ds[n++] = _door("registerCurrency", m, _registerCurrencyData(), guard);
         // The role gate comes before the guard here.
         d = abi.encodeCall(MetaVifi.recoverRetiredVenue, (address(1)));
         ds[n++] = _door("recoverRetiredVenue", m, d, _coreRole(actor, d));
@@ -290,27 +299,10 @@ abstract contract ReentryFixture is ForkFixture {
         ds[n++] = _door("setFactory", m, d, _coreRole(actor, d));
         d = abi.encodeCall(MetaVifi.setKeeper, (address(1)));
         ds[n++] = _door("setKeeper", m, d, _coreRole(actor, d));
-        d = abi.encodeCall(MetaVifi.listAdapter, (address(1), DataTypes.AdmissionParams(0, 0, 0, 0, 0, 0, 0)));
-        ds[n++] = _door("listAdapter", m, d, _coreRole(actor, d));
-        d = abi.encodeCall(MetaVifi.stepAdapterCap, (address(1), 1, 1, 1));
-        ds[n++] = _door("stepAdapterCap", m, d, _coreRole(actor, d));
-        d = abi.encodeCall(MetaVifi.delistAdapter, (address(1)));
-        ds[n++] = _door("delistAdapter", m, d, _coreRole(actor, d));
-        d = abi.encodeCall(MetaVifi.forceDelistAdapter, (address(1)));
-        ds[n++] = _door("forceDelistAdapter", m, d, _coreRole(actor, d));
-        d = abi.encodeCall(MetaVifi.pushToHub, (id, 1));
-        ds[n++] = _door("pushToHub", m, d, _liveRole(actor, d));
-        d = abi.encodeCall(MetaVifi.pullFromHub, (id, 1));
-        ds[n++] = _door("pullFromHub", m, d, _liveRole(actor, d));
-        d = abi.encodeCall(MetaVifi.deployHubToHeadroom, (id, 1));
-        ds[n++] = _door("deployHubToHeadroom", m, d, _liveRole(actor, d));
         d = abi.encodeCall(MetaVifi.setOtcPrices, (id, 1, 1));
         ds[n++] = _door("setOtcPrices", m, d, _liveRole(actor, d));
         d = abi.encodeCall(MetaVifi.setOtcFloors, (id, 1, 1));
         ds[n++] = _door("setOtcFloors", m, d, _liveRole(actor, d));
-        ds[n++] = _door(
-            "registerCurrency", m, _registerCurrencyData(), abi.encodeWithSelector(Errors.Core__NotFactory.selector)
-        );
         ds[n++] = _door(
             "requestRemoveLiquidity",
             m,
