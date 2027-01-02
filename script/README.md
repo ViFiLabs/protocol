@@ -75,9 +75,54 @@ for one release. `prepare-currency` has no alias: run `deploy-currency-hooks`, t
 at one block, and a disagreement is refused. Base mainnet requires it. The event replay reads logs from genesis
 on, and a public endpoint takes `LOG_QUERY_SIZE=200` at most, so use a paid provider.
 
+With a public endpoint, pass the size on the command line: `make verify-genesis CHAIN_ID=84532 LOG_QUERY_SIZE=200`.
+The default is 10,000 blocks. Without the smaller size, `https://sepolia.base.org` refuses the event reads, and the
+run ends with `chain read failed: cast logs` for the governance, proof-request and timelock events. That is a failed
+read, not a fault found in the deployment, but nothing is verified until the recipe passes. The replay reads every
+block since genesis, so it takes longer as the deployment gets older: about six minutes for 5,000 blocks through two
+public endpoints.
+
+**These checks are slow on a public endpoint, and they print nothing while they run.** Each recipe that takes `CORE`,
+`KEEPER`, `LP_VAULT` or `ADAPTER` reads the whole deployment again first. That took from three to ten minutes in the
+`v0.8.0` rehearsal. Do not stop the recipe: a broadcast recipe sends nothing until the checks pass.
+
+One failed read stops the recipe with `chain read failed`. If the failed reads are different on each run, the endpoint
+or the connection is the cause, not the deployment. Run the recipe again, or use a paid provider. For a recipe that
+sends nothing, `CAST=` can name a wrapper that repeats a failed `cast` read. The wrapper must pass
+`cast rpc --raw eth_call`, which the check of each logic contract uses, and must never repeat a command that sends.
+
 Signing recipes hand the keystore password to forge by file (`tooling/with_password_file.py`). Only the short
 sender lookup takes it inline, because make before 4.4 does not pass exported variables to `$(shell)`. make
 reads `.env` as code before any check runs, so a hostile `.env` is outside what these checks can stop.
+
+**Set the password in the shell, not in the command.** Read it without echo, so it stays out of the shell history,
+and remove it after the recipe:
+
+```
+read -rsp 'Keystore password: ' PASSWORD; export PASSWORD; echo
+make deploy-lens CHAIN_ID=84532 CORE=<MetaVifi>
+unset PASSWORD
+```
+
+Run the `read` line alone. If you paste all the lines at once, some terminals give the next line to the prompt as the
+password, and the recipe then stops before it sends anything. `cast wallet address --account deployer` tests a
+keystore and its password, and sends nothing. For `fund-float`, do the same with `LP_PASSWORD`.
+
+The `-simulate` recipes that take a deploy or LP account need the password too, because they read the sender from the
+keystore. To simulate with no keystore, run the script with forge and name the sender:
+
+```
+forge script script/deploy/DeployLens.s.sol:DeployLens --sig "run(address)" <MetaVifi> \
+  --sender <deploy key address> --rpc-url <RPC> --chain-id 84532
+```
+
+A checkout with no `.env`, such as a new worktree of the release tag, takes the RPC on the command line:
+`make <recipe> CHAIN_ID=84532 RPC_URL_84532=<RPC>`.
+
+**The release check builds the whole tree.** With the tests, that build needs more than 18 GB of memory. On a smaller
+machine, set `FORGE=` to a wrapper that adds `--skip test` to `forge build` and passes every other command to forge
+unchanged. The contracts that are deployed are still built and hashed. Base mainnet still compares the digest with
+the merge gate's (`BUILD_DIGEST`).
 
 The shipped currencies, their provisions, the split of each provision, and the Issuer's exact
 seed at each `genesis_rate`. The float pays 90% of the provision's USDC (`U_vifi`), and the Issuer
@@ -115,7 +160,8 @@ file); it must match what the zk feeder prints before ARS is admitted.
    Curator uses one direct admission batch. A delayed Curator schedules, waits, and then executes a second
    batch from the same Safe. Genesis seats the deploy key without a delay before handoff. AYC venue
    listing (`propose-list-adapter`) is the same Curator door and follows the same rule.
-5. ETH for gas: the deployer's, and one Curator Safe signer's to execute each batch.
+5. ETH for gas: the deployer's, the LP's for its approval and deposit, the Issuer's for its two approvals, and one
+   signer's to execute each Safe batch.
 6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
    recorded in the file before the release is tagged.
 
@@ -150,11 +196,26 @@ Step 0 is the only place that mints, and it mints to the deploy key (`Deploy.sep
 
 No later step mints. The deploy key then moves each balance to its holder by plain transfer.
 
+**A new genesis on the same mocks.** Step 0 does not run again, and the old float stays in the old vault, so the
+deploy key and the LP can hold no mock tokens. Read the balances first. The mints are open, so mint each amount of the
+table below straight to its holder, from any account:
+
+```
+cast send <MockUSDC> "mint(address,uint256)" <LP account address> 580000000000 \
+  --account <deploy keystore name> --rpc-url <Base Sepolia RPC> --chain 84532
+```
+
+Use the same call for the Issuer's stakes and, on each mock fiat, for the Issuer's seed.
+
 ### Fund the LP account and the Issuer by transfer
 
 Run this after step 0 and before step 4 (the float) and step 5 (the Issuer's approvals). Each line is an
 ordinary ERC-20 `transfer` signed by the deploy key's keystore account. These are commands for the
 operator to run by hand: no recipe wraps them, and nothing here broadcasts for you.
+
+**Run one `cast send` at a time.** Each one asks for the keystore password. When you paste several together, the
+password prompt takes the next command as its input, and that transfer is never sent. Wait for `status 1 (success)`,
+then run the next one. At the end, read every balance: a command that did not run leaves no error.
 
 | To | Token | Raw amount | What it is for |
 |---|---|---|---|
@@ -206,12 +267,12 @@ For a chain or currency with none yet:
 ```
 make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>
 make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
-make verify-genesis       CHAIN_ID=84532
+make verify-genesis       CHAIN_ID=84532 LOG_QUERY_SIZE=200   # 200 is for a public RPC
 ```
 
 One broadcast, in the order the dependencies force (`Deploy.genesis`):
 
-1. the six external libraries, predeployed by forge through CREATE2 (no `--libraries` flag; see the
+1. the eight external libraries, predeployed by forge through CREATE2 (no `--libraries` flag; see the
    header of `DeployVifi.s.sol`);
 2. `VifiGovernance`, with the signing key seated in all five roles;
 3. the upgrade timelock, a `TimelockController`: the Owner Safe proposes, the Guardian Safe executes, both can
@@ -268,9 +329,17 @@ real check.
 
 ### If genesis stops part way
 
-Genesis is about 26 transactions, and the deploy key holds all five roles until the last ones. A stop
-can be a dropped RPC, an underpriced transaction or a closed laptop. The record lists every transaction,
+The `v0.8.0` genesis on Base Sepolia was 44 transactions, with three of the eight libraries already on the chain. The
+deploy key holds all five roles until the last transactions. A stop can be a dropped RPC, an underpriced transaction or a closed laptop. The record lists every transaction,
 the receipts so far and what is pending, and `make verify-genesis` reports it as "did not finish".
+
+**First find out if the run sent anything.** A run that stops at the password, the keystore or a check sends nothing
+and writes no record. `run-latest.json` is then still the record of the previous deployment, and `verify-genesis` can
+fail with `record lacks <names>`. Compare the deploy key's nonce with its nonce before the run
+(`cast nonce <deploy key address> --rpc-url <RPC>`), and look at the commit and the time of `run-latest.json`:
+
+- The nonce did not move: nothing was sent. Fix the cause and run `deploy-vifi` again. Do not resume.
+- The nonce moved: transactions were sent. Use the table and the resume step below.
 
 | Last confirmed transaction | What exists | Who can act |
 |---|---|---|
@@ -340,9 +409,12 @@ batches to `output/safe/<chainId>/`:
 A role already at its target is left out, and a run with nothing to change stops. A role grant delay change that
 is still pending counts as done, so a rerun before it takes effect proposes nothing for it.
 The Curator actions of the first deployment (the venue listings of Step 3 and the admissions of Steps 6 and 7) are
-scheduled together and executed together one day later, the same path with no currency or several.
-Import each batch into its Safe and sign as in "Prepare and post a ViFi Safe
-transaction". Then check: `getAccess(1, <Curator Safe>)` returns `currentDelay` equal to `CURATOR_DELAY`, and
+scheduled together and executed together one day later, the same path with no currency or several. A scheduled call
+can run for one day after the delay ends (`[governance.windows].admission_execution`), and then it expires and must be
+scheduled again. So schedule only when the signers can also meet between one and two days later.
+Import each batch into its Safe, sign and **execute** it as in "Prepare and post a ViFi Safe
+transaction". A batch with all its signatures changes nothing until someone executes it. Then check:
+`getAccess(1, <Curator Safe>)` returns `currentDelay` equal to `CURATOR_DELAY`, and
 after five days `getRoleGrantDelay(role)` returns `ROLE_GRANT_DELAY` for every role.
 
 ## Step 2, the read lens
@@ -358,6 +430,8 @@ It is unprivileged, stateless and replaceable: any account may deploy it and a r
 the old one. `CORE` is the only input, refused if codeless. It needs no currency to exist:
 every getter reads the core live, so currencies admitted later appear in it as they land, and it
 goes out straight after genesis.
+
+Check the result: `metaVifi()` on the lens returns the core proxy, and `float()` answers. It is 0 until step 4.
 
 ## Step 3, list each AYC venue
 
@@ -620,6 +694,16 @@ not add to it, so approving a second currency before the first is admitted lower
 allowance to the second's stake. Admit a currency before running `approve-issuer` for the next one
 of the same Issuer, or approve the sum yourself. `propose-currency-admission` checks the allowance
 at proposal time only.
+
+To admit two currencies of one Issuer together, approve the sum of their USDC stakes. No recipe writes that file:
+
+1. Run `approve-issuer` for each currency.
+2. Encode the sum, for example 20,000 USDC for NGN and ARS:
+   `cast calldata "approve(address,uint256)" 0x000000000022D473030F116dDEE9F6B43aC78BA3 20000000000`.
+3. Put that `data` in the first call, the USDC one, of each currency's file. Leave the second call as it is.
+4. The Issuer sends the calls. Read the USDC allowance after the last one: it must be the sum.
+
+Until both currencies are admitted, the Issuer must not move the tokens or send another approval.
 
 **The approvals alone move nothing** (#235). `VifiKeeper.createCurrency` pulls the stake and the
 seed only through Permit2, against the Issuer's own signature over the exact currency (step 6b). A

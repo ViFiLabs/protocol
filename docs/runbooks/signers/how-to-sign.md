@@ -99,6 +99,8 @@ The domain hash is fixed for a Safe on one network. If it differs, you are in th
 
 ## Step 5: Execute, and confirm the result
 
+**Signed is not executed.** A transaction with all its signatures waits in **Queue** and changes nothing on ViFi until someone executes it. Some wallets sign by sending an on-chain approval to the Safe (`approveHash`). The explorer then shows **Success** for that approval, and the batch has still not run. The batch has run only when Safe{Wallet} shows it under **Transactions → History**.
+
 Once the Safe has enough signatures, any signer can execute. Agree in the channel who will do it, so two signers do not pay gas for the same transaction.
 
 1. Click **Execute** and confirm on your hardware wallet. This sends an ordinary transaction to your Safe, so the device shows the Safe's address, not the hashes. Check that it is your Safe. If you are also the last signer, Safe{Wallet} asks you to sign and execute in one step: compare the hashes first, as in step 4.
@@ -134,4 +136,4 @@ Use this each time you sign.
 - [ ] The only delegatecall is to the MultiSendCallOnly for this Safe's version.
 - [ ] No call sends ETH, and the transaction does not change the Safe itself unless the request says so.
 - [ ] The hashes on my hardware wallet match the request, character for character.
-- [ ] After execution, the explorer shows Success, and I posted the transaction hash.
+- [ ] The transaction moved from Queue to History, the explorer shows Success, and I posted the hash of the execution, not of an approval.
