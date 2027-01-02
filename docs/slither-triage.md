@@ -1,15 +1,22 @@
 # Slither triage
 
-**Run**: Slither 0.11.6 on 2027-01-01 over `src/` without `src/mocks/`, at `main` commit `0a42531a` (`src/` is the same as at `5fc53233`). It analysed 186 contracts with 102 detectors and gave 295 results. Slither was not run again after the fixes that this triage led to. Line numbers are those of `0a42531a`.
+**Run**: Slither 0.11.6 on 2027-01-02 over `src/` without `src/mocks/`, at `main` commit `14338399`, which has the fixes that this triage led to. It analysed 186 contracts with 102 detectors and gave 298 results. Line numbers are those of `14338399`.
 
-This file replaces the triage of 2026-10-19 (121 results at `5707ca6`). That run used the path filter `lib/`, which also matches `src/lib/`, so it left out every library of the core. The filter below leaves out only the dependencies. 109 of the 295 results are in `src/lib/`.
+The triage was done on a run of 2027-01-01 at `0a42531a`, before the fixes, which gave 295 results. That run could not read 11 first-party functions. With the first workaround below, Slither reads 8 of them and gives 3 more results, all `timestamp` in `OtcLib`. The same tool gives the same 298 results on the code before the fixes, so the fixes add no result.
+
+This file replaces the triage of 2026-10-19 (121 results at `5707ca6`). That run used the path filter `lib/`, which also matches `src/lib/`, so it left out every library of the core. The filter below leaves out only the dependencies. 112 of the 298 results are in `src/lib/`.
 
 ```bash
 forge build --build-info --skip 'test/**' --skip 'script/**'
 slither . --foundry-ignore-compile --filter-paths "(?<!src/)lib/|test/|script/|src/mocks/"
 ```
 
-Slither 0.11.6 stops on the call to `_residualAgainst` at `WaterfallLib.sol:469`, which it reads with one argument too many. The run skipped Slither's constant-type step for that one call, through a small wrapper, so the command above stops with an error without it.
+The command alone does not give these results. Slither 0.11.6 needs two workarounds, which a small Python wrapper applied. Neither one changes a detector.
+
+1. **Library names.** Two libraries are called `Errors`: `src/utils/Errors.sol` and the one of OpenZeppelin. Slither finds a library by its name alone, and can take the wrong one. It then skips functions that use an error of ours: 151 functions were skipped at `14338399`, with no stop and a result count that looks normal. Before the analysis, the wrapper points each name in a file to the contract that the compiler lists for that file (`exportedSymbols` in the build info).
+2. **One call.** Slither stops on the call to `_residualAgainst` at `WaterfallLib.sol:469`, which it reads with one argument too many. The wrapper skips Slither's constant-type step for that one call.
+
+After a run, count the `Impossible to generate IR` lines in the output. A correct run at `14338399` has 6: the 3 functions listed below and 3 in the `EIP712` contract of OpenZeppelin.
 
 Each result has one of two dispositions:
 
@@ -20,18 +27,18 @@ Each result has one of two dispositions:
 |--------|---------|----------|-------|
 | High | 2 | 1 | 1 |
 | Medium | 114 | 114 | 0 |
-| Low | 135 | 135 | 0 |
+| Low | 138 | 138 | 0 |
 | Informational | 43 | 43 | 0 |
 | Optimization | 1 | 1 | 0 |
-| **Total** | **295** | **294** | **1** |
+| **Total** | **298** | **297** | **1** |
 
-Two readers went through the results. The second one got each suspicion without the first one's reason or verdict.
+Two readers went through the first 295 results. The second one got each suspicion without the first one's reason or verdict. One reader checked the 3 later ones.
 
 ## High
 
 | Detector | Site | Disposition |
 |----------|------|-------------|
-| `reentrancy-balance` | `VARQLib._collect` takes a direct caller's payment as the rise of the core's balance around `varqCallback` | Fixed: the pattern is the design, and it is safe only while nothing else can raise the core's USDC inside the callback. `MetaVifi.delistAdapter` broke that rule: it sweeps a venue's USDC to the core and had no guard. It now carries `nonReentrant` ([PR #602](https://github.com/ViFiLabs/protocol/pull/602), `test/DelistInCallback.t.sol`) |
+| `reentrancy-balance` | `VARQLib._collect` takes a direct caller's payment as the rise of the core's balance around `varqCallback` | Fixed: the pattern is the design, and it is safe only while nothing else can raise the core's USDC inside the callback. `MetaVifi.delistAdapter` broke that rule: it sweeps a venue's USDC to the core and had no guard. It now carries `nonReentrant` ([PR #602](https://github.com/ViFiLabs/protocol/pull/602), `test/DelistInCallback.t.sol`). Slither still reports the pattern, which stays |
 | `reentrancy-balance` | `VifiKeeper._pullIssuer` checks the USDC stake by a balance difference | Accepted: the stake moves first, through Permit2, and it is exact. The rwaFiat transfer that follows can only lower the core's USDC, which makes the check revert |
 
 ## Medium
@@ -59,7 +66,7 @@ Two readers went through the results. The second one got each suspicion without 
 
 | Detector | Results | Disposition |
 |----------|---------|-------------|
-| `timestamp` | 62 in the oracle, pause, epoch, venue and termination code | Accepted: the protocol is time based. Each window is an hour or longer, so a small sequencer drift does not decide an outcome. This assumes that the chain limits the drift |
+| `timestamp` | 65 in the oracle, pause, epoch, venue, desk and termination code | Accepted: the protocol is time based. Each window is an hour or longer (the mark of the desk decays over seven days), so a small sequencer drift does not decide an outcome. This assumes that the chain limits the drift |
 | `calls-loop` | 36 | Accepted: at most 4 venues (`AYC_MAX_VENUES`) and 8 live currencies (`MAX_LIVE_CURRENCIES`), and `clearDust` stops at 32 entries. Two lists have no hard limit and grow slowly: the registry keeps terminated currencies, which only the Curator can add, and a controller's redemption list gains about one entry per epoch at most |
 | `reentrancy-events` | 23 | Accepted: an event after a call can only appear out of order. The state is written under a guard or inside a v4 lock |
 | `reentrancy-benign` | 4: `MetaVifi.contraction`, `VifiUSDC.setFees`, `_fund`, `_prepareDeposit` | Accepted: reached only through `nonReentrant` entries |
@@ -82,7 +89,7 @@ Two readers went through the results. The second one got each suspicion without 
 
 ## What Slither could not analyse
 
-Slither could not read 11 first-party functions, so none of its detectors covers them: `OtcLib._read`, `_topReverse`, `_cut`, `_closedForward`, `_closedReverse` and `_root`, `ThetaClockLib.step`, `repause` and `_startBelow`, `ssAMMHook._payOut`, and `_checkUpgrade` in `CoreUpgradeGuard`. The second reader read them all by hand and found no bug.
+Slither could not read 3 first-party functions, so none of its detectors covers them: `ThetaClockLib.repause`, `ssAMMHook._payOut`, and `_checkUpgrade` in `CoreUpgradeGuard`. The second reader read them by hand and found no bug.
 
 ## Found while reading the results
 
