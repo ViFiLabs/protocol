@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.8.0](https://github.com/ViFiLabs/protocol/compare/v0.7.0...v0.8.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* ssAMMHook.metaVifi(), VARQHook.metaVifi() and VARQHook.usdc() are removed. upgradeId() gives a hook's core. vpAMMHook.metaVifi() stays, the deployment verifier reads it.
+* **vault:** run vifiUSDC behind an upgradeable proxy
+* **oracle:** run OracleGate and OracleZk behind upgradeable proxies
+* **vpamm:** ViFiFactory takes the vpAMM beacon as a seventh constructor argument.
+* **vfe:** the VARQHook constructor takes the core alone, the ViFiFactory constructor takes the VARQ beacon, DeployCurrencyHooks.run takes one start salt, and Factory__VARQHookMetaVifiMismatch and Factory__VARQHookUsdcMismatch are deprecated.
+* **ssamm:** the ssAMMHook constructor takes the core alone, bindCurrency(address,bytes32) is now bindCurrency(bytes32), and the ViFiFactory constructor takes the ssAMM beacon.
+
+* drop the hook getters that nothing in the protocol reads ([d5ca35f](https://github.com/ViFiLabs/protocol/commit/d5ca35f79f5934fb4487f8c1268f03fa959c4c67))
+
+
+### Features
+
+* **governance:** add the check-upgrade make target ([d76f148](https://github.com/ViFiLabs/protocol/commit/d76f148e26df084b91c116d4515829401218c7d1))
+* **governance:** add the upgrade deploy and proposal scripts ([76428b9](https://github.com/ViFiLabs/protocol/commit/76428b944d4a4f8eb403b3ac7b715c718fe59451))
+* **governance:** add the upgrade make targets ([19b2bf2](https://github.com/ViFiLabs/protocol/commit/19b2bf2f6ad23420bc62add25f8378f9d3c57b07))
+* **governance:** check a planned upgrade before it is queued ([d786074](https://github.com/ViFiLabs/protocol/commit/d786074cb7043de746fe43dfa56e52a6be4cd7dc))
+* **governance:** check a planned upgrade with the deployment verifier ([8e3628f](https://github.com/ViFiLabs/protocol/commit/8e3628f81cd593c907ef7fd2637963ecbba83cee))
+* **governance:** deploy upgrade logic and write the Safe batches ([5fc5323](https://github.com/ViFiLabs/protocol/commit/5fc532337da230b1f4df033e187231cf640570d3))
+* **oracle:** run OracleGate and OracleZk behind upgradeable proxies ([dab93dd](https://github.com/ViFiLabs/protocol/commit/dab93dd8c048bb6b2ca1c56c1727fbdbdd2ceea8))
+* **oracle:** verify the oracle proxies and record their layouts ([94e0244](https://github.com/ViFiLabs/protocol/commit/94e0244f8d5a84ad9a1383a7a2774fdf42345c8a))
+* **ssamm:** run each ssAMM hook as a proxy of one upgradeable beacon ([cb18644](https://github.com/ViFiLabs/protocol/commit/cb186446f1b183286955c7d09021cb1d0e819cc3))
+* **vault:** run vifiUSDC behind an upgradeable proxy ([e966b5d](https://github.com/ViFiLabs/protocol/commit/e966b5d349bb898e0ba7a1dd672b04c7770076b1))
+* **vault:** verify the vault proxy and record its storage layout ([7b870ac](https://github.com/ViFiLabs/protocol/commit/7b870acee464e804086c8486a3a0facd80f5e15f))
+* **vfe:** run each VARQ hook as a proxy of one upgradeable beacon ([8424823](https://github.com/ViFiLabs/protocol/commit/8424823da562327e560ec44dc9e41b32d0186477))
+* **vpamm:** run the vpAMM hook as a proxy of one upgradeable beacon ([ca4b953](https://github.com/ViFiLabs/protocol/commit/ca4b953d39cfa35b0bb4293411cbfa64ad406707))
+
+
+### Bug Fixes
+
+* **ayc:** guard delistAdapter against re-entry ([674a968](https://github.com/ViFiLabs/protocol/commit/674a9688d58142e6f64eff67e09ce1c2cf7e9893))
+* **ayc:** guard delistAdapter against re-entry ([97d5bd2](https://github.com/ViFiLabs/protocol/commit/97d5bd253afa1efe6e283bf90be1e8aff5894308))
+* check that the vpAMM beacon obeys the deployed core and its PoolManager ([4bb7d44](https://github.com/ViFiLabs/protocol/commit/4bb7d4447a0b4ce9573b2cfeca780e280d4ef9e5))
+* **core:** guard the hub moves and the venue doors against re-entry ([c73ab89](https://github.com/ViFiLabs/protocol/commit/c73ab8995a40f584b1aef335dd7a95adddb75fc1))
+* **core:** guard the hub moves and the venue doors against re-entry ([5a4e54e](https://github.com/ViFiLabs/protocol/commit/5a4e54e31a1a3e6a97f9c02a52234b3acb83c2b4))
+* **core:** list a hook proxy only once the beacon has created it ([752a070](https://github.com/ViFiLabs/protocol/commit/752a070d0638be21c51f56ecdbb3b3a595ff6523))
+* **governance:** compare a matching upgrade logic with the build too ([5672f22](https://github.com/ViFiLabs/protocol/commit/5672f22e0ed6c8ced46dab379e132d4ac440b678))
+* **governance:** compare each upgrade logic with what its constructor builds ([c9956aa](https://github.com/ViFiLabs/protocol/commit/c9956aa9f125e779e5f5b2b656ab2ac89d312b7f))
+* **governance:** compare the record's PoolManager with the core ([a48e79d](https://github.com/ViFiLabs/protocol/commit/a48e79ddc03075e40aa76bdf89ffa5393100e0fa))
+* **governance:** refuse an empty answer for the oracle events ([5024219](https://github.com/ViFiLabs/protocol/commit/5024219561c154d8ec944a63642120167d001586))
+* let the deployment check read a genesis with hook beacons ([ea4ed51](https://github.com/ViFiLabs/protocol/commit/ea4ed519645ce94cb2e92d875d2f97f982818686))
+* **ssamm:** let the ssAMM beacon check run under forge script ([3d29689](https://github.com/ViFiLabs/protocol/commit/3d29689e9a3141bab669e7c6e9a3ee5ca1c75ce1))
+* start each currency's hook search at its own name ([1193e4c](https://github.com/ViFiLabs/protocol/commit/1193e4c86b095ae1325a13ba25414b32b42c07ba))
+
 ## [0.7.0](https://github.com/ViFiLabs/protocol/compare/v0.6.0...v0.7.0) (2026-12-29)
 
 
