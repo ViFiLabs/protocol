@@ -65,6 +65,10 @@ contract OtcNavCapTest is OtcDeskFixture {
     uint256 internal constant SELLER_SHORTFALL_BPS = 1;
     /// @dev How close the clip must stay to the largest in-band fill, in parts of it per ten thousand
     uint256 internal constant CLIP_TOLERANCE_BPS = 1;
+    /// @dev The fiat a holder keeps when it drains a currency, WAD, worth less than one raw USDC unit
+    uint256 internal constant DUST_KEPT = 1e12;
+    /// @dev The float the vault draws to shrink the cap, USDC 6 dp
+    uint256 internal constant CAP_SHRINKING_DRAW = 10_000e6;
 
     bytes32[] internal live;
 
@@ -777,6 +781,81 @@ contract OtcNavCapTest is OtcDeskFixture {
         assertGt(b.filled, 0, "the second currency has its room: the closed one is not in the sum");
         assertLe(b.dAfter, b.cap, "inside its own cap");
         assertEq(_navRebuilt(), meta.nav(), "and nav() still rebuilds without the closed currency");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             A forward buy of a drained currency            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The first currency's holders leave until the fiat in circulation is worth less than one raw USDC unit,
+    /// which its exit value rounds up to. A second currency then takes the whole sum's room, and the vault draws a
+    /// little float, so the cap shrinks under that currency's effect and the first has no room at all
+    function _drainedWithNoRoom() internal returns (bytes32 id2) {
+        DataTypes.Currency memory c = meta.currency(id);
+        _exitGenesisBook(meta, id);
+        uint256 held = c.ft.balanceOf(issuer);
+        TestSwapper holder = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
+        vm.prank(issuer);
+        c.ft.transfer(address(holder), held);
+        holder.contraction(id, held - DUST_KEPT, address(holder));
+
+        id2 = _second();
+        _fillForward(id2, LARGE);
+        vm.prank(lp);
+        meta.drawFloat(CAP_SHRINKING_DRAW);
+        _nextBlock();
+        assertGt(_effect(id2), _cap(), "the second currency's effect is past the cap");
+        assertLt(_circulationUsd(id), 1, "the first currency's circulation is dust");
+        _open(id);
+    }
+
+    /// @dev Buys the drained currency with its forward door open and checks that the desk takes none of the buy
+    function _assertTheDeskStaysOut() internal {
+        (int256 fiat0, int256 usdc0) = _net(id);
+        uint256 held0 = _held(id);
+        Fill memory f = _fillForward(id, LARGE);
+        assertEq(f.filled, 0, "the desk fills nothing");
+        (int256 fiat1, int256 usdc1) = _net(id);
+        assertEq(fiat1, fiat0, "the desk sold no fiat");
+        assertEq(usdc1, usdc0, "and booked no USDC");
+        assertGt(_held(id), held0, "the buy is served through VARQ");
+    }
+
+    /// @dev The same buy while the currency has room, to show the door is open and the desk would fill
+    function _assertTheDeskFillsWithRoom() internal {
+        uint256 checkpoint = vm.snapshotState();
+        vm.prank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), CAP_SHRINKING_DRAW);
+        vm.prank(lp);
+        meta.putFloat(CAP_SHRINKING_DRAW);
+        _fillFloat(TOP_EDGE_DEPTH);
+        Fill memory f = _fillForward(id, LARGE);
+        assertGt(f.filled, 0, "not vacuous: with room the desk fills this buy");
+        vm.revertToState(checkpoint);
+    }
+
+    /// @dev With the oracle at the protocol rate the forward price is the live street price, and the quadratic for
+    /// the band's edge has no real root: the desk takes nothing, and the buy does not revert
+    function test_forward_aDrainedCurrencyWithNoRoomAndNoRootIsServedByVarq() public {
+        _drainedWithNoRoom();
+        assertGt(_forwardPrice(id), _pR(meta, id), "the price is over the protocol rate");
+        _assertTheDeskFillsWithRoom();
+        _assertTheDeskStaysOut();
+    }
+
+    /// @dev With the oracle a tenth under the protocol rate the mint price, and so the forward price, is under the
+    /// protocol rate, and the root's other form does not apply: the desk takes nothing, and the buy does not revert
+    function test_forward_aDrainedCurrencyWithNoRoomPricedUnderTheProtocolRateIsServedByVarq() public {
+        _drainedWithNoRoom();
+        _mockOracleRate(address(oracleGate), id, _pR(meta, id) * 9 / 10);
+        assertLt(_forwardPrice(id), _pR(meta, id), "the price is under the protocol rate");
+        _assertTheDeskFillsWithRoom();
+        _assertTheDeskStaysOut();
+    }
+
+    /// @dev The price a forward fill clears at in a new block: the lower of the street and mint prices
+    function _forwardPrice(bytes32 ccy) internal view returns (uint256) {
+        return Math.min(_street(ccy), _mintPrice(ccy));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
