@@ -868,6 +868,21 @@ contract OtcNavCapTest is OtcDeskFixture {
         _assertTheDeskStaysOut();
     }
 
+    /// @dev Around the two states above: any oracle from a tenth under the protocol rate up to it, and any buy. The
+    /// desk never passes the room, which is none
+    /// forge-config: default.fuzz.runs = 8
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 2000
+    function test_fuzz_forward_aDrainedCurrencyWithNoRoomNeverPassesIt(uint256 rateBps, uint256 usdc) public {
+        rateBps = bound(rateBps, 9_000, BPS);
+        usdc = bound(usdc, 1, LARGE);
+        _drainedWithNoRoom();
+        _mockOracleRate(address(oracleGate), id, _pR(meta, id) * rateBps / BPS);
+        Fill memory f = _fillForward(id, usdc);
+        assertLe(f.dAfter, 0, "no room, and none taken");
+    }
+
     /// @dev The price a forward fill clears at in a new block: the lower of the street and mint prices
     function _forwardPrice(bytes32 ccy) internal view returns (uint256) {
         return Math.min(_street(ccy), _mintPrice(ccy));
@@ -877,13 +892,10 @@ contract OtcNavCapTest is OtcDeskFixture {
     /*             A first answer past the band's edge            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The band's edge is solved in wei and the exit value is booked in whole raw units, so the solver's first
-    /// fill is measured again and cut when it lands past the edge. Here a currency near 1.35 per dollar with a
-    /// premium of 5 bps is drained to 600 wei of fiat, the other currencies leave it one raw USDC unit of room, and
-    /// the oracle reads a few wei under the protocol rate. The first fill measures past the edge; the desk still
-    /// fills the part the cut leaves, inside the room
-    function test_forward_aFirstFillPastTheRoomIsCutBackIntoIt() public {
-        bytes32 low = _currencyAt("LOW", LOW_RATE, LOW_RATE / 2_000, PROVISION);
+    /// @dev A currency near 1.35 per dollar with a premium of 5 bps, drained to 600 wei of fiat, and one raw USDC
+    /// unit of room left to it by the others
+    function _drainedWithOneUnitOfRoom() internal returns (bytes32 low) {
+        low = _currencyAt("LOW", LOW_RATE, LOW_RATE / 2_000, PROVISION);
         _drain(low, ISSUER_FIAT_KEPT);
         bytes32 id2 = _second();
         _fillForward(id2, LARGE);
@@ -892,6 +904,13 @@ contract OtcNavCapTest is OtcDeskFixture {
         _nextBlock();
         assertEq(_cap() - _sumEffect(), 1, "one raw unit of room");
         _open(low);
+    }
+
+    /// @dev The band's edge is solved in wei and the exit value is booked in whole raw units, so the solver's first
+    /// fill is measured again and cut when it lands past the edge. With the oracle a few wei under the protocol rate
+    /// the first fill measures past one raw unit of room; the desk still fills the part the cut leaves
+    function test_forward_aFirstFillPastTheRoomIsCutBackIntoIt() public {
+        bytes32 low = _drainedWithOneUnitOfRoom();
 
         uint256 checkpoint = vm.snapshotState();
         uint256[3] memory under = [uint256(1), 10, 30];
@@ -904,6 +923,21 @@ contract OtcNavCapTest is OtcDeskFixture {
             assertLe(f.dAfter, 1, "and stays inside the room");
             vm.revertToState(checkpoint);
         }
+    }
+
+    /// @dev Around that state: any oracle up to 1,000 wei under the protocol rate and any buy up to 1,000 USDC. The
+    /// buy never reverts and never passes the room. Each case creates two currencies, so the run counts are capped
+    /// forge-config: default.fuzz.runs = 8
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 2000
+    function test_fuzz_forward_aRoomOfOneUnitIsNeverPassed(uint256 under, uint256 usdc) public {
+        under = bound(under, 1, 1_000);
+        usdc = bound(usdc, 1, 10 * SMALL_BUY);
+        bytes32 low = _drainedWithOneUnitOfRoom();
+        _mockOracleRate(address(oracleGate), low, _pR(meta, low) - under);
+        Fill memory f = _fillForward(low, usdc);
+        assertLe(f.dAfter, 1, "inside the room");
     }
 
     /// @dev Moves the float so nav() puts the cap at `cap` raw USDC units
@@ -971,6 +1005,20 @@ contract OtcNavCapTest is OtcDeskFixture {
         assertEq(fiat1, fiat0, "the desk bought no fiat");
         assertEq(usdc1, usdc0, "and paid no USDC");
         assertLt(_held(big), held, "the sale is served through VARQ");
+    }
+
+    /// @dev Around that sale: any part of the holder's fiat. The sale never reverts, and the currency's effect never
+    /// falls under the bottom of its room
+    /// forge-config: default.fuzz.runs = 8
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 256
+    /// forge-config: nightly.fuzz.runs = 2000
+    function test_fuzz_reverse_aCurrencyPastTheSolversSizeStaysInBand(uint256 fiat) public {
+        bytes32 big = _hugeCurrency();
+        _holderWithFiat(big, HUGE_BUY);
+        fiat = bound(fiat, 1e18, _held(big));
+        Fill memory f = _fillReverse(big, fiat);
+        assertGe(f.dAfter, -f.cap - UNITS, "at or above the bottom");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
