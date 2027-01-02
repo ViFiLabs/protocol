@@ -291,6 +291,47 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertGt(_redeemMax(alice), 0);
     }
 
+    /// @dev Bob sends a one-wei request in alice's name. Once the epoch is priced that sliver can never pay, so
+    /// alice's views show nothing pending, not a request that never clears.
+    function test_pendingRedeemRequest_dropsASliverThatCannotPay() public {
+        _deposit(bob, 100e6);
+        vm.prank(bob);
+        vault.requestRedeem(1, alice, bob);
+        vm.prank(bob);
+        uint256 id = vault.requestRedeem(50e18, bob, bob);
+        assertEq(vault.pendingRedeemRequest(id, alice), 1, "pending until the epoch is priced");
+
+        _fulfilNext();
+
+        (,,,, uint256 obligation,) = vault.epochAt(uint64(id));
+        assertGt(obligation, 0, "the epoch itself pays");
+        assertEq(vault.pendingRedeemRequest(id, alice), 0, "the sliver is not pending");
+        assertEq(vault.claimableRedeemRequest(id, alice), 0, "and not claimable");
+        assertEq(vault.maxRedeem(alice), 0);
+        assertGt(vault.claimableRedeemRequest(id, bob), 0, "the real request is claimable");
+    }
+
+    /// @dev A loss takes the whole vault claim before the strike. The epoch burns the shares and owes nothing,
+    /// so the request reports nothing pending and nothing claimable.
+    function test_pendingRedeemRequest_isZeroWhenTheStrikeOwesNothing() public {
+        _deposit(alice, 100e6);
+        uint256 shares = vault.balanceOf(alice);
+        uint256 id = _request(alice, shares);
+        metaVifi.writeDownVaultClaim(100e6);
+        assertEq(vault.pendingRedeemRequest(id, alice), shares, "pending until the epoch is priced");
+
+        _fulfilNext();
+
+        (,,,, uint256 obligation, uint256 paid) = vault.epochAt(uint64(id));
+        assertEq(obligation, 0, "nothing is owed");
+        assertEq(paid, 0);
+        assertEq(vault.totalSupply(), 0, "the shares are burned");
+        assertEq(vault.pendingRedeemRequest(id, alice), 0, "nothing is pending");
+        assertEq(vault.claimableRedeemRequest(id, alice), 0, "nothing is claimable");
+        assertEq(vault.outstandingObligationTotal(), 0);
+        assertEq(metaVifi.aResU(), 0, "no float is reserved for it");
+    }
+
     function test_claim_skipsZeroObligationBeforeLaterClaim() public {
         _deposit(alice, 100e6);
         _request(alice, vault.balanceOf(alice));
